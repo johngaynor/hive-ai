@@ -6,12 +6,15 @@
 // human answers it with one of the answers the gate lists under x-hive, which
 // hive answer records. An answer that an edge of the stage names under x-hive
 // takes that edge, as when a plan answered changes goes back to plan, and ends
-// the asking. Every other answer passes its gate, to the next open gate, and
-// once each is passed, to the stage the hand-off named. Code alone makes that
-// move, from the answer: a hand-off's next never names a stage only an answer
-// leads to. An answer is checked against the run's state, folded from its log,
-// before anything is recorded, as a hand-off is: a session never answers a
-// gate.
+// the asking. An edge to `end` that an answer takes ends the run there, as
+// failed, with no session started and no other gate asked: the human has
+// turned the stage's work down outright, and OFS gives `end` no outcome, so
+// the run's end says why, with the gate, the answer and what the human said.
+// Every other answer passes its gate, to the next open gate, and once each is
+// passed, to the stage the hand-off named. Code alone makes that move, from
+// the answer: a hand-off's next never names a stage only an answer leads to.
+// An answer is checked against the run's state, folded from its log, before
+// anything is recorded, as a hand-off is: a session never answers a gate.
 
 import { listed, whenGates } from "./handoff.ts";
 import type { BlueprintGate, BlueprintStage } from "./model.ts";
@@ -60,6 +63,15 @@ export function takenEdge(stage: BlueprintStage, answer: Pick<AnswerEvent, "gate
   return taken === undefined ? null : taken.stage;
 }
 
+/**
+ * Why the run ends on an answer whose edge goes to `end`, which its end logs:
+ * the gate, its stage, the answer, and what the human said with it, in the
+ * words answerPart gives a stage the run enters on an answer.
+ */
+export function answerEndReason(answer: AnswerEvent): string {
+  const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
+  return `the human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which takes the run to end. ${said}`;
+}
 
 /**
  * The answers that took the run into the stage it is in now, in the order

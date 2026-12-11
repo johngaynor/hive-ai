@@ -3,7 +3,9 @@
 // its log, in the foreground, as hive resume does: to the stage of the edge
 // the answer takes, or, when it passes the gate, to the next gate the stage's
 // hand-off opened, or once each is answered, to the stage the hand-off named,
-// and on to its end or its next gate. It refuses, and
+// and on to its end or its next gate. An answer whose edge goes to end ends
+// the run there, as failed, with the gate, the answer and the words as why,
+// and starts no session. It refuses, and
 // records nothing, an answer the gate does not list, a run that does not
 // exist, has ended or does not wait at that gate, a gate already answered,
 // and any answer run from inside a run's session, which HIVE_RUN marks: only

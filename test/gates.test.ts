@@ -35,12 +35,15 @@ const WHEN_GATES =
   "          outputs: approve or reject\n          x-hive:\n            answers: [approve, reject]\n" +
   GATES.a.replace("      gates:\n", "");
 
+/** Where b's answer changes takes the run: back to a stage, or to end. */
+type Back = "a" | "b" | "end";
+
 /**
  * b's gate, review, which takes approve or changes, then the gates `more`
- * gives, and b's edges: on the answer changes, back to the stage `back`, and
- * otherwise on to end.
+ * gives, and b's edges: on the answer changes, back to the stage `back`, or
+ * to end, and otherwise on to end.
  */
-function review(back: "a" | "b", more = ""): string {
+function review(back: Back, more = ""): string {
   return (
     "      gates:\n        review:\n          prompt: Ship the change?\n          outputs: approve or changes\n" +
     "          x-hive:\n            answers: [approve, changes]\n" +
@@ -55,9 +58,9 @@ function review(back: "a" | "b", more = ""): string {
  * `gated` names, or, for `a-when`, the gates WHEN_GATES gives on a. The
  * foreman runs both, or with `child` set, the planner runs a, as a child run.
  * With `back` set, b has the gate review first, whose answer changes sends the
- * run back to `back`, followed by its own gate when `gated` names b.
+ * run back to `back`, or to end, followed by its own gate when `gated` names b.
  */
-function tree(gated: ("a" | "b" | "a-when")[], child = false, back?: "a" | "b"): string {
+function tree(gated: ("a" | "b" | "a-when")[], child = false, back?: Back): string {
   const gate = (stage: "a" | "b") =>
     stage === "a" && gated.includes("a-when") ? WHEN_GATES : gated.includes(stage) ? GATES[stage] : "";
   return `schemaVersion: "0.1"
@@ -97,7 +100,7 @@ interface Setup {
  * A home with a clone set for the tree's repository, the fake claude, and the
  * two-stage tree with the gates `gated` names, whose a the planner runs with
  * `child` set, and whose b's answer changes sends the run back to `back`, or
- * the tree `files` in its place. `calls` holds the block of each call of the
+ * to end, or the tree `files` in its place. `calls` holds the block of each call of the
  * fake, or the blocks it gives in turn, while hive refuses them. The fake
  * exits after each hand-off, as a session that ends its turn does, unless
  * `wait` is set, when it waits to be stopped.
@@ -106,7 +109,7 @@ function setup(
   t: TestContext,
   calls: (string | string[])[],
   gated: ("a" | "b" | "a-when")[],
-  { wait = false, child = false, back = undefined as "a" | "b" | undefined, files = undefined as TreeFiles | undefined } = {},
+  { wait = false, child = false, back = undefined as Back | undefined, files = undefined as TreeFiles | undefined } = {},
 ): Setup {
   const home = tempHome(t);
   const record = tempDir(t);
@@ -453,6 +456,56 @@ for (const row of passes) {
   });
 }
 
+/** Why a run ended on b's answer changes, with the words "Not this one.", as a pattern. */
+const TURNED_DOWN = "the human answered the gate review of the stage b: changes, which takes the run to end\\. They said: Not this one\\.";
+
+const turnedDown: {
+  name: string;
+  /** The gates the tree has beside review: with b, b's gate ship, declared after review. */
+  gated: "b"[];
+}[] = [
+  { name: "its only gate", gated: [] },
+  // The answer ends the asking: ship, the gate declared after review, is never asked.
+  { name: "the first of its gates, leaving the next unasked", gated: ["b"] },
+];
+
+for (const row of turnedDown) {
+  test(`an answer whose edge goes to end, to ${row.name}, ends the run failed with what the human said, starts no session, and hive answer exits 1`, (t) => {
+    const s = setup(t, [A_DONE, B_DONE], row.gated, { back: "end" });
+    const run = hiveRun(s);
+    const id = onlyRun(s);
+    assert.equal(run.code, 3, run.stderr);
+    assertWaits(run.stderr, id, "b", "review", "Ship the change?", "approve or changes");
+
+    const answered = runCli(["answer", id, "review", "changes", "Not", "this", "one."], { env: s.env });
+    assert.equal(answered.code, 1, answered.stderr);
+    assert.match(answered.stderr, new RegExp(`^hive: run ${id} failed: ${TURNED_DOWN}$`, "m"));
+    assert.equal(calls(s), 2);
+    assert.deepEqual(kinds(s, id).slice(7), ["gate", "answer", "resumed", "end"]);
+    const end = loggedEvents(s.home, id).at(-1)!;
+    assert.deepEqual([end.outcome, end.exitCode, end.signal], ["failed", null, null]);
+
+    const log = runCli(["log", id], { env: s.env });
+    assert.equal(log.code, 0, log.stderr);
+    assert.match(
+      log.stdout,
+      new RegExp(`^\\S+Z {2}answer {3}changes to review at b: Not this one\\.\n\\S+Z {2}resumed .*\n\\S+Z {2}end {6}failed: ${TURNED_DOWN}\n$`, "m"),
+    );
+
+    // The run has ended: it no longer waits, and takes no answer or resume.
+    const waiting = runCli(["waiting"], { env: s.env });
+    assert.equal(waiting.code, 0, waiting.stderr);
+    assert.equal(waiting.stdout, "No run waits at a gate.\n");
+    for (const args of [["answer", id, "review", "approve"], ["resume", id]]) {
+      const again = runCli(args, { env: s.env });
+      assert.equal(again.code, 1, again.stderr);
+      assert.match(again.stderr, new RegExp(`^hive: run ${id} has ended, as failed`, "m"));
+    }
+    assert.equal(calls(s), 2);
+    assert.deepEqual(kinds(s, id).slice(7), ["gate", "answer", "resumed", "end"]);
+  });
+}
+
 test("examples/sdlc waits after plan, until an answer of changes sends it back to plan with what the human said and an approval takes it through build and review to end", (t) => {
   const s = setup(t, [SDLC.define, SDLC.plan, SDLC.plan, SDLC.build, SDLC.pass], [], { files: exampleFiles("sdlc") });
   const prompt = "Read the Plan. Approve it to build it, or say what to change.";
@@ -528,9 +581,17 @@ const WAITING: RunEvent[] = [
 ];
 const ANSWERED: RunEvent[] = [...WAITING, { kind: "answer", at, stage: "a", gate: "plan-review", answer: "approve", words: "" }];
 
-/** A run of the gated tree in a new home, logged as `after` says, after a start whose hive is no longer running. */
-function loggedRun(t: TestContext, after: RunEvent[], calls: string[] = []): { s: Setup; id: string } {
-  const s = setup(t, calls, ["a"]);
+/**
+ * A run of the gated tree in a new home, made by setup with `options`, logged
+ * as `after` says, after a start whose hive is no longer running.
+ */
+function loggedRun(
+  t: TestContext,
+  after: RunEvent[],
+  calls: string[] = [],
+  options: Parameters<typeof setup>[3] = {},
+): { s: Setup; id: string } {
+  const s = setup(t, calls, ["a"], options);
   return { s, id: logRun(s, after) };
 }
 
@@ -674,4 +735,29 @@ test("hive resume carries on a run whose answer was logged but which did not go 
   assert.equal(resumed.code, 0, resumed.stderr);
   assert.ok(argvOf(s, 1).includes(`--resume=${SESSION}`), argvOf(s, 1).join(" "));
   assert.deepEqual(kinds(s, id).slice(6), ["resumed", "stage b", "session resumed", "handoff", "end"]);
+});
+
+test("hive resume ends a run failed, starting no session, when the answer logged takes an edge to end and the run's end was not logged", (t) => {
+  const { s, id } = loggedRun(
+    t,
+    [
+      ...ANSWERED,
+      { kind: "resumed", at, pid: deadPid() },
+      { kind: "stage", at, stage: "b" },
+      { kind: "session", at, worker: "foreman", session: SESSION, mode: "resumed", pid: deadPid() },
+      { kind: "handoff", at, status: "done", stage: "b", next: "end", outputs: "", summary: "Made the change." },
+      { kind: "gate", at, stage: "b", gate: "review", prompt: "Ship the change?", answers: ["approve", "changes"] },
+      { kind: "answer", at, stage: "b", gate: "review", answer: "changes", words: "Not this one." },
+    ],
+    [],
+    { back: "end" },
+  );
+  const resumed = runCli(["resume", id], { env: s.env });
+  assert.equal(resumed.code, 1, resumed.stderr);
+  assert.match(resumed.stderr, new RegExp(`^hive: run ${id} failed: ${TURNED_DOWN}$`, "m"));
+  assert.equal(calls(s), 0);
+  assert.deepEqual(kinds(s, id).slice(-3), ["answer", "resumed", "end"]);
+  const end = loggedEvents(s.home, id).at(-1)!;
+  assert.deepEqual([end.outcome, end.exitCode, end.signal], ["failed", null, null]);
+  assert.match(end.reason as string, new RegExp(`^${TURNED_DOWN}$`));
 });

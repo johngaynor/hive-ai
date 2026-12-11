@@ -28,14 +28,16 @@
 // run logs, with nothing of the run left running. Once hive answer has logged
 // a human's answer, it picks the run up from its log as hive resume does. An
 // answer an edge names takes that edge, back to an earlier stage or to the
-// gated stage itself, and ends the asking there. Any other answer passes its
+// gated stage itself, and ends the asking there. An answer whose edge goes to
+// `end` ends the run there, as failed, with no session started, and why says
+// the gate, the answer and the human's words. Any other answer passes its
 // gate: the run waits at the next open gate with no answer, and once each is
 // answered, makes the move the hand-off said. The stage it enters is told each
 // answer given at the stage, in turn, and what the human said. A run picked up after a gated stage's
 // hand-off with an open gate that has no answer yet is put at that gate.
 
 import { randomUUID } from "node:crypto";
-import { answersInto, nextGate, takenEdge } from "./gates.ts";
+import { answerEndReason, answersInto, nextGate, takenEdge } from "./gates.ts";
 import { NO_GATES, listed, namedGates, whenGates } from "./handoff.ts";
 import { startSession } from "./harness/claude-code.ts";
 import type { SessionExit, SessionId, SessionSpec } from "./harness/claude-code.ts";
@@ -113,23 +115,16 @@ function gateReasons(stage: BlueprintStage): string[] {
 }
 
 /**
- * Why hive can't run a stage's edges that an answer to its gate takes: one
- * that goes to end, as hive ends a run only on a hand-off, or a stage whose
- * every edge an answer takes, whose hand-off would have no next to name.
+ * Why hive can't run a stage's edges that an answer to its gate takes: a
+ * stage whose every edge an answer takes, whose hand-off would have no next
+ * to name. An edge to end that an answer takes ends the run, failed, as
+ * runStages says.
  */
 function answerEdgeReasons(stage: BlueprintStage): string[] {
-  const reasons: string[] = [];
-  for (const edge of stage.to) {
-    if (edge.answer && edge.stage === END) {
-      reasons.push(
-        `the edge from the stage ${stage.name} to end is taken on the answer ${edge.answer.answer} to the gate ${edge.answer.gate}, and hive does not end a run on an answer yet`,
-      );
-    }
-  }
   if (stage.to.length > 0 && stage.to.every((edge) => edge.answer)) {
-    reasons.push(`every edge of the stage ${stage.name} is taken on an answer to its gate, so its hand-off has no next to name`);
+    return [`every edge of the stage ${stage.name} is taken on an answer to its gate, so its hand-off has no next to name`];
   }
-  return reasons;
+  return [];
 }
 
 export interface StagesRun {
@@ -168,7 +163,9 @@ const NO_SESSION: SessionExit = { code: null, signal: null, error: null, passed:
  * when hive was sent an interrupt, a terminate or a hangup that it passed on
  * to the session, with that signal as `stopped`, unless the hand-off ended the
  * run, or, when a gated stage hands off done, with the gate the run waits at
- * as `gate`. Neither the run's end, nor its stop, nor its gate is logged here.
+ * as `gate`, or, for a run picked up on an answer whose edge goes to end,
+ * with no session, and why the run ends failed there as `failure`. Neither
+ * the run's end, nor its stop, nor its gate is logged here.
  */
 export async function runStages(r: StagesRun): Promise<Ending> {
   const at = () => new Date().toISOString();
@@ -188,6 +185,8 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     // once each gate it opened is answered, or to the stage of the edge an answer takes, which ends the asking.
     const handed = r.blueprint.stages[from.stage];
     const taken = from.answer === null || handed === undefined ? null : takenEdge(handed, from.answer);
+    // An answer whose edge goes to end ends the run there, failed, before any other gate is asked or session started.
+    if (taken === END) return { handoff: from.handoff, exit: NO_SESSION, failure: answerEndReason(from.answer!), fromSession: false };
     const answered = from.answers.map((answer) => answer.gate);
     const gated = taken === null ? atGate(handed, from.handoff, answered) : undefined;
     if (gated !== undefined) return { handoff: from.handoff, exit: NO_SESSION, gate: gated };
