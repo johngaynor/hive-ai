@@ -7,7 +7,9 @@
 // branch the run's branch was cut from, on the forge the repository's
 // codeForge names. A repository with no change gets no pull request, and a run
 // with no change anywhere ends failed. It logs the pull requests, which the
-// run then waits on, for their checks. Every step is safe to take again, so a
+// run then waits on, for their checks. A step that fails once a pull request
+// is open ends the run failed too, but logs the pull requests opened so far,
+// and names them in why, since they stay open on the forge. Every step is safe to take again, so a
 // run picked up at the stage before its pull requests were logged delivers
 // again: a worktree committed already has no change, a branch pushed already
 // pushes nothing, and a branch with a pull request open has it brought up to
@@ -38,7 +40,8 @@ export type Delivered = { ok: true; pulls: Pull[] } | { ok: false; reason: strin
  * Puts the run's work up, as the top of this file says, logs a `pulls` event
  * with each pull request, and gives them, or why the run ends failed: there
  * was nothing to put up, or a step of git or the forge failed, with the
- * command and what it printed.
+ * command and what it printed, and each pull request opened before it, which
+ * it logs.
  */
 export function deliverStage(d: DeliverRun): Delivered {
   const events = readEvents(d.home, d.run.id);
@@ -50,39 +53,48 @@ export function deliverStage(d: DeliverRun): Delivered {
   const body = describe(d.run.id, start.ask, events);
 
   const pulls: Pull[] = [];
+  const log = () => appendEvent(d.run.dir, { kind: "pulls", at: new Date().toISOString(), stage: d.stage.name, pulls });
+  // A step that fails once a pull request is open leaves it open on the forge: it is logged, and the reason names it.
+  const fail = (reason: string): Delivered => {
+    if (pulls.length === 0) return { ok: false, reason };
+    log();
+    const open = pulls.map((pull) => pull.url);
+    const which = open.length === 1 ? "The pull request it opened before is" : "The pull requests it opened before are";
+    return { ok: false, reason: `${reason.replace(/\.?$/, ".")} ${which} still open: ${open.join(", ")}` };
+  };
   for (const repo of start.repositories) {
     const key = `${repo.owner}/${repo.name}`;
     const worktree = path.join(d.run.dir, "work", repo.owner, repo.name);
     // A start an earlier hive logged has no branch, and one that started at its clone's HEAD has no default branch to go into.
     if (repo.branch === undefined || repo.base === undefined || repo.base === null) {
-      return { ok: false, reason: `${key}'s worktree is on no branch cut from its origin's default branch, so hive can't put it up` };
+      return fail(`${key}'s worktree is on no branch cut from its origin's default branch, so hive can't put it up`);
     }
     const forge = forgeFor(start.factory.repositories.find((r) => r.owner === repo.owner && r.name === repo.name)?.codeForge ?? null, d.env);
-    if (forge === null) return { ok: false, reason: `${key} is on no forge hive puts work up on` };
+    if (forge === null) return fail(`${key} is on no forge hive puts work up on`);
 
     const status = changed(worktree);
-    if (!status.ok) return { ok: false, reason: status.message };
+    if (!status.ok) return fail(status.message);
     if (status.changed) {
       const made = commit(worktree, message);
-      if (!made.ok) return { ok: false, reason: made.message };
+      if (!made.ok) return fail(made.message);
     }
     const counted = ahead(worktree, repo.commit);
-    if (!counted.ok) return { ok: false, reason: counted.message };
+    if (!counted.ok) return fail(counted.message);
     if (counted.ahead === 0) continue;
     const pushed = push(worktree, repo.branch);
-    if (!pushed.ok) return { ok: false, reason: pushed.message };
+    if (!pushed.ok) return fail(pushed.message);
 
     const bodyFile = path.join(d.run.dir, "pulls", repo.owner, `${repo.name}.md`);
     mkdirSync(path.dirname(bodyFile), { recursive: true });
     writeFileSync(bodyFile, body);
     const opened = forge.open({ owner: repo.owner, name: repo.name, base: repo.base, head: repo.branch, title, bodyFile, cwd: worktree });
-    if (!opened.ok) return { ok: false, reason: opened.message };
+    if (!opened.ok) return fail(opened.message);
     pulls.push({ owner: repo.owner, name: repo.name, url: opened.url, number: opened.number, head: repo.branch });
   }
   if (pulls.length === 0) {
     return { ok: false, reason: "there is nothing to put up: no repository's worktree has changed since the run started" };
   }
-  appendEvent(d.run.dir, { kind: "pulls", at: new Date().toISOString(), stage: d.stage.name, pulls });
+  log();
   return { ok: true, pulls };
 }
 

@@ -68,10 +68,10 @@ interface Setup {
 
 /**
  * A home with a GitHub clone set for acme/shop and acme/docs, the tree, the
- * fake claude, which hands build off once, after writing footer.html in shop's
- * worktree when `write` is set, and the fake gh.
+ * fake claude, which hands build off once, after writing to each file `write`
+ * names, from the run's work/, and the fake gh.
  */
-function setup(t: TestContext, write: boolean): Setup {
+function setup(t: TestContext, write: string[]): Setup {
   const home = tempHome(t);
   const record = { claude: tempDir(t), gh: tempDir(t) };
   const clones = { shop: githubClone(t, "shop", "acme"), docs: githubClone(t, "docs", "acme") };
@@ -86,7 +86,7 @@ function setup(t: TestContext, write: boolean): Setup {
     FAKE_CLAUDE_RECORD: record.claude,
     FAKE_CLAUDE_AFTER_HANDOFF: "exit",
     FAKE_CLAUDE_1_BLOCK: BUILT,
-    FAKE_CLAUDE_1_WRITE: write ? "acme/shop/footer.html" : undefined,
+    FAKE_CLAUDE_1_WRITE: write.length > 0 ? write.join(" ") : undefined,
   };
   for (const [name, clone] of Object.entries(clones)) {
     const set = runCli(["repo", "set", `acme/${name}`, clone.path], { env });
@@ -133,7 +133,7 @@ const opens: {
 
 for (const row of opens) {
   test(`a delivery stage commits and pushes the change of the one repository that changed, and puts it up as ${row.name}, then the run waits for its checks`, (t) => {
-    const s = setup(t, true);
+    const s = setup(t, ["acme/shop/footer.html"]);
     if (row.open !== null) writeFileSync(path.join(s.record.gh, "open.json"), JSON.stringify([row.open]));
     const url = row.open?.url ?? "https://github.com/acme/shop/pull/1";
     const number = row.open?.number ?? 1;
@@ -212,7 +212,7 @@ for (const row of opens) {
 }
 
 test("a delivery stage ends the run failed when no repository changed, saying there is nothing to put up, and opens no pull request", (t) => {
-  const s = setup(t, false);
+  const s = setup(t, []);
   const run = hiveRun(s);
   const id = onlyRun(s);
   assert.equal(run.code, 1, run.stderr);
@@ -227,4 +227,30 @@ test("a delivery stage ends the run failed when no repository changed, saying th
   assert.equal(events.some((event) => event.kind === "pulls"), false);
   assert.deepEqual([events.at(-1)!.kind, events.at(-1)!.outcome], ["end", "failed"]);
   assert.equal(existsSync(path.join(s.home, "runs", id, "pulls")), false);
+});
+
+test("a delivery stage that fails after it opened a pull request logs that pull request, and the run's end names it as still open", (t) => {
+  const s = setup(t, ["acme/shop/footer.html", "acme/docs/footer.html"]);
+  // docs' origin turns down every push, once shop's pull request is open.
+  writeFileSync(path.join(s.clones.docs.origin, "hooks", "pre-receive"), "#!/bin/sh\necho 'pushes are closed' >&2\nexit 1\n", { mode: 0o755 });
+  const run = hiveRun(s);
+  const id = onlyRun(s);
+  const url = "https://github.com/acme/shop/pull/1";
+  assert.equal(run.code, 1, run.stderr);
+  assert.match(
+    run.stderr,
+    new RegExp(`^hive: run ${id} failed: git push .+ failed in .+/work/acme/docs: .*pushes are closed.*\\. The pull request it opened before is still open: ${url}$`, "ms"),
+  );
+  assert.deepEqual(runBranches(s.clones.shop), [`hive/${id}`]);
+  assert.deepEqual(runBranches(s.clones.docs), []);
+
+  // The pull request that is open is logged before the run's end, and hive log shows it.
+  const events = loggedEvents(s.home, id);
+  assert.deepEqual(events.slice(-2).map((event) => event.kind), ["pulls", "end"]);
+  assert.deepEqual(events.at(-2)!.pulls, [{ owner: "acme", name: "shop", url, number: 1, head: `hive/${id}` }]);
+  assert.equal(events.at(-1)!.outcome, "failed");
+  const log = runCli(["log", id], { env: s.env });
+  assert.match(log.stdout, new RegExp(`^\\S+Z {2}pulls {4}at deliver: acme/shop#1 ${url}$`, "m"));
+  // The run has ended, so it waits for nothing.
+  assert.equal(foldRun(id, readEvents(s.home, id))!.status, "failed");
 });

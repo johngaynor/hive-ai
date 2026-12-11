@@ -130,10 +130,19 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
         problems.push(refused);
         continue;
       }
-      delivered.push(key);
     }
     // The branch starts from origin's default branch, so that a clone on another branch keeps its commits out of the run.
     const start = startPoint(check.path);
+    if (delivery !== null) {
+      // A run that delivers pushes to origin, and opens its pull request into origin's default branch.
+      if (!start.ok) {
+        problems.push(
+          `the clone set for ${key}, ${check.path}, can't reach its origin, where the delivery stage ${delivery} pushes the run's branch: ${start.reason}`,
+        );
+        continue;
+      }
+      delivered.push(key);
+    }
     found.push(
       start.ok
         ? { owner: repo.owner, name: repo.name, clone: check.path, commit: start.commit, base: start.base, from: "origin", warning: null }

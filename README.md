@@ -606,7 +606,8 @@ A run whose blueprint has a delivery stage also starts nothing, and names
 the repository, when a repository it prepares is not on `github`, as its
 `codeForge`, or the tree's one `codeForges` entry, says, when its clone's
 `origin` does not name it as `github.com/<owner>/<name>`, over https or ssh,
-and when `gh`, GitHub's command line tool, is not signed in:
+or can't be reached as the run starts, and when `gh`, GitHub's command line
+tool, is not signed in:
 
 ```
 hive: the delivery stage deliver puts johngaynor/hive-ai up on GitHub with gh, which is not signed in: You are not logged into any GitHub hosts. To log in, run: gh auth login
@@ -633,7 +634,10 @@ prepared:
 
 A repository with no change gets no pull request, and a run with no change
 anywhere ends failed, saying there is nothing to put up. A step of git or gh
-that fails ends the run failed, with the command and what it printed. Then
+that fails ends the run failed, with the command and what it printed. A pull
+request opened before it, for another repository, stays open on GitHub:
+the log keeps it, as for a run that delivers, and the run's end names it.
+Then
 `hive run` says that the run waits for the checks of its pull requests,
 naming each one, and exits 3, with nothing of the run left running:
 

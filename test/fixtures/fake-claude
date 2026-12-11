@@ -10,9 +10,9 @@
 # handing off, as a session at work does, until a signal ends it, in the same
 # process, so that a test can kill it by the pid it wrote.
 #
-# With FAKE_CLAUDE_<n>_WRITE set for its call <n> to a path from its folder,
-# it appends a line to that file before it hands off, as a session that
-# changes a repository's worktree does.
+# With FAKE_CLAUDE_<n>_WRITE set for its call <n> to paths from its folder,
+# separated by spaces, it appends a line to each of those files before it
+# hands off, as a session that changes a repository's worktree does.
 #
 # With FAKE_CLAUDE_<n>_BLOCK set for its call <n>, or FAKE_CLAUDE_BLOCK for
 # call 1, it then copies the run's log as it is before the hand-off to
@@ -41,9 +41,9 @@ if [ -n "$wait" ]; then
   exec sleep 60 < /dev/null > /dev/null 2>&1
 fi
 eval "write=\${FAKE_CLAUDE_${call}_WRITE:-}"
-if [ -n "$write" ]; then
-  echo "Written by call $call." >> "$write"
-fi
+for file in $write; do
+  echo "Written by call $call." >> "$file"
+done
 prefix=FAKE_CLAUDE_${call}_BLOCK
 eval "block=\${$prefix:-}"
 if [ -z "$block" ] && [ "$call" = 1 ]; then

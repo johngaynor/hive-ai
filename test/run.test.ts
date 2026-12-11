@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -436,6 +436,16 @@ const refusals: {
     files: { "factory.yaml": onForge("github") + delivery() },
     make: otherOrigin,
     error: /^hive: the clone set for acme\/shop, .+, has the origin https:\/\/github\.com\/johngaynor\/shop-fork, which does not name github\.com\/acme\/shop, where the delivery stage deliver opens its pull request$/m,
+  },
+  {
+    name: "a delivery stage whose repository's origin can't be reached",
+    files: { "factory.yaml": onForge("github") + delivery() },
+    make: (t, name) => {
+      const clone = onGithub(t, name);
+      rmSync(clone.origin!, { recursive: true, force: true });
+      return clone;
+    },
+    error: /^hive: the clone set for acme\/shop, .+, can't reach its origin, where the delivery stage deliver pushes the run's branch: git ls-remote origin failed: .+$/m,
   },
   {
     name: "a delivery stage when gh is not signed in",

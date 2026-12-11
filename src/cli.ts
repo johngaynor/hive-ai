@@ -167,8 +167,10 @@ merged's to end, and an edge to a stage for each of check-failed and
 conflict, named under the edge's x-hive: forge. It has no other edge. A run
 whose blueprint has a delivery stage starts nothing, and names the
 repository, when a repository it prepares is not on github, when its clone's
-origin does not name it as github.com/<owner>/<name>, and when gh is not
-signed in.
+origin does not name it as github.com/<owner>/<name> or can't be reached,
+and when gh is not signed in. A step of git or gh that fails at the stage
+ends the run failed, naming each pull request it opened before, which stays
+open and is logged.
 
 Exits 0 when the run ends done, 1 when it ends failed or stops, 3 when it
 waits at a gate or for the checks of its pull requests, and 2 on a usage
