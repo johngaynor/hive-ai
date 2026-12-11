@@ -210,26 +210,6 @@ const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegE
     error: /the stage build is run by builder, not the foreman foreman, and hive does not run a stage as a child run yet/,
   },
   {
-    name: "a blueprint whose stage has an edge back to itself",
-    files: {
-      "factory.yaml":
-        FACTORY + blueprint(stage("build", "\n        - stage: build\n          when: it needs more\n        - stage: end\n          when: it is done")),
-    },
-    error: /the stage build has an edge back to itself, and hive does not run a loop yet/,
-  },
-  {
-    name: "a blueprint whose stage has an edge back to an earlier stage",
-    files: {
-      "factory.yaml":
-        FACTORY +
-        blueprint(
-          stage("build", "check") +
-            stage("check", "\n        - stage: build\n          when: it fails\n        - stage: end\n          when: it passes"),
-        ),
-    },
-    error: /the stage check has an edge back to build, which leads to check again, and hive does not run a loop yet/,
-  },
-  {
     name: "a blueprint whose start has edges to two stages",
     files: {
       "factory.yaml":

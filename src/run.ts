@@ -149,7 +149,9 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
     return fail(`hive could not run the session: ${(error as Error).message}`);
   }
   const { handoff, exit } = ending;
-  if (ending.failure !== undefined) return fail(ending.failure, exit.code, exit.signal);
+  if (ending.failure !== undefined) {
+    return ending.fromSession === false ? fail(ending.failure) : fail(ending.failure, exit.code, exit.signal);
+  }
   if (handoff === null) {
     if (exit.error !== null) return fail(`the session could not start: ${exit.error}`);
     return fail("the session exited without a hand-off", exit.code, exit.signal);
@@ -172,6 +174,12 @@ export interface Ending {
   exit: SessionExit;
   /** Why the run ends failed whatever the hand-off says, as when it was stopped between stages. */
   failure?: string;
+  /**
+   * Whether the failure comes of how the session ended, as an interrupt's
+   * does, so that the run's end gives the session's exit. `false` for one hive
+   * finds between stages, as a stage's cap; `true` when it is not given.
+   */
+  fromSession?: boolean;
 }
 
 /**

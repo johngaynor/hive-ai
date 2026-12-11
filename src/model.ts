@@ -101,6 +101,11 @@ export interface BlueprintStage {
   gates: Record<string, BlueprintGate>;
   /** The stage's outgoing edges, in order. */
   to: BlueprintEdge[];
+  /**
+   * How many times a run may enter the stage, from its own `x-hive.maxEntries`,
+   * or the blueprint's, or 5. A run that would enter it once more ends failed.
+   */
+  maxEntries: number;
 }
 
 export interface BlueprintEdge {

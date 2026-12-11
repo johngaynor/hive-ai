@@ -71,6 +71,15 @@ const passing: { name: string; files: TreeFiles }[] = [
   { name: "a second worker with an empty frontmatter", files: tree({ "workers/helper/worker.md": "---\n---\nHelp.\n" }) },
   { name: "a worker.md with CRLF line endings", files: tree({ "workers/foreman/worker.md": FOREMAN.replace(/\n/g, "\r\n") }) },
   { name: "a blueprint", files: blueprintTree(BLUEPRINT) },
+  {
+    name: "a blueprint and a stage with x-hive.maxEntries",
+    files: blueprintTree(
+      BLUEPRINT.replace("  worker: foreman\n", "  x-hive:\n    maxEntries: 3\n  worker: foreman\n").replace(
+        "      to: review\n",
+        "      to: review\n      x-hive: { maxEntries: 1 }\n",
+      ),
+    ),
+  },
 ];
 
 for (const row of passing) {
@@ -170,6 +179,26 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     name: "end unreachable",
     files: blueprintTree(BLUEPRINT.replace("to: end", "to: build")),
     line: "factory.yaml: blueprint: end can't be reached from start",
+  },
+  {
+    name: "an x-hive.maxEntries of 0 on a stage",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", "      to: review\n      x-hive:\n        maxEntries: 0\n")),
+    line: "factory.yaml: blueprint.stages.build.x-hive.maxEntries: must be a whole number of 1 or more",
+  },
+  {
+    name: "an x-hive.maxEntries that is a string on the blueprint",
+    files: blueprintTree(BLUEPRINT.replace("  worker: foreman\n", '  x-hive:\n    maxEntries: "5"\n  worker: foreman\n')),
+    line: "factory.yaml: blueprint.x-hive.maxEntries: must be a whole number of 1 or more",
+  },
+  {
+    name: "a key under x-hive that hive does not read",
+    files: blueprintTree(BLUEPRINT.replace("      to: end\n", "      to: end\n      x-hive:\n        maxEntry: 3\n")),
+    line: "factory.yaml: blueprint.stages.review.x-hive.maxEntry: is not a key hive reads; x-hive takes maxEntries",
+  },
+  {
+    name: "an x-hive that is not a mapping",
+    files: blueprintTree(BLUEPRINT.replace("  worker: foreman\n", "  x-hive: 5\n  worker: foreman\n")),
+    line: "factory.yaml: blueprint.x-hive: must be a mapping, such as { maxEntries: 5 }",
   },
   {
     name: "a missing prompt file",
