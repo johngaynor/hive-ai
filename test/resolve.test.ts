@@ -262,6 +262,42 @@ blueprint:
   } satisfies ResolvedFactory);
 });
 
+test("resolve keeps a worker, MCP server, stage and gate named __proto__ as an entry", (t) => {
+  const model = resolveFiles(t, {
+    "factory.yaml": `${HEAD}workerDefaults:
+  model: m
+  mcpServers:
+    __proto__:
+      command: tools
+blueprint:
+  worker: __proto__
+  start:
+    to: __proto__
+  stages:
+    __proto__:
+      worker: __proto__
+      prompt: Do it.
+      gates:
+        __proto__:
+          prompt: Approve?
+          outputs: yes or no
+      to: end
+`,
+    "workers/__proto__/worker.md": worker(""),
+  });
+  const records: [string, object][] = [
+    ["workers", model.workers],
+    ["mcpServers", model.workers.__proto__!.mcpServers],
+    ["stages", model.blueprint!.stages],
+    ["gates", model.blueprint!.stages.__proto__!.gates],
+  ];
+  for (const [name, record] of records) {
+    assert.deepEqual(Object.keys(record), ["__proto__"], name);
+    assert.equal(Object.getPrototypeOf(record), Object.prototype, name);
+  }
+  assert.equal(model.foreman, "__proto__");
+});
+
 function resolveFiles(t: TestContext, files: TreeFiles): ResolvedFactory {
   const result = resolve(readTree(writeTree(t, files)));
   assert.ok(result.ok, result.ok ? "" : result.errors.map((error) => `${error.file}: ${error.field}: ${error.message}`).join("\n"));

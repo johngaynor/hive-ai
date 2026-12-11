@@ -14,6 +14,11 @@
 // - networkPolicy has no place in workerDefaults: a worker inherits the
 //   top-level networkPolicy of factory.yaml.
 //
+// Each record of the model, such as workers by name, is made with
+// Object.fromEntries, which defines every name as the record's own property,
+// so that a name the tree gives, such as __proto__, is kept as an entry rather
+// than set as the record's prototype.
+//
 // The spec says `model: <id>` selects <id> on the runtime's default harness,
 // and leaves how it meets a harness from the level above open. Hive reads it,
 // at any level, as a sparse harness override of `type: claude-code` and
@@ -66,13 +71,13 @@ export function resolve(tree: Tree): ResolveResult {
     mcpServers: serversOf(defaults.mcpServers ?? {}),
   };
 
-  const workers: Record<string, ResolvedWorker> = {};
+  const workers: [string, ResolvedWorker][] = [];
   let foreman: string | undefined;
   for (const file of tree.workers) {
     const raw = file.frontmatter as RawWorker;
     const role = raw.workerRole ?? "custom";
     if (role === "foreman") foreman = file.name;
-    workers[file.name] = {
+    const resolved: ResolvedWorker = {
       name: file.name,
       description: raw.description ?? null,
       role,
@@ -84,6 +89,7 @@ export function resolve(tree: Tree): ResolveResult {
       mcpServers: serversOf(raw.mcpServers ?? base.mcpServers),
       requiredRepos: (raw.requiredRepos ?? []).map((entry) => requiredRepo(entry, repositories)),
     };
+    workers.push([file.name, resolved]);
   }
 
   const promptErrors: TreeError[] = [];
@@ -101,7 +107,7 @@ export function resolve(tree: Tree): ResolveResult {
       repositories,
       // Validation has found exactly one foreman.
       foreman: foreman!,
-      workers,
+      workers: Object.fromEntries(workers),
       blueprint,
     },
   };
@@ -207,7 +213,7 @@ function policyOf(policy: NetworkPolicy): NetworkPolicy {
 }
 
 function serversOf(servers: Record<string, McpServer>): Record<string, McpServer> {
-  const resolved: Record<string, McpServer> = {};
+  const resolved: [string, McpServer][] = [];
   for (const [name, server] of Object.entries(servers)) {
     const copy: McpServer = {};
     if (server.command !== undefined) copy.command = server.command;
@@ -215,9 +221,9 @@ function serversOf(servers: Record<string, McpServer>): Record<string, McpServer
     if (server.env !== undefined) copy.env = { ...server.env };
     if (server.url !== undefined) copy.url = server.url;
     if (server.headers !== undefined) copy.headers = { ...server.headers };
-    resolved[name] = copy;
+    resolved.push([name, copy]);
   }
-  return resolved;
+  return Object.fromEntries(resolved);
 }
 
 /** A requiredRepos entry with its forge: its own, or that of the repository it names. */
@@ -230,7 +236,7 @@ function requiredRepo(entry: { owner: string; name: string; codeForge?: string }
 // The blueprint
 
 function scopeOf(root: string, scope: RawScope, errors: TreeError[]): Omit<BlueprintScope, "worker"> {
-  const stages: Record<string, BlueprintStage> = {};
+  const stages: [string, BlueprintStage][] = [];
   for (const [name, stage] of Object.entries(scope.stages)) {
     let prompt: string | null = null;
     let promptFile: string | null = null;
@@ -240,11 +246,10 @@ function scopeOf(root: string, scope: RawScope, errors: TreeError[]): Omit<Bluep
       promptFile = stage.prompt.file;
       prompt = readTreeFile(root, promptFile, errors, "does not exist") ?? null;
     }
-    const gates: Record<string, BlueprintGate> = {};
-    for (const [gate, raw] of Object.entries(stage.gates ?? {})) {
-      gates[gate] = { when: raw.when ?? null, prompt: raw.prompt, outputs: raw.outputs };
-    }
-    stages[name] = {
+    const gates = Object.entries(stage.gates ?? {}).map(
+      ([gate, raw]): [string, BlueprintGate] => [gate, { when: raw.when ?? null, prompt: raw.prompt, outputs: raw.outputs }],
+    );
+    const resolved: BlueprintStage = {
       name,
       displayName: stage.displayName ?? null,
       description: stage.description ?? null,
@@ -254,11 +259,12 @@ function scopeOf(root: string, scope: RawScope, errors: TreeError[]): Omit<Bluep
       prompt,
       promptFile,
       scope: stage.stages === undefined ? null : scopeOf(root, { start: stage.start!, stages: stage.stages }, errors),
-      gates,
+      gates: Object.fromEntries(gates),
       to: edgesOf(stage.to),
     };
+    stages.push([name, resolved]);
   }
-  return { start: edgesOf(scope.start.to), stages };
+  return { start: edgesOf(scope.start.to), stages: Object.fromEntries(stages) };
 }
 
 function edgesOf(to: RawEdges): BlueprintEdge[] {
