@@ -5,8 +5,11 @@
 #
 # With FAKE_CLAUDE_BLOCK set, it then copies the run's log as it is before the
 # hand-off to log-before, pipes the block to the hive that PATH finds, as
-# hive handoff "$HIVE_RUN", with what it prints in handoff, and waits to be
-# stopped, writing the signal that stops it to stopped, or, with
+# hive handoff "$HIVE_RUN", adding what it prints to handoff. When hive refuses
+# the block, it gives the next one, FAKE_CLAUDE_BLOCK_2, then
+# FAKE_CLAUDE_BLOCK_3 and so on, as a session that fixes what hive named does,
+# and exits 1 when there is no next one. Once a block is recorded, it waits to
+# be stopped, writing the signal that stops it to stopped, or, with
 # FAKE_CLAUDE_AFTER_HANDOFF set to exit, exits 0 at once, as a session whose
 # last act is its hand-off does. Otherwise it exits with FAKE_CLAUDE_EXIT, or 0.
 set -e
@@ -25,7 +28,15 @@ sleep 60 < /dev/null > /dev/null 2>&1 &
 waiting=$!
 trap 'kill "$waiting" 2> /dev/null || true' EXIT
 trap 'echo TERM > "$FAKE_CLAUDE_RECORD/stopped"; exit 143' TERM
-printf '%s\n' "$FAKE_CLAUDE_BLOCK" | hive handoff "$HIVE_RUN" > "$FAKE_CLAUDE_RECORD/handoff" 2>&1
+block=$FAKE_CLAUDE_BLOCK
+n=1
+until printf '%s\n' "$block" | hive handoff "$HIVE_RUN" >> "$FAKE_CLAUDE_RECORD/handoff" 2>&1; do
+  n=$((n + 1))
+  eval "block=\${FAKE_CLAUDE_BLOCK_$n:-}"
+  if [ -z "$block" ]; then
+    exit 1
+  fi
+done
 if [ "${FAKE_CLAUDE_AFTER_HANDOFF:-wait}" = exit ]; then
   exit 0
 fi

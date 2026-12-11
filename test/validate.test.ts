@@ -5,12 +5,14 @@ import { test } from "node:test";
 import { runCli, writeTree } from "./helpers.ts";
 import type { TreeFiles } from "./helpers.ts";
 
-test("the minimal example tree is valid, with nothing on stderr", () => {
-  const run = runCli(["validate", "examples/minimal"]);
-  assert.equal(run.stderr, "");
-  assert.equal(run.code, 0);
-  assert.equal(run.stdout, "examples/minimal: valid\n");
-});
+for (const example of ["minimal", "one-stage"]) {
+  test(`the ${example} example tree is valid, with nothing on stderr`, () => {
+    const run = runCli(["validate", `examples/${example}`]);
+    assert.equal(run.stderr, "");
+    assert.equal(run.code, 0);
+    assert.equal(run.stdout, `examples/${example}: valid\n`);
+  });
+}
 
 const FACTORY = `schemaVersion: "0.1"
 name: Test factory

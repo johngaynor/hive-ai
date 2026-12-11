@@ -28,8 +28,14 @@ export function formatEvent(event: RunEvent): string {
       const repos = event.repositories.map((repo) => `${repo.owner}/${repo.name}@${repo.commit.slice(0, 7)}`);
       return line(`foreman ${event.factory.foreman} on ${JSON.stringify(event.ask)}, in ${repos.join(" ") || "no repository"}`);
     }
-    case "handoff":
-      return line(`${event.status}: ${event.summary}`);
+    case "stage":
+      return line(event.stage);
+    case "handoff": {
+      if (event.stage === undefined) return line(`${event.status}: ${event.summary}`);
+      const next = event.next ? `, next ${event.next}` : "";
+      const outputs = event.outputs ? ` Outputs: ${event.outputs}` : "";
+      return line(`${event.status} at ${event.stage}${next}: ${event.summary}${outputs}`);
+    }
     case "refused":
       return line(event.reasons.join("; "));
     case "end":

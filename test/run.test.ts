@@ -30,16 +30,17 @@ function foreman(frontmatter = ""): string {
   return `---\nworkerRole: foreman\nrequiredRepos:\n  - owner: acme\n    name: docs\n${frontmatter}---\n${BODY}`;
 }
 
-const BLUEPRINT = `blueprint:
-  worker: foreman
-  start:
-    to: build
-  stages:
-    build:
-      worker: foreman
-      prompt: Build it.
-      to: end
-`;
+/** A blueprint whose root scope, driven by the foreman, has the stages given. */
+function blueprint(stages: string): string {
+  return `blueprint:\n  worker: foreman\n  start:\n    to: build\n  stages:\n${stages}`;
+}
+
+/** A leaf stage the foreman runs, with more lines from a row, and its edges. */
+function stage(name: string, to: string, more = ""): string {
+  return `    ${name}:\n      worker: foreman\n      prompt: Do the ${name} work.\n${more}      to: ${to}\n`;
+}
+
+const BUILDER = "---\ndescription: Builds what it is given.\n---\nYou build things.\n";
 
 interface Setup {
   home: string;
@@ -179,7 +180,48 @@ const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegE
     files: { "workers/foreman/worker.md": foreman("harness:\n  type: codex\n  model: gpt\n") },
     error: /the foreman foreman runs on the codex harness/,
   },
-  { name: "a blueprint", files: { "factory.yaml": FACTORY + BLUEPRINT }, error: /has a blueprint/ },
+  {
+    name: "a blueprint of two stages",
+    files: { "factory.yaml": FACTORY + blueprint(stage("build", "check") + stage("check", "end")) },
+    error: /its blueprint has 2 stages, build and check, and hive runs a blueprint of one stage so far/,
+  },
+  {
+    name: "a blueprint whose stage has a gate",
+    files: {
+      "factory.yaml":
+        FACTORY + blueprint(stage("build", "end", "      gates:\n        approve:\n          prompt: Approve it?\n          outputs: yes or no\n")),
+    },
+    error: /the stage build has gates, approve, which hive does not run yet/,
+  },
+  {
+    name: "a blueprint whose stage is a nested scope",
+    files: {
+      "factory.yaml":
+        FACTORY +
+        blueprint(
+          "    build:\n      worker: builder\n      start:\n        to: inner\n      stages:\n" +
+            "        inner:\n          worker: builder\n          prompt: Build it.\n          to: end\n      to: end\n",
+        ),
+      "workers/builder/worker.md": BUILDER,
+    },
+    error: /the stage build is a nested scope, which hive does not run yet/,
+  },
+  {
+    name: "a blueprint whose stage another worker runs",
+    files: {
+      "factory.yaml": FACTORY + blueprint(stage("build", "end").replace("worker: foreman", "worker: builder")),
+      "workers/builder/worker.md": BUILDER,
+    },
+    error: /the stage build is run by builder, not the foreman foreman, and hive does not run a stage as a child run yet/,
+  },
+  {
+    name: "a blueprint whose stage has an edge back to itself",
+    files: {
+      "factory.yaml":
+        FACTORY + blueprint(stage("build", "\n        - stage: build\n          when: it needs more\n        - stage: end\n          when: it is done")),
+    },
+    error: /the stage build has an edge back to itself, and hive does not run a move between stages yet/,
+  },
 ];
 
 for (const row of refusals) {
