@@ -17,14 +17,17 @@ if [ -z "${FAKE_CLAUDE_BLOCK:-}" ]; then
   exit "${FAKE_CLAUDE_EXIT:-0}"
 fi
 cp "$HIVE_HOME/runs/$HIVE_RUN/log.jsonl" "$FAKE_CLAUDE_RECORD/log-before"
+# The wait and the trap come before the hand-off, since hive run may stop the
+# fake as soon as the hand-off is in the log. The sleep holds none of the
+# fake's output open, so that the test, which reads hive's output to its end,
+# does not wait on it, and it goes when the fake does, however it ends.
+sleep 60 < /dev/null > /dev/null 2>&1 &
+waiting=$!
+trap 'kill "$waiting" 2> /dev/null || true' EXIT
+trap 'echo TERM > "$FAKE_CLAUDE_RECORD/stopped"; exit 143' TERM
 printf '%s\n' "$FAKE_CLAUDE_BLOCK" | hive handoff "$HIVE_RUN" > "$FAKE_CLAUDE_RECORD/handoff" 2>&1
 if [ "${FAKE_CLAUDE_AFTER_HANDOFF:-wait}" = exit ]; then
   exit 0
 fi
-# The sleep holds none of the fake's output open, so that the test, which
-# reads hive's output to its end, does not wait on it once the fake is gone.
-sleep 60 < /dev/null > /dev/null 2>&1 &
-waiting=$!
-trap 'kill "$waiting"; echo TERM > "$FAKE_CLAUDE_RECORD/stopped"; exit 143' TERM
 wait "$waiting"
 echo "not stopped" > "$FAKE_CLAUDE_RECORD/stopped"
