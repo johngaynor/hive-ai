@@ -1,14 +1,18 @@
 // The blueprint interpreter: a state machine over a blueprint's stages. It
 // works from the resolved model alone. Before anything is made, it checks that
-// it can run the blueprint: stages the foreman runs, with no loop, no gates and
-// no nested scope, entered from one stage. Then it enters each stage in turn:
-// it logs the entry, runs the stage in the foreman's session, and reads the
+// it can run the blueprint: stages the foreman runs, with no gates and no
+// nested scope, entered from one stage. Then it enters each stage in turn: it
+// logs the entry, runs the stage in the foreman's session, and reads the
 // stage's hand-off from the log, which hive handoff has checked against the
 // stage's `to` edges and `outputs`. Only then does it log the next stage, from
 // the hand-off's `next`, or end the run: a session never moves a run on its own
-// say. As SPEC §5.3 runs a stage whose worker is its scope's inline in that
-// worker's session, the foreman's stages are one Claude Code session, started
-// in the first stage and resumed, with its context, in each after it.
+// say. The next stage may be one the run has entered before, or the same one,
+// as when a review sends a change back to its build: the run enters it again,
+// unless it has entered it as many times as the stage's maxEntries, its cap,
+// when the run ends failed instead. As SPEC §5.3 runs a stage whose worker is
+// its scope's inline in that worker's session, the foreman's stages are one
+// Claude Code session, started in the first stage and resumed, with its
+// context, in each after it.
 
 import { randomUUID } from "node:crypto";
 import { listed } from "./handoff.ts";
@@ -39,9 +43,7 @@ export function checkBlueprint(blueprint: BlueprintScope, foreman: string): { ok
     reasons.push(`its blueprint's start goes to no stage, so there is no stage to run`);
   }
 
-  const stages = Object.values(blueprint.stages);
-  const order = new Map(stages.map((stage, i) => [stage.name, i]));
-  for (const stage of stages) {
+  for (const stage of Object.values(blueprint.stages)) {
     if (stage.scope !== null) reasons.push(`the stage ${stage.name} is a nested scope, which hive does not run yet`);
     if (stage.worker !== foreman) {
       reasons.push(
@@ -52,35 +54,7 @@ export function checkBlueprint(blueprint: BlueprintScope, foreman: string): { ok
     if (gates.length > 0) reasons.push(`the stage ${stage.name} has gates, ${listed(gates)}, which hive does not run yet`);
   }
 
-  // A loop is an edge to a stage that leads back to the edge's own stage. Each
-  // loop has an edge to the same stage or to an earlier one in workflow order,
-  // which is the one named.
-  for (const stage of stages) {
-    for (const target of new Set(stage.to.map((edge) => edge.stage))) {
-      if (target === stage.name) {
-        reasons.push(`the stage ${stage.name} has an edge back to itself, and hive does not run a loop yet`);
-      } else if ((order.get(target) ?? Infinity) < order.get(stage.name)! && reaches(blueprint, target, stage.name)) {
-        reasons.push(
-          `the stage ${stage.name} has an edge back to ${target}, which leads to ${stage.name} again, and hive does not run a loop yet`,
-        );
-      }
-    }
-  }
   return reasons.length > 0 ? { ok: false, reasons } : { ok: true, first: starts[0]! };
-}
-
-/** Whether the stage `from` leads to the stage `to`, through the scope's edges. */
-function reaches(blueprint: BlueprintScope, from: string, to: string): boolean {
-  const seen = new Set<string>();
-  const queue = [from];
-  while (queue.length > 0) {
-    const name = queue.shift()!;
-    if (name === to) return true;
-    if (seen.has(name)) continue;
-    seen.add(name);
-    queue.push(...(blueprint.stages[name]?.to.map((edge) => edge.stage) ?? []));
-  }
-  return false;
 }
 
 export interface StagesRun {
@@ -102,8 +76,8 @@ export interface StagesRun {
  * stage until a hand-off ends the run, and gives how the last stage's session
  * ended: on a hand-off of `done` with `end` next, on one of `failed`, or with
  * none, or, when hive was sent an interrupt or a terminate after a hand-off
- * that moves the run, with why the run stops there. The run's end is not
- * logged here.
+ * that moves the run, or that hand-off's next stage has reached its cap, with
+ * why the run stops there. The run's end is not logged here.
  */
 export async function runStages(r: StagesRun): Promise<Ending> {
   const at = () => new Date().toISOString();
@@ -141,6 +115,16 @@ export async function runStages(r: StagesRun): Promise<Ending> {
       };
     }
     name = handoff.next!;
+    // The run enters no stage more times than its cap, so that a loop ends.
+    const cap = r.blueprint.stages[name]?.maxEntries;
+    const entered = foldRun(r.run.id, readEvents(r.spec.home, r.run.id))?.entries[name] ?? 0;
+    if (cap !== undefined && entered >= cap) {
+      return {
+        ...ending,
+        failure: `the stage ${name} has been entered ${entered} ${entered === 1 ? "time" : "times"}, its cap, so the run did not enter it again`,
+        fromSession: false,
+      };
+    }
   }
 }
 

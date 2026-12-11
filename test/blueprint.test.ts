@@ -18,8 +18,19 @@ const ASK = "Add a footer";
 
 const GOOD = "stage: change\nstatus: done\nnext: end\noutputs: Added footer.html, and opened it.\nsummary: Added the footer.";
 
-/** A tree of two stages, a and b, that the foreman runs, as start → a → b → end, with a's edges set by `aTo`. */
-function twoStages(aTo = "b"): TreeFiles {
+/** Each cap a tree sets as x-hive.maxEntries: on its blueprint, or on the stage a or b. */
+type Caps = { blueprint?: number; a?: number; b?: number };
+
+/** An `x-hive` setting a cap, indented for where it goes, or nothing. */
+function capOf(cap: number | undefined, indent: string): string {
+  return cap === undefined ? "" : `${indent}x-hive:\n${indent}  maxEntries: ${cap}\n`;
+}
+
+/**
+ * A tree of two stages, a and b, that the foreman runs, as start → a → b →
+ * end, with a's edges set by `aTo`, b's by `bTo`, and the caps `caps` sets.
+ */
+function twoStages(aTo = "b", bTo = "end", caps: Caps = {}): TreeFiles {
   return {
     "factory.yaml": `schemaVersion: "0.1"
 name: Two-stage factory
@@ -31,19 +42,19 @@ workerDefaults:
     type: claude-code
     model: ""
 blueprint:
-  worker: foreman
+${capOf(caps.blueprint, "  ")}  worker: foreman
   start:
     to: a
   stages:
     a:
-      worker: foreman
+${capOf(caps.a, "      ")}      worker: foreman
       prompt: Plan the change.
       outputs: The plan.
       to: ${aTo}
     b:
-      worker: foreman
+${capOf(caps.b, "      ")}      worker: foreman
       prompt: Make the change.
-      to: end
+      to: ${bTo}
 `,
     "workers/foreman/worker.md": readFileSync(path.join(EXAMPLE, "workers/foreman/worker.md"), "utf8"),
   };
@@ -258,6 +269,107 @@ test("hive run goes where a hand-off's next says, and ends the run on next: end 
     ["start", "stage a", "session", "handoff", "end"],
   );
 });
+
+/** a's edges back to itself, or on to b. */
+const A_TO_ITSELF = "\n        - stage: a\n          when: the plan needs more\n        - stage: b\n          when: the plan is done";
+/** b's edges back to a, or on to end. */
+const B_TO_A = "\n        - stage: a\n          when: the change fails\n        - stage: end\n          when: the change passes";
+/** a's hand-off back to itself, and b's back to a. */
+const A_AGAIN = A_DONE.replace("next: b", "next: a");
+const B_BACK = B_DONE.replace("next: end", "next: a");
+
+/** A run's stage entries and sessions, in order, from its log. */
+function entriesOf(logged: Record<string, unknown>[]): string[] {
+  return logged
+    .filter((event) => event.kind === "stage" || event.kind === "session")
+    .map((event) => (event.kind === "stage" ? `stage ${event.stage}` : `session ${event.mode}`));
+}
+
+const loops: { name: string; tree: TreeFiles; calls: string[][]; stages: string[] }[] = [
+  {
+    name: "a hand-off back to an earlier stage",
+    tree: twoStages("b", B_TO_A),
+    calls: [[A_DONE], [B_BACK], [A_DONE], [B_DONE]],
+    stages: ["a", "b", "a", "b"],
+  },
+  {
+    name: "a hand-off back to the same stage",
+    tree: twoStages(A_TO_ITSELF),
+    calls: [[A_AGAIN], [A_DONE], [B_DONE]],
+    stages: ["a", "a", "b"],
+  },
+];
+
+for (const row of loops) {
+  test(`hive run enters a stage again on ${row.name}, in the foreman's one session it resumes`, (t) => {
+    const s = setup(t, row.calls, { files: row.tree });
+    const run = hiveRun(s);
+    const id = onlyRun(s);
+    assert.equal(run.code, 0, run.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
+    assert.equal(readFileSync(path.join(s.record, "count"), "utf8").trim(), String(row.calls.length));
+    const logged = events(s, id);
+    assert.deepEqual(
+      entriesOf(logged),
+      row.stages.flatMap((stage, i) => [`stage ${stage}`, i === 0 ? "session started" : "session resumed"]),
+    );
+    assert.equal(logged.at(-1)!.outcome, "done");
+    // Each entry after the first resumes the session the first started.
+    const started = argvOf(s, 1).find((arg) => arg.startsWith("--session-id="))!.slice("--session-id=".length);
+    for (let call = 2; call <= row.calls.length; call++) {
+      assert.ok(argvOf(s, call).includes(`--resume=${started}`), argvOf(s, call).join(" "));
+    }
+    assert.deepEqual(
+      [...new Set(logged.filter((event) => event.kind === "session").map((event) => event.session))],
+      [started],
+    );
+  });
+}
+
+const caps: { name: string; tree: TreeFiles; calls: string[][]; stages: string[]; reason: string }[] = [
+  {
+    name: "the default of 5",
+    tree: twoStages(A_TO_ITSELF),
+    calls: [[A_AGAIN], [A_AGAIN], [A_AGAIN], [A_AGAIN], [A_AGAIN]],
+    stages: ["a", "a", "a", "a", "a"],
+    reason: "the stage a has been entered 5 times, its cap, so the run did not enter it again",
+  },
+  {
+    name: "the blueprint's own maxEntries, for every stage",
+    tree: twoStages("b", B_TO_A, { blueprint: 2 }),
+    calls: [[A_DONE], [B_BACK], [A_DONE], [B_BACK]],
+    stages: ["a", "b", "a", "b"],
+    reason: "the stage a has been entered 2 times, its cap, so the run did not enter it again",
+  },
+  {
+    name: "a stage's own maxEntries, over the blueprint's",
+    tree: twoStages(A_TO_ITSELF, "end", { blueprint: 1, a: 3 }),
+    calls: [[A_AGAIN], [A_AGAIN], [A_AGAIN]],
+    stages: ["a", "a", "a"],
+    reason: "the stage a has been entered 3 times, its cap, so the run did not enter it again",
+  },
+];
+
+for (const row of caps) {
+  test(`hive run ends a run failed when it would enter a stage past its cap, with ${row.name}`, (t) => {
+    const s = setup(t, row.calls, { files: row.tree });
+    const run = hiveRun(s);
+    const id = onlyRun(s);
+    assert.equal(run.code, 1, run.stderr);
+    // No session is resumed for the entry past the cap.
+    assert.equal(readFileSync(path.join(s.record, "count"), "utf8").trim(), String(row.calls.length));
+    const logged = events(s, id);
+    assert.deepEqual(
+      entriesOf(logged).filter((entry) => entry.startsWith("stage ")),
+      row.stages.map((stage) => `stage ${stage}`),
+    );
+    const end = logged.at(-1)!;
+    assert.deepEqual([end.kind, end.outcome, end.reason, end.exitCode, end.signal], ["end", "failed", row.reason, null, null]);
+    assert.ok(run.stderr.includes(`hive: run ${id} failed: ${row.reason}\n`), run.stderr);
+    const log = runCli(["log", id], { env: s.env });
+    assert.equal(log.code, 0, log.stderr);
+    assert.match(log.stdout.trimEnd().split("\n").at(-1)!, new RegExp(`^\\S+Z {2}end {6}failed: ${row.reason}$`));
+  });
+}
 
 /** Runs hive run on the setup's tree, sends it `signal` once the fake's first hand-off is recorded, and gives its exit code. */
 function hiveRunSignalled(s: Setup, signal: NodeJS.Signals): Promise<{ code: number | null; stderr: string }> {

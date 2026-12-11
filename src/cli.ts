@@ -68,7 +68,7 @@ first, and starts nothing when the tree is not valid, when it has a
 blueprint hive can't run yet, when the foreman's harness is not
 claude-code, or when a repository it prepares has no clone set with
 hive repo set. hive runs a blueprint of leaf stages that the foreman runs,
-entered from one stage, with no loop and no gates.
+entered from one stage, with no gates. Its stages may loop.
 
 Then it makes a run in HIVE_HOME/runs/<run>/, logs its start, makes a
 detached worktree at work/<owner>/<name> of each repository it prepares, at
@@ -92,6 +92,12 @@ prompt and how to hand it off. Once hive handoff has checked a stage's
 hand-off, hive run lets the session end its turn and goes on to the stage
 the hand-off's next names, or, on next: end or a hand-off of failed, ends
 the run. A run sent an interrupt or a terminate goes on to no other stage.
+
+A next may name a stage the run has entered before, or the one it is in,
+and the run enters it again. A run enters each stage at most as many times
+as its cap, 5 unless the tree sets x-hive: { maxEntries: <n> } on the
+blueprint, for every stage, or on a stage, for that stage alone. A hand-off
+that would enter a stage once more ends the run failed, naming the stage.
 `;
 
 const HANDOFF_HELP = `Usage: hive handoff <run> <<'EOF'

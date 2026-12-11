@@ -103,6 +103,8 @@ export interface RunState {
   start: StartEvent;
   /** The stage of its blueprint the run is in: the last one it entered, or `null` for none. */
   stage: string | null;
+  /** How many times the run has entered each stage of its blueprint, by the stage's name: a stage it has not entered has none. */
+  entries: Record<string, number>;
   /**
    * The hand-off of the current entry: the first accepted since the run last
    * entered a stage, or, in a run with no blueprint, the first accepted. `null`
@@ -190,9 +192,15 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
   const entered = events.findLastIndex((event) => event.kind === "stage");
   const stage = entered === -1 ? null : (events[entered] as StageEvent).stage;
   const handoff = events.slice(entered + 1).find((event): event is HandoffEvent => event.kind === "handoff") ?? null;
+  const counts = new Map<string, number>();
+  for (const event of events) {
+    if (event.kind === "stage") counts.set(event.stage, (counts.get(event.stage) ?? 0) + 1);
+  }
+  // From entries, so that a stage named __proto__ is counted as an entry, not set as the record's prototype.
+  const entries = Object.fromEntries(counts);
   const session =
     events.findLast((event): event is SessionEvent => event.kind === "session" && event.worker === start.factory.foreman)
       ?.session ?? null;
   const end = events.findLast((event): event is EndEvent => event.kind === "end") ?? null;
-  return { id, status: end === null ? "running" : end.outcome, start, stage, handoff, session, end };
+  return { id, status: end === null ? "running" : end.outcome, start, stage, entries, handoff, session, end };
 }

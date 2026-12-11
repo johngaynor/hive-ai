@@ -45,6 +45,9 @@ import type {
 /** The harness `model: <id>` selects. */
 export const DEFAULT_HARNESS = "claude-code";
 
+/** How many times a run may enter a stage, when neither the stage nor the blueprint sets `x-hive.maxEntries`. */
+export const DEFAULT_MAX_ENTRIES = 5;
+
 export type ResolveResult = { ok: true; factory: ResolvedFactory } | { ok: false; errors: TreeError[] };
 
 /** The model of a tree, or every error that stops hive from making one, as `hive validate` gives them. */
@@ -96,7 +99,10 @@ export function resolve(tree: Tree): ResolveResult {
   const blueprint =
     factory.blueprint === undefined
       ? null
-      : { worker: factory.blueprint.worker, ...scopeOf(tree.root, factory.blueprint, promptErrors) };
+      : {
+          worker: factory.blueprint.worker,
+          ...scopeOf(tree.root, factory.blueprint, factory.blueprint["x-hive"]?.maxEntries ?? DEFAULT_MAX_ENTRIES, promptErrors),
+        };
   if (promptErrors.length > 0) return { ok: false, errors: promptErrors };
 
   return {
@@ -150,7 +156,12 @@ interface RawFactory {
   repositories: { owner: string; name: string; codeForge?: string; deferred?: boolean }[];
   networkPolicy?: NetworkPolicy | null;
   workerDefaults: RawSettings;
-  blueprint?: { worker: string } & RawScope;
+  blueprint?: { worker: string; "x-hive"?: RawHive } & RawScope;
+}
+
+/** Hive's own keys on a blueprint or a stage, which validation has checked. */
+interface RawHive {
+  maxEntries?: number;
 }
 
 interface RawScope {
@@ -171,6 +182,7 @@ interface RawStage {
   to: RawEdges;
   start?: RawScope["start"];
   stages?: RawScope["stages"];
+  "x-hive"?: RawHive;
 }
 
 /** What a worker inherits, resolved for the level above it. */
@@ -235,7 +247,11 @@ function requiredRepo(entry: { owner: string; name: string; codeForge?: string }
 // ---------------------------------------------------------------------------
 // The blueprint
 
-function scopeOf(root: string, scope: RawScope, errors: TreeError[]): Omit<BlueprintScope, "worker"> {
+/**
+ * A scope's start and stages. `maxEntries` is the blueprint's cap, which each
+ * stage takes, nested scopes' too, unless it sets its own.
+ */
+function scopeOf(root: string, scope: RawScope, maxEntries: number, errors: TreeError[]): Omit<BlueprintScope, "worker"> {
   const stages: [string, BlueprintStage][] = [];
   for (const [name, stage] of Object.entries(scope.stages)) {
     let prompt: string | null = null;
@@ -258,9 +274,10 @@ function scopeOf(root: string, scope: RawScope, errors: TreeError[]): Omit<Bluep
       outputs: stage.outputs ?? null,
       prompt,
       promptFile,
-      scope: stage.stages === undefined ? null : scopeOf(root, { start: stage.start!, stages: stage.stages }, errors),
+      scope: stage.stages === undefined ? null : scopeOf(root, { start: stage.start!, stages: stage.stages }, maxEntries, errors),
       gates: Object.fromEntries(gates),
       to: edgesOf(stage.to),
+      maxEntries: stage["x-hive"]?.maxEntries ?? maxEntries,
     };
     stages.push([name, resolved]);
   }

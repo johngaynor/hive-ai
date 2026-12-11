@@ -455,7 +455,11 @@ interface Scope {
   drivers: string[];
 }
 
-/** §5.3: the blueprint's workers, stage names, edges, reachability, prompt files and containment. */
+/**
+ * §5.3: the blueprint's workers, stage names, edges, reachability, prompt
+ * files and containment, and hive's own `x-hive` on the blueprint and each
+ * stage.
+ */
 function checkBlueprint(
   root: string,
   blueprint: Record<string, unknown>,
@@ -472,6 +476,7 @@ function checkBlueprint(
       add(["blueprint", "worker"], `must name the foreman, ${foreman}, not ${blueprint.worker}`);
     }
   }
+  checkHive(blueprint["x-hive"], ["blueprint", "x-hive"], add);
   if (!isRecord(blueprint.stages)) return;
 
   // Every stage's name, where it first appears, to find a name used twice.
@@ -508,6 +513,7 @@ function checkBlueprint(
       if (first) add(at, `the stage name ${name} is used at ${formatField(first)} too; each stage name is used once in a blueprint`);
       else firstSeen.set(name, at);
       if (!isRecord(stage)) continue;
+      checkHive(stage["x-hive"], [...at, "x-hive"], add);
 
       const worker = typeof stage.worker === "string" && stage.worker.trim() !== "" ? stage.worker : undefined;
       const isScope = isRecord(stage.stages);
@@ -549,6 +555,29 @@ function checkBlueprint(
     const entries = startEdges.map((edge) => edge.target);
     if (!broken && entries.length > 0 && !reachesEnd(entries, next)) {
       add(scope.at, "end can't be reached from start");
+    }
+  }
+}
+
+/** The keys hive reads under `x-hive` on a blueprint or a stage. */
+const HIVE_KEYS = ["maxEntries"];
+
+/**
+ * Hive's own keys on a blueprint or a stage: a mapping with only `maxEntries`,
+ * the times a run may enter a stage, a whole number of 1 or more. A key hive
+ * does not read is an error, so that a typo is caught.
+ */
+function checkHive(hive: unknown, at: (string | number)[], add: (at: (string | number)[], message: string) => void): void {
+  if (hive === undefined) return;
+  if (!isRecord(hive)) {
+    add(at, "must be a mapping, such as { maxEntries: 5 }");
+    return;
+  }
+  for (const [key, value] of Object.entries(hive)) {
+    if (!HIVE_KEYS.includes(key)) {
+      add([...at, key], `is not a key hive reads; x-hive takes ${HIVE_KEYS.join(", ")}`);
+    } else if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+      add([...at, key], "must be a whole number of 1 or more");
     }
   }
 }

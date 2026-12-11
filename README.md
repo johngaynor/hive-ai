@@ -32,7 +32,8 @@ hive validate examples/minimal
 `workers/<name>/worker.md`, and checks them against the OFS v0.1 schemas,
 which are pinned in `schemas/ofs-0.1/`, and the spec's cross-file rules, such
 as that exactly one worker is the foreman, and that every stage of a
-blueprint can reach `end`. It prints each error as `<file>: <field>: <message>`
+blueprint can reach `end`, and hive's own `x-hive` keys on a blueprint and
+its stages, as [below](#run-a-blueprint-of-several-stages) says. It prints each error as `<file>: <field>: <message>`
 and exits 1, or says the tree is valid and exits 0. Other resource files, such
 as `runners/` and `automations/`, are not checked yet: it says so when a tree
 has them.
@@ -51,7 +52,7 @@ hive resolve examples/minimal
 with the same errors when it is not valid. Otherwise it prints, as JSON, the
 one factory model the rest of hive works from: the repositories, each worker
 with its prompt and its settings, and the blueprint, with each stage's prompt
-read in from its file.
+read in from its file and its cap on entries, `maxEntries`.
 
 Each worker's settings are inherited from `workerDefaults` as section 4 of the
 spec says. An omitted field inherits. `null` inherits on `model`, `runner`,
@@ -141,9 +142,10 @@ the foreman runs, and `end`. Its prompt is in `stages/change.md`, and it
 declares its `outputs` and goes `to: end`. `hive run` runs a blueprint whose
 root scope has leaf stages, each with a `prompt`, all run by the foreman, such
 as `start → plan → change → end`, or one whose stage goes to another stage or
-to `end`, as its hand-off says. It starts nothing, and says why, on any other
-blueprint: one with a loop, which is an edge back to an earlier stage or to
-the stage itself, a stage with `gates`, a stage that is a nested scope, a
+to `end`, as its hand-off says. A blueprint may loop: a stage may have an
+edge back to an earlier stage, as a review that sends a change back to its
+build does, or to itself. It starts nothing, and says why, on any other
+blueprint: one with a stage with `gates`, a stage that is a nested scope, a
 stage run by a worker other than the foreman, which would be a child run, or
 a `start` with edges to more than one stage, whose `when` hive has no session
 to judge.
@@ -171,6 +173,38 @@ session that exits without handing off its stage ends the run as failed.
 An interrupt or a terminate sent to `hive run` is passed on to the session,
 and a run sent one goes on to no other stage: when it comes after a hand-off
 that would move the run, the run ends failed, saying so.
+
+A hand-off whose `next` names a stage the run has entered before, or the
+stage it is in, enters that stage again, in the same session, as any move
+does. So that a loop ends, a run enters each stage at most as many times as
+its cap, which is 5 unless the tree sets its own. A hand-off that would enter
+a stage once more ends the run failed instead, without resuming the session,
+and `hive run` and `hive log` name the stage, as in `the stage build has been
+entered 5 times, its cap, so the run did not enter it again`. OFS has no field
+for a cap, so the tree sets one under `x-hive`, which OFS allows: on the
+`blueprint` for every stage, nested scopes' too, or on a stage for that stage
+alone, which takes the place of the blueprint's:
+
+```yaml
+blueprint:
+  x-hive:
+    maxEntries: 3
+  worker: foreman
+  start:
+    to: build
+  stages:
+    build:
+      x-hive:
+        maxEntries: 10
+      worker: foreman
+      prompt: Build the change.
+      to: review
+```
+
+`hive validate` checks each `x-hive` on the blueprint and its stages: a
+mapping with only `maxEntries`, a whole number of 1 or more, so that a key
+hive does not read, such as a typo, is an error. `hive resolve` shows each
+stage's cap as its `maxEntries`.
 
 ## Hand off a run's outcome
 
