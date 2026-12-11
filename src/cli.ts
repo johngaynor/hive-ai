@@ -11,6 +11,7 @@ import { runResolve } from "./commands/resolve.ts";
 import { runResume } from "./commands/resume.ts";
 import { runRun } from "./commands/run.ts";
 import { runValidate } from "./commands/validate.ts";
+import { runWaiting } from "./commands/waiting.ts";
 import { hiveHome } from "./home.ts";
 
 const HELP = `Usage: hive <command> [options]
@@ -26,6 +27,7 @@ Commands:
   resume <run>      Pick up a blueprint's run that was killed or stopped, and carry it on to its end
   answer <run> <gate> <answer> [<words>...]
                     Answer the gate a run waits at, and carry the run on
+  waiting           List the runs that wait at a gate, with what each asks
   handoff <run>     Record how a run's session says its work ended, from a block on stdin
   log <run>         Print what a run did, in order
 
@@ -203,6 +205,20 @@ Exits 0 when the run ends done, 1 when it ends failed, stops or the answer
 is refused, 3 when it waits at its next gate, and 2 on a usage error.
 `;
 
+const WAITING_HELP = `Usage: hive waiting
+
+Lists each run in HIVE_HOME/runs/ that waits at a gate for a human's
+answer, oldest first, by when its gate was logged: the run, its stage and
+gate, what the gate asks, what the stage returned as its outputs, the
+answers the gate takes, and the hive answer command that answers it. Says
+so when no run waits. It changes nothing.
+
+A run whose log can't be read is named on stderr and skipped, and the
+others are listed.
+
+Exits 0, 1 when a run's log could not be read, and 2 on a usage error.
+`;
+
 const HANDOFF_HELP = `Usage: hive handoff <run> <<'EOF'
 status: done
 summary: <what the session did>
@@ -304,6 +320,13 @@ async function main(argv: string[]): Promise<number> {
       }
       if (rest.length < 3) return usage("answer takes a run, a gate and an answer, then any words", ANSWER_HELP);
       return runAnswer(rest[0]!, rest[1]!, rest[2]!, rest.slice(3).join(" "), hiveHome(), process.env, { out, err });
+    case "waiting":
+      if (help) {
+        process.stdout.write(WAITING_HELP);
+        return 0;
+      }
+      if (rest.length !== 0) return usage("waiting takes no arguments", WAITING_HELP);
+      return runWaiting(hiveHome(), { out, err });
     case "handoff":
       if (help) {
         process.stdout.write(HANDOFF_HELP);
