@@ -38,6 +38,7 @@ An area is one file, `test/<area>.test.ts`, run with
 | `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `blueprint`, `handoff` and `install` |
 | `src/home.ts`, `src/commands/repo.ts` | `repo`, `run` and `blueprint` |
 | `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff`, `run` and `blueprint` |
+| `src/blueprint.ts` | `run`, `blueprint` and `handoff` |
 | `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run` and `blueprint` |
 | `test/<area>.test.ts` | that area |
 | `test/helpers.ts`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `schemas/**`, `.github/workflows/**` | the whole suite |

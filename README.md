@@ -9,7 +9,7 @@ and hive is that runtime.
 So far, the `hive` command checks a tree, prints the factory model it
 resolves to, and runs the tree's foreman on an ask, on this machine, until
 the foreman hands off how its work ended: on its own, or through a blueprint
-of one stage.
+of stages that it runs one after another.
 
 ## Install
 
@@ -88,7 +88,7 @@ hive run examples/minimal "Add a section on installing to the README"
 
 `hive run <tree> <ask>` checks everything before it makes anything. It starts
 nothing, and says why, when the tree is not valid, when it has a blueprint
-hive does not run yet, as [below](#run-a-one-stage-blueprint) says, when the
+hive does not run yet, as [below](#run-a-blueprint-of-several-stages) says, when the
 foreman's harness is not `claude-code`, or when a repository the run prepares
 has no clone set. The run prepares each
 repository that is not `deferred`, and each one the foreman's `requiredRepos`
@@ -130,7 +130,7 @@ logs an end: a session never moves a run on its own say. When the session
 exits without a hand-off, `hive run` ends the run as failed, and exits 1. The
 worktrees are kept.
 
-## Run a one-stage blueprint
+## Run a blueprint of several stages
 
 ```sh
 hive run examples/one-stage "Add a section on installing to the README"
@@ -139,20 +139,38 @@ hive run examples/one-stage "Add a section on installing to the README"
 `examples/one-stage` declares a blueprint: `start`, one stage, `change`, that
 the foreman runs, and `end`. Its prompt is in `stages/change.md`, and it
 declares its `outputs` and goes `to: end`. `hive run` runs a blueprint whose
-root scope has one leaf stage, with a `prompt`, run by the foreman. As section
-5.3 of the spec says, a stage whose worker is the scope's runs inline, in the
-foreman's own session. It starts nothing, and says why, on any other
-blueprint: one of more than one stage, a stage with `gates`, a stage that is a
-nested scope, a stage run by a worker other than the foreman, which would be a
-child run, or a stage with an edge back to itself.
+root scope has leaf stages, each with a `prompt`, all run by the foreman, such
+as `start → plan → change → end`, or one whose stage goes to another stage or
+to `end`, as its hand-off says. It starts nothing, and says why, on any other
+blueprint: one with a loop, which is an edge back to an earlier stage or to
+the stage itself, a stage with `gates`, a stage that is a nested scope, a
+stage run by a worker other than the foreman, which would be a child run, or
+a `start` with edges to more than one stage, whose `when` hive has no session
+to judge.
 
-After the run's start, `hive run` logs that the run has entered the stage.
-The session is started as for the foreman on its own, but its message is the
-stage's prompt, then the ask, and how to hand off names the stage, each of its
-`to` edges, with its `when`, and the `outputs` it declares. The session hands
-off the stage with three more lines, which `hive handoff` checks against
-what the stage declares, as below. The run ends only on a hand-off that
-`hive handoff` has recorded.
+After the run's start, `hive run` logs that the run has entered the stage
+that `start` goes to, and runs it. As section 5.3 of the spec says, a stage
+whose worker is the scope's runs inline, in that worker's session, so the
+foreman's stages are one Claude Code session, which keeps its context from
+stage to stage. The first stage starts it with an id hive makes, as
+`--session-id=<id>`, and each stage after it resumes it, as `--resume=<id>`,
+with the same system prompt and options. `hive run` logs each start and
+resume. The system prompt holds the foreman's prompt and the general rules
+for handing off. Each stage's message names the stage, gives its prompt, and
+says how to hand it off: each of its `to` edges, with its `when`, and the
+`outputs` it declares. The first stage's message has the ask after it.
+
+The session hands off each stage with three more lines, which `hive handoff`
+checks against the stage the run is in, as below. Only then does `hive run`
+move the run: it lets the session end its turn, for up to 5 seconds before it
+stops it, so that what it did is all there for the resume, logs that the run
+has entered the stage the hand-off's `next` names, and resumes the session
+there. A hand-off with `next: end` ends the run done, and one of `failed`
+ends it failed, and on either, `hive run` stops the session at once. A
+session that exits without handing off its stage ends the run as failed.
+An interrupt or a terminate sent to `hive run` is passed on to the session,
+and a run sent one goes on to no other stage: when it comes after a hand-off
+that would move the run, the run ends failed, saying so.
 
 ## Hand off a run's outcome
 
@@ -191,9 +209,10 @@ EOF
 ```
 
 `hive handoff` refuses a block that is not so, and a run that does not exist,
-has ended or has handed off already. It says why, logs the refusal in the
-run's log when there is one, and exits 1, and the refusal is no outcome of the
-run's: a run in a stage stays in it, and its session can give another block.
+has ended or has handed off already: in a blueprint, has handed off the stage
+it is in. It says why, logs the refusal in the run's log when there is one,
+and exits 1, and the refusal is no outcome of the run's: a run in a stage
+stays in it, and its session can give another block.
 It exits 0 when it has recorded the hand-off.
 
 ## Read what a run did
@@ -203,8 +222,9 @@ hive log 20261211T055237Z-a1b2
 ```
 
 `hive log <run>` prints each event of the run in the order it was logged, one
-line each: its time, its kind and what happened: the run's start, the stage
-of its blueprint it entered, its hand-off with its status and summary, and in
+line each: its time, its kind and what happened: the run's start, each stage
+of its blueprint it entered, the foreman's session started or resumed there,
+with its id, each hand-off with its status and summary, and in
 a stage, the stage, the next stage and the outputs, a refused hand-off with
 its reasons, and its end. The log is append-only, and a run's state is folded from it.
 

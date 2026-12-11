@@ -30,6 +30,8 @@ export function formatEvent(event: RunEvent): string {
     }
     case "stage":
       return line(event.stage);
+    case "session":
+      return line(`${event.worker} ${event.mode} ${event.session}`);
     case "handoff": {
       if (event.stage === undefined) return line(`${event.status}: ${event.summary}`);
       const next = event.next ? `, next ${event.next}` : "";
