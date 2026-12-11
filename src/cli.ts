@@ -78,8 +78,7 @@ prepares has no clone set with hive repo set. hive runs a blueprint of leaf
 stages, entered from one stage. Its stages may loop, and each may have gates
 that list their answers under x-hive. It starts nothing, and names the gate
 or edge, on a gate that lists no answers, a gate with a when whose name has
-a comma or is none, an edge an answer takes to end, or a stage whose every
-edge an answer takes.
+a comma or is none, or a stage whose every edge an answer takes.
 
 Then it makes a run in HIVE_HOME/runs/<run>/, logs its start, makes a
 detached worktree at work/<owner>/<name> of each repository it prepares, at
@@ -198,10 +197,14 @@ its end or its next gate. <answer> is one of the answers the gate lists
 under x-hive. An answer that an edge of the gated stage names under x-hive
 sends the run to that edge's stage, the first such edge in order, as when
 changes sends it back to an earlier stage or to the gated stage itself,
-and the run enters it again, with no other gate of the stage asked. Every
-other answer passes the gate, to the next gate the hand-off opened, or once
-each is answered, to the stage the hand-off named. The stage the run enters is given the answer and
-the words. Put -- before words that start with -.
+and the run enters it again, with no other gate of the stage asked. An
+answer whose edge goes to end ends the run there, as failed, with no
+session started and no other gate asked: it says that the run failed,
+naming the gate, the answer and the words, which hive log shows as the
+run's end, and exits 1. Every other answer passes the gate, to the next
+gate the hand-off opened, or once each is answered, to the stage the
+hand-off named. The stage the run enters is given the answer and the
+words. Put -- before words that start with -.
 
 It refuses, says why, and records nothing, so that the run still waits, for
 an answer the gate does not list, a run that does not exist, has ended or
@@ -209,8 +212,9 @@ does not wait at that gate, a gate already answered, and an answer run from
 inside a run's session, where HIVE_RUN is set: only a human answers a gate,
 and a session may not run hive answer.
 
-Exits 0 when the run ends done, 1 when it ends failed, stops or the answer
-is refused, 3 when it waits at its next gate, and 2 on a usage error.
+Exits 0 when the run ends done, 1 when it ends failed, as on an answer
+whose edge goes to end, stops or the answer is refused, 3 when it waits at
+its next gate, and 2 on a usage error.
 `;
 
 const WAITING_HELP = `Usage: hive waiting

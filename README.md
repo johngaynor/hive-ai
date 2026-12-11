@@ -315,7 +315,8 @@ Where that stage has a gate, the move waits for its answer: a run killed
 after the stage handed off, before its gate was logged, it puts at the gate,
 as `hive run` would have, and exits 3; and one whose answer is logged but
 which did not go on, as when `hive answer` was killed, it carries on from the
-answer.
+answer, or, where the answer's edge goes to `end`, ends the run failed, as
+[Wait at a gate](#wait-at-a-gate) says.
 
 It refuses, says why, logs nothing and exits 1, for a run that does not
 exist, that has ended, that has no blueprint, that waits at a gate, which
@@ -434,9 +435,8 @@ one of the answers that gate lists, and is on no `start` edge, as `start` has
 no gate. `hive run` starts nothing, and names the gate or edge, on a gate that
 lists no answers, so that an approval never passes on a "no" it does not list,
 on a gate with a `when` whose name a `gates` line can't give, one with a comma
-in it, or `none`, on an edge an answer takes to `end`, as hive ends a run only
-on a hand-off, and on a stage whose every edge an answer takes, whose hand-off
-would have no `next` to name.
+in it, or `none`, and on a stage whose every edge an answer takes, whose
+hand-off would have no `next` to name.
 
 A gate may be on a stage the foreman runs or on a child run's. When a stage
 hands off `done` and opens a gate, `hive run` ends its session as for any
@@ -471,6 +471,52 @@ not list, a run that does not exist, has ended or does not wait at that gate,
 and a gate already answered. Of two `hive answer` at once, one claims the
 run's pickup, as `hive resume` does, before it records its answer, and the
 other is refused.
+
+An edge to `end` may be taken on an answer too, so that a human can turn a
+stage's work down outright, as well as send it back or let it go on:
+
+```yaml
+    gates:
+      plan-review:
+        prompt: Approve the plan?
+        outputs: approve, changes or reject
+        x-hive:
+          answers: [approve, changes, reject]
+    to:
+      - stage: end
+        when: the human rejects the plan
+        x-hive: { answer: { plan-review: reject } }
+      - stage: plan
+        when: the human asks for changes
+        x-hive: { answer: { plan-review: changes } }
+      - stage: change
+        when: the plan is approved
+```
+
+On that answer, `hive answer` records it, with the words, then ends the run
+there, as failed. It enters no other stage, starts no session and asks none
+of the stage's other gates. The spec gives `end` no outcome, and a human who
+turns a stage's work down has said no to the run, so a run ended on an answer
+always ends failed. `hive answer` says so, naming the gate, the answer and
+the words, and exits 1, as for any run that ends failed:
+
+```
+hive: run 20261211T055237Z-a1b2 failed: the human answered the gate plan-review of the stage plan: reject, which takes the run to end. They said: Not this quarter.
+```
+
+`hive log` shows the answer, with the words, then the run's end, with the
+same reason:
+
+```
+2026-12-11T06:02:41.118Z  answer   reject to plan-review at plan: Not this quarter.
+2026-12-11T06:02:41.131Z  resumed  by hive resume, pid 48211
+2026-12-11T06:02:41.140Z  end      failed: the human answered the gate plan-review of the stage plan: reject, which takes the run to end. They said: Not this quarter.
+```
+
+The run has ended, so `hive waiting` no longer lists it, and `hive answer`
+and `hive resume` refuse it, as any run that has ended. When the answer is
+logged but the end is not, as when `hive answer` was killed, `hive resume`
+ends the run the same way, starts no session, and exits 1.
 
 `hive waiting` lists each run that waits at a gate, oldest first, by when its
 gate was logged, so that a human can see what waits on them without knowing

@@ -63,12 +63,13 @@ function gateWith(lines: string): string {
 
 /**
  * The build stage with a gate, approve, that takes approve or changes, and two
- * edges: one back to build with the edge x-hive given, and one on to review.
+ * edges: one to `target`, back to build unless a row gives another, with the
+ * edge x-hive given, and one on to review.
  */
-function answerEdge(hive: string): string {
+function answerEdge(hive: string, target = "build"): string {
   return BLUEPRINT.replace(
     "      to: review\n",
-    `      to:\n        - stage: build\n          when: the human asks for changes\n          x-hive: ${hive}\n        - stage: review\n          when: otherwise\n` +
+    `      to:\n        - stage: ${target}\n          when: the human asks for changes\n          x-hive: ${hive}\n        - stage: review\n          when: otherwise\n` +
       "      gates:\n        approve:\n          prompt: Approve it?\n          outputs: approve or changes\n" +
       "          x-hive:\n            answers: [approve, changes]\n",
   );
@@ -112,6 +113,10 @@ const passing: { name: string; files: TreeFiles }[] = [
     files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answers: [approve, reject, needs-work]\n"))),
   },
   { name: "an edge that an answer to its stage's gate takes", files: blueprintTree(answerEdge("{ answer: { approve: changes } }")) },
+  {
+    name: "an edge to end that an answer to its stage's gate takes",
+    files: blueprintTree(answerEdge("{ answer: { approve: changes } }", "end")),
+  },
   {
     name: "a blueprint and a stage with x-hive.maxEntries",
     files: blueprintTree(
@@ -327,6 +332,11 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answer: ship is not a gate of the stage build, whose gates are approve",
   },
   {
+    name: "an edge to end whose answer names no gate of its stage",
+    files: blueprintTree(answerEdge("{ answer: { ship: changes } }", "end")),
+    line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answer: ship is not a gate of the stage build, whose gates are approve",
+  },
+  {
     name: "an edge's answer on a stage with no gate",
     files: blueprintTree(answerEdge("{ answer: { approve: changes } }").replace(/      gates:\n(?: {8}.*\n)+/, "")),
     line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answer: approve is not a gate of the stage build, which has no gates",
@@ -334,6 +344,11 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
   {
     name: "an edge's answer that its gate does not list",
     files: blueprintTree(answerEdge("{ answer: { approve: maybe } }")),
+    line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answer: the gate approve takes approve or changes, not maybe",
+  },
+  {
+    name: "an edge to end whose answer its gate does not list",
+    files: blueprintTree(answerEdge("{ answer: { approve: maybe } }", "end")),
     line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answer: the gate approve takes approve or changes, not maybe",
   },
   {
