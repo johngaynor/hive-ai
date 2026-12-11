@@ -45,9 +45,9 @@ export interface SessionExit {
   /** Why it could not start, or `null` when it did. */
   error: string | null;
   /**
-   * The first interrupt or terminate hive was sent, and passed on to the
-   * session, while the session ran, or `null` when it was sent none. A run
-   * that has been sent one goes on to no other stage.
+   * The first interrupt, terminate or hangup hive was sent, and passed on to
+   * the session, while the session ran, or `null` when it was sent none. A run
+   * of a blueprint that has been sent one stops, for hive resume to pick up.
    */
   passed: string | null;
 }
@@ -172,16 +172,22 @@ export function claudeCommand(env: NodeJS.ProcessEnv): string {
 export const STOP_GRACE_MS = 5000;
 
 export interface Session {
+  /** The session's pid, or `null` when it could not start. */
+  pid: number | null;
   /** Resolves when the session has exited, or could not start. */
   exited: Promise<SessionExit>;
   /** Stops the session: SIGTERM, then SIGKILL if it has not exited STOP_GRACE_MS later. */
   stop(): void;
 }
 
+/** The signals that are passed on to a running session rather than ending hive. */
+const PASSED: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
 /**
  * Starts the session with hive's own stdin, stdout and stderr. While it runs,
- * an interrupt or a terminate is passed on to it rather than ending hive, so
- * that hive is still there to log the run's end, and its exit says so.
+ * an interrupt, a terminate or a hangup is passed on to it rather than ending
+ * hive, so that hive is still there to log how the run ends or stops, and its
+ * exit says so.
  */
 export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session {
   writeShim(spec.bin, spec.hive);
@@ -198,16 +204,13 @@ export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session
       passed ??= signal;
       child.kill(signal);
     };
-    const onInt = pass("SIGINT");
-    const onTerm = pass("SIGTERM");
-    process.on("SIGINT", onInt);
-    process.on("SIGTERM", onTerm);
+    const handlers = PASSED.map((signal) => [signal, pass(signal)] as const);
+    for (const [signal, handler] of handlers) process.on(signal, handler);
     const done = (exit: SessionExit) => {
       if (ended) return;
       ended = true;
       clearTimeout(killTimer);
-      process.off("SIGINT", onInt);
-      process.off("SIGTERM", onTerm);
+      for (const [signal, handler] of handlers) process.off(signal, handler);
       resolve(exit);
     };
     child.on("error", (error) => done({ code: null, signal: null, error: error.message, passed }));
@@ -220,5 +223,5 @@ export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session
       if (!ended) child.kill("SIGKILL");
     }, STOP_GRACE_MS);
   };
-  return { exited, stop };
+  return { pid: child.pid ?? null, exited, stop };
 }

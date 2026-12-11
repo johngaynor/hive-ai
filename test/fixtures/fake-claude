@@ -3,7 +3,12 @@
 # counts its calls in the folder FAKE_CLAUDE_RECORD, in count, and records
 # each call's arguments, each ending in a NUL, its folder and its environment
 # there, as argv.<n>, cwd.<n> and env.<n> for its call <n>, from 1. It also
-# writes the last call's as argv, cwd and env.
+# writes the last call's as argv, cwd and env. It writes its pid, last of
+# all, to pid.<n>.
+#
+# With FAKE_CLAUDE_<n>_WAIT set for its call <n>, it then waits without
+# handing off, as a session at work does, until a signal ends it, in the same
+# process, so that a test can kill it by the pid it wrote.
 #
 # With FAKE_CLAUDE_<n>_BLOCK set for its call <n>, or FAKE_CLAUDE_BLOCK for
 # call 1, it then copies the run's log as it is before the hand-off to
@@ -26,6 +31,11 @@ env > "$record/env.$call"
 for file in argv cwd env; do
   cp "$record/$file.$call" "$record/$file"
 done
+echo "$$" > "$record/pid.$call"
+eval "wait=\${FAKE_CLAUDE_${call}_WAIT:-}"
+if [ -n "$wait" ]; then
+  exec sleep 60 < /dev/null > /dev/null 2>&1
+fi
 prefix=FAKE_CLAUDE_${call}_BLOCK
 eval "block=\${$prefix:-}"
 if [ -z "$block" ] && [ "$call" = 1 ]; then

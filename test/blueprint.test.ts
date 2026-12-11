@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { REPO, gitClone, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
+import { REPO, gitClone, runCli, startCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
 import type { Run, TreeFiles } from "./helpers.ts";
 import { foldRun, readEvents } from "../src/store/log.ts";
 
@@ -377,52 +376,37 @@ for (const row of caps) {
   });
 }
 
-/** Runs hive run on the setup's tree, sends it `signal` once the fake's first hand-off is recorded, and gives its exit code. */
-function hiveRunSignalled(s: Setup, signal: NodeJS.Signals): Promise<{ code: number | null; stderr: string }> {
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries({ ...process.env, ...s.env })) {
-    if (value !== undefined) env[name] = value;
-  }
-  const child = spawn(
-    process.execPath,
-    ["--disable-warning=ExperimentalWarning", path.join(REPO, "src", "cli.ts"), "run", s.tree, ASK],
-    { cwd: REPO, env, stdio: ["ignore", "ignore", "pipe"] },
-  );
-  let stderr = "";
-  child.stderr.on("data", (chunk) => (stderr += chunk));
-  const handoff = path.join(s.record, "handoff");
-  const timer = setInterval(() => {
-    if (existsSync(handoff) && /recorded the hand-off/.test(readFileSync(handoff, "utf8"))) {
-      clearInterval(timer);
-      child.kill(signal);
-    }
-  }, 20);
-  return new Promise((resolve) => {
-    child.on("close", (code) => {
-      clearInterval(timer);
-      resolve({ code, stderr });
-    });
-  });
-}
-
-// hive passes an interrupt or a terminate on to the session. Once a stage has handed off, the session it stops is not resumed.
+// hive passes an interrupt, a terminate or a hangup on to the session. Once a stage has handed off to another, the run stops
+// there, and hive resume goes on to the stage the hand-off names, without resuming the stage that handed off.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  test(`hive run sent ${signal} after a stage hands off to another ends the run failed, and enters no other stage`, async (t) => {
+  test(`hive run sent ${signal} after a stage hands off to another stops the run, and hive resume enters the next stage`, async (t) => {
     const s = setup(t, [[A_DONE], [B_DONE]], { files: twoStages() });
     // The session waits once it has handed off, so that the signal comes while hive waits for it to end its turn.
     s.env.FAKE_CLAUDE_AFTER_HANDOFF = "wait";
-    const run = await hiveRunSignalled(s, signal);
+    const started = startCli(["run", s.tree, ASK], { env: s.env });
+    const handoff = path.join(s.record, "handoff");
+    await waitFor(() => existsSync(handoff) && /recorded the hand-off/.test(readFileSync(handoff, "utf8")), "a's hand-off");
+    started.child.kill(signal);
+    const run = await started.done;
     const id = onlyRun(s);
     assert.equal(run.code, 1, run.stderr);
     assert.equal(readFileSync(path.join(s.record, "count"), "utf8").trim(), "1");
     const logged = events(s, id);
     assert.deepEqual(
       logged.map((event) => event.kind),
-      ["start", "stage", "session", "handoff", "end"],
+      ["start", "stage", "session", "handoff", "stopped"],
     );
-    assert.equal(logged[4]!.outcome, "failed");
-    assert.match(logged[4]!.reason as string, new RegExp(`^hive run was sent ${signal} after the stage a handed off, so the run did not go on to the stage b$`));
-    assert.match(run.stderr, new RegExp(`run ${id} failed: hive run was sent ${signal}`));
+    assert.deepEqual([logged[4]!.signal, logged[4]!.stage], [signal, "a"]);
+    assert.match(run.stderr, new RegExp(`run ${id} stopped on ${signal} at the stage a: pick it up with hive resume ${id}$`, "m"));
+
+    const resumed = runCli(["resume", id], { env: s.env });
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.equal(readFileSync(path.join(s.record, "count"), "utf8").trim(), "2");
+    assert.ok(argvOf(s, 2).at(-1)!.startsWith("# The stage b\n"), argvOf(s, 2).at(-1));
+    assert.deepEqual(
+      events(s, id).slice(5).map((event) => (event.kind === "stage" ? `stage ${event.stage}` : event.kind)),
+      ["resumed", "stage b", "session", "handoff", "end"],
+    );
   });
 }
 

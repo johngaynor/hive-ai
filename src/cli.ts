@@ -7,6 +7,7 @@ import { runHandoff } from "./commands/handoff.ts";
 import { runLog } from "./commands/log.ts";
 import { runRepoSet } from "./commands/repo.ts";
 import { runResolve } from "./commands/resolve.ts";
+import { runResume } from "./commands/resume.ts";
 import { runRun } from "./commands/run.ts";
 import { runValidate } from "./commands/validate.ts";
 import { hiveHome } from "./home.ts";
@@ -21,6 +22,7 @@ Commands:
   repo set <owner/name> <path>
                     Record the local clone a repository's worktrees are made from
   run <tree> <ask>  Run the tree's foreman on the ask, in worktrees, as a headless Claude Code session
+  resume <run>      Pick up a blueprint's run that was killed or stopped, and carry it on to its end
   handoff <run>     Record how a run's session says its work ended, from a block on stdin
   log <run>         Print what a run did, in order
 
@@ -91,13 +93,41 @@ with its context in each stage after it. Each stage's message gives its
 prompt and how to hand it off. Once hive handoff has checked a stage's
 hand-off, hive run lets the session end its turn and goes on to the stage
 the hand-off's next names, or, on next: end or a hand-off of failed, ends
-the run. A run sent an interrupt or a terminate goes on to no other stage.
+the run.
 
 A next may name a stage the run has entered before, or the one it is in,
 and the run enters it again. A run enters each stage at most as many times
 as its cap, 5 unless the tree sets x-hive: { maxEntries: <n> } on the
 blueprint, for every stage, or on a stage, for that stage alone. A hand-off
 that would enter a stage once more ends the run failed, naming the stage.
+
+hive run passes an interrupt, a terminate or a hangup on to the session. In
+a blueprint, the run then stops without an end, unless the stage's hand-off
+ended it: hive run logs that it stopped, says to pick it up with hive resume
+<run>, and exits 1. Without a blueprint, the run ends as failed.
+`;
+
+const RESUME_HELP = `Usage: hive resume <run>
+
+Picks up the run <run> in HIVE_HOME/runs/, a blueprint's run whose hive run
+was killed, or stopped by an interrupt, a terminate or a hangup, at the stage
+its log says it is in, and carries it on to its end, as hive run does. It
+works from the run's log alone: the model, the repositories and the ask its
+start logged, so a tree changed since the run started does not change it.
+
+Where the stage it is in has handed off, it makes the move the hand-off says.
+Where it has not, it resumes the foreman's session, with --resume and the
+context it had, telling it that the run was stopped and has been picked up,
+then giving the stage's message again. A session Claude Code has no record
+of exits without a hand-off, which ends the run as failed.
+
+It refuses, says why, and changes nothing, for a run that does not exist,
+has ended, has no blueprint, or is still running: one whose hive, or whose
+foreman's session, has a pid that is still running. A pid another process
+has taken since reads as running too.
+
+Exits 0 when the run ends done, 1 when it ends failed, stops again or is
+refused, and 2 on a usage error.
 `;
 
 const HANDOFF_HELP = `Usage: hive handoff <run> <<'EOF'
@@ -187,6 +217,13 @@ async function main(argv: string[]): Promise<number> {
       if (rest.length !== 2) return usage("run takes one tree and one ask", RUN_HELP);
       if (rest[1]!.trim() === "") return usage("the ask is empty", RUN_HELP);
       return runRun(rest[0]!, rest[1]!, hiveHome(), process.env, { out, err });
+    case "resume":
+      if (help) {
+        process.stdout.write(RESUME_HELP);
+        return 0;
+      }
+      if (rest.length !== 1) return usage("resume takes one run", RESUME_HELP);
+      return runResume(rest[0]!, hiveHome(), process.env, { out, err });
     case "handoff":
       if (help) {
         process.stdout.write(HANDOFF_HELP);
