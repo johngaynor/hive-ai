@@ -73,11 +73,10 @@ first, and starts nothing when the tree is not valid, when it has a
 blueprint hive can't run yet, when the foreman's harness, or that of a
 worker that runs a stage, is not claude-code, or when a repository it
 prepares has no clone set with hive repo set. hive runs a blueprint of leaf
-stages, entered from one stage. Its stages may loop, and each may have one
-gate, with no when, that lists its answers under x-hive. It starts nothing,
-and names the gate or edge, on a gate that lists no answers, a gate with a
-when, a stage with more than one gate, or an edge whose x-hive names an
-answer.
+stages, entered from one stage. Its stages may loop, and each may have gates
+that list their answers under x-hive. It starts nothing, and names the gate
+or edge, on a gate that lists no answers, a gate with a when whose name has
+a comma or is none, or an edge whose x-hive names an answer.
 
 Then it makes a run in HIVE_HOME/runs/<run>/, logs its start, makes a
 detached worktree at work/<owner>/<name> of each repository it prepares, at
@@ -128,12 +127,18 @@ of which passes the gate:
       x-hive:
         answers: [approve, reject]
 
+A gate with a when opens only when the stage's hand-off names it on its
+gates line, which a hand-off of done gives when the stage has such a gate:
+the gates whose when holds, comma-separated, or none. A stage's open gates
+are asked one at a time, in the order the tree declares them.
+
 hive run then ends the stage's session, as for any move: it lets the
 foreman's session end its turn, and stops it if it has not, and stops a
-child run's at once. It logs the gate, says that the run waits, at which
-stage and gate, what the gate asks and how to answer it, and exits 3, with
-nothing of the run left running. hive answer <run> <gate> <answer> carries
-it on.
+child run's at once. It logs the first open gate, says that the run waits,
+at which stage and gate, what the gate asks and how to answer it, and exits
+3, with nothing of the run left running. hive answer <run> <gate> <answer>
+carries it on, to the next open gate, or once each is answered, to the stage
+the hand-off named.
 `;
 
 const RESUME_HELP = `Usage: hive resume <run>

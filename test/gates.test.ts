@@ -9,7 +9,7 @@ import type { Run } from "./helpers.ts";
 import { isAlive } from "../src/commands/resume.ts";
 import { readTree } from "../src/loader/read.ts";
 import { resolve } from "../src/loader/resolve.ts";
-import { appendEvent, makeRun } from "../src/store/log.ts";
+import { appendEvent, foldRun, makeRun, readEvents } from "../src/store/log.ts";
 import type { RunEvent } from "../src/store/log.ts";
 
 const FAKE_CLAUDE = path.join(REPO, "test", "fixtures", "fake-claude");
@@ -26,12 +26,23 @@ const GATES = {
 };
 
 /**
- * A tree of two stages, as start → a → b → end, with a gate on each stage
- * `gated` names. The foreman runs both, or with `child` set, the planner runs
- * a, as a child run.
+ * The gates on a for the cases of a gate with a when: billing, which opens only
+ * when its when holds, declared before plan-review, which opens on every
+ * hand-off of done.
  */
-function tree(gated: ("a" | "b")[], child = false): string {
-  const gate = (stage: "a" | "b") => (gated.includes(stage) ? GATES[stage] : "");
+const WHEN_GATES =
+  "      gates:\n        billing:\n          when: the change touches billing\n          prompt: Approve the billing change?\n" +
+  "          outputs: approve or reject\n          x-hive:\n            answers: [approve, reject]\n" +
+  GATES.a.replace("      gates:\n", "");
+
+/**
+ * A tree of two stages, as start → a → b → end, with a gate on each stage
+ * `gated` names, or, for `a-when`, the gates WHEN_GATES gives on a. The
+ * foreman runs both, or with `child` set, the planner runs a, as a child run.
+ */
+function tree(gated: ("a" | "b" | "a-when")[], child = false): string {
+  const gate = (stage: "a" | "b") =>
+    stage === "a" && gated.includes("a-when") ? WHEN_GATES : gated.includes(stage) ? GATES[stage] : "";
   return `schemaVersion: "0.1"
 name: Gated factory
 repositories:
@@ -69,11 +80,17 @@ interface Setup {
 /**
  * A home with a clone set for the tree's repository, the fake claude, and the
  * two-stage tree with the gates `gated` names, whose a the planner runs with
- * `child` set. `calls` holds the block of each call of the fake. The fake
- * exits after each hand-off, as a session that ends its turn does, unless
- * `wait` is set, when it waits to be stopped.
+ * `child` set. `calls` holds the block of each call of the fake, or the blocks
+ * it gives in turn, while hive refuses them. The fake exits after each
+ * hand-off, as a session that ends its turn does, unless `wait` is set, when
+ * it waits to be stopped.
  */
-function setup(t: TestContext, calls: string[], gated: ("a" | "b")[], { wait = false, child = false } = {}): Setup {
+function setup(
+  t: TestContext,
+  calls: (string | string[])[],
+  gated: ("a" | "b" | "a-when")[],
+  { wait = false, child = false } = {},
+): Setup {
   const home = tempHome(t);
   const record = tempDir(t);
   // None of the CLAUDE variables of the shell the tests run in, so that only the test's own reach the fake.
@@ -86,7 +103,9 @@ function setup(t: TestContext, calls: string[], gated: ("a" | "b")[], { wait = f
     FAKE_CLAUDE_AFTER_HANDOFF: wait ? "wait" : "exit",
     HIVE_RUN: undefined,
   };
-  calls.forEach((block, call) => (env[`FAKE_CLAUDE_${call + 1}_BLOCK`] = block));
+  calls.forEach((blocks, call) =>
+    [blocks].flat().forEach((block, n) => (env[`FAKE_CLAUDE_${call + 1}_BLOCK${n === 0 ? "" : `_${n + 1}`}`] = block)),
+  );
   const set = runCli(["repo", "set", "johngaynor/hive-ai", gitClone(t).path], { env });
   assert.equal(set.code, 0, set.stderr);
   const dir = writeTree(t, {
@@ -225,6 +244,88 @@ test("a gate on a stage a child run runs stops the run once the child hands off,
   assert.deepEqual(kinds(s, id).slice(4), ["gate", "answer", "resumed", "stage b", "session started", "handoff", "end"]);
   assert.equal(loggedEvents(s.home, id)[8]!.worker, "foreman");
 });
+
+/** A hand-off of a done at the stage a of the tree with WHEN_GATES, with `gates` as its gates line, or none. */
+const whenDone = (gates?: string) => (gates === undefined ? A_DONE : `${A_DONE}\ngates: ${gates}`);
+
+const whenRows: {
+  name: string;
+  /** The blocks the session gives at a, in turn, while hive refuses them. */
+  blocks: string[];
+  /** The reason the first block is refused for, or `undefined` when it is recorded. */
+  refused?: RegExp;
+  /** The gates the run waits at, in turn, each answered approve. */
+  asked: string[];
+}[] = [
+  {
+    name: "a hand-off with no gates line",
+    blocks: [whenDone(), whenDone("none")],
+    refused: /no gates: the stage a has gates that open only when their when holds, billing: give gates: with those whose when holds, comma-separated, or none/,
+    asked: ["plan-review"],
+  },
+  {
+    name: "a hand-off that names a gate with no when",
+    blocks: [whenDone("plan-review"), whenDone("none")],
+    refused: /gates names plan-review, which is not a gate of the stage a with a when: give billing, comma-separated, or none/,
+    asked: ["plan-review"],
+  },
+  {
+    name: "a hand-off that names a gate the stage does not have",
+    blocks: [whenDone("ship"), whenDone("none")],
+    refused: /gates names ship, which is not a gate of the stage a with a when/,
+    asked: ["plan-review"],
+  },
+  { name: "a hand-off that says none", blocks: [whenDone("none")], asked: ["plan-review"] },
+  // The gate with a when is declared first, so it is asked first, then the gate with none.
+  { name: "a hand-off that names the gate with a when", blocks: [whenDone("billing")], asked: ["billing", "plan-review"] },
+];
+
+for (const row of whenRows) {
+  test(`a stage with a gate with a when, declared before a gate with none, on ${row.name}: asks each open gate in turn, in the order declared`, (t) => {
+    const s = setup(t, [row.blocks, B_DONE], ["a-when"]);
+    const run = hiveRun(s);
+    const id = onlyRun(s);
+    const said = readFileSync(path.join(s.record, "handoff"), "utf8");
+    assert.equal(run.code, 3, run.stderr + said);
+    // The stage's message names the gate with a when, and the line that says whether it holds.
+    const message = argvOf(s, 1).at(-1)!;
+    assert.match(message, /^gates: <the gates whose when holds, comma-separated, or none>$/m);
+    assert.match(message, /^ {2}- billing: when the change touches billing$/m);
+
+    if (row.refused !== undefined) {
+      assert.match(said, row.refused);
+      const logged = loggedEvents(s.home, id);
+      const refused = logged.findIndex((event) => event.kind === "refused");
+      // The refusal leaves the run in the stage, with no hand-off, until the next block.
+      const state = foldRun(id, readEvents(s.home, id).slice(0, refused + 1))!;
+      assert.deepEqual({ stage: state.stage, handoff: state.handoff, status: state.status }, { stage: "a", handoff: null, status: "running" });
+    }
+
+    const prompts: Record<string, string> = { billing: "Approve the billing change?", "plan-review": "Approve the plan?" };
+    let waits = run.stderr;
+    row.asked.forEach((gate, i) => {
+      assertWaits(waits, id, "a", gate, prompts[gate]!, "approve or reject");
+      const answered = runCli(["answer", id, gate, "approve"], { env: s.env });
+      const last = i === row.asked.length - 1;
+      assert.equal(answered.code, last ? 0 : 3, answered.stderr);
+      waits = answered.stderr;
+    });
+    // Each open gate was asked once, in turn, at a, and only then did the run go on to b.
+    const logged = loggedEvents(s.home, id);
+    assert.deepEqual(
+      logged.filter((event) => event.kind === "gate" || event.kind === "answer").map((event) => `${event.kind} ${event.gate}`),
+      row.asked.flatMap((gate) => [`gate ${gate}`, `answer ${gate}`]),
+    );
+    assert.deepEqual(kinds(s, id).slice(-5), ["resumed", "stage b", "session resumed", "handoff", "end"]);
+    assert.equal(logged.at(-1)!.outcome, "done");
+    assert.equal(calls(s), 2);
+    const handoff = logged.find((event) => event.kind === "handoff")!;
+    assert.deepEqual(handoff.gates, row.asked.includes("billing") ? ["billing"] : []);
+
+    const log = runCli(["log", id], { env: s.env });
+    assert.match(log.stdout, new RegExp(`handoff  done at a, next b, gates ${row.asked.includes("billing") ? "billing" : "none"}: Planned the change\\.`));
+  });
+}
 
 /** A pid no process has: that of a process that has run and exited. */
 function deadPid(): number {

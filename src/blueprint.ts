@@ -1,8 +1,8 @@
 // The blueprint interpreter: a state machine over a blueprint's stages. It
 // works from the resolved model alone. Before anything is made, it checks that
 // it can run the blueprint: leaf stages, entered from one stage, each run by a
-// worker on the claude-code harness, and each with at most one gate, which
-// lists its answers and has no when. Then it enters each stage in turn: it
+// worker on the claude-code harness, whose gates each list their answers.
+// Then it enters each stage in turn: it
 // logs the entry, runs the stage in a session of its worker, and reads the
 // stage's hand-off from the log, which hive handoff has checked against the
 // stage's `to` edges and `outputs`. Only then does it log the next stage, from
@@ -22,17 +22,18 @@
 // foreman's session resumed in the stage it was in, or in a fresh session of
 // the worker whose stage it was in.
 //
-// A stage with a gate, whoever runs it, pauses the run once it hands off
-// `done`: rather than entering the next stage, it gives an ending that waits
-// at the gate, which hive run logs, with nothing of the run left running. Once
-// hive answer has logged a human's answer, it picks the run up from its log as
-// hive resume does, and the run makes the move the hand-off said. A run picked
-// up after a gated stage's hand-off whose gate has no answer yet is put at the
-// gate.
+// A stage's hand-off of `done` that opens gates, whoever runs the stage, pauses
+// the run: rather than entering the next stage, it gives an ending that waits
+// at the first gate it opens, in the order the tree declares them, which hive
+// run logs, with nothing of the run left running. Once hive answer has logged
+// a human's answer, it picks the run up from its log as hive resume does: the
+// run waits at the next open gate with no answer, and once each is answered,
+// makes the move the hand-off said. A run picked up after a gated stage's
+// hand-off with an open gate that has no answer yet is put at that gate.
 
 import { randomUUID } from "node:crypto";
-import { stageGate } from "./gates.ts";
-import { listed } from "./handoff.ts";
+import { nextGate } from "./gates.ts";
+import { NO_GATES, listed, namedGates, whenGates } from "./handoff.ts";
 import { startSession } from "./harness/claude-code.ts";
 import type { SessionExit, SessionId, SessionSpec } from "./harness/claude-code.ts";
 import { askPart, catchUpPart, childMessage, stagePart } from "./harness/instructions.ts";
@@ -84,24 +85,27 @@ export function checkBlueprint(
 }
 
 /**
- * Why hive can't run a stage's gates yet: a gate with no answers, or a when,
- * or more than one gate. hive resume and hive answer check the model a run's
- * start logged, and one an earlier hive logged has no `answers` on its gates,
- * so a field that is not there reads as `null`, as it does in the edges below.
+ * Why hive can't run a stage's gates: a gate with no answers, or a gate with a
+ * when whose name a hand-off's gates line can't name, as one with a comma in
+ * it, or `none`. hive resume and hive answer check the model a run's start
+ * logged, and one an earlier hive logged has no `answers` on its gates, so a
+ * field that is not there reads as `null`, as it does in the edges below.
  */
 function gateReasons(stage: BlueprintStage): string[] {
   const reasons: string[] = [];
-  const gates = Object.keys(stage.gates);
-  if (gates.length > 1) {
-    reasons.push(`the stage ${stage.name} has more than one gate, ${listed(gates)}, which hive does not run yet`);
-  }
   for (const [name, gate] of Object.entries(stage.gates)) {
     if ((gate.answers ?? null) === null) {
       reasons.push(
         `the gate ${name} of the stage ${stage.name} lists no answers under x-hive: answers, and hive passes a gate only on an answer it lists`,
       );
     }
-    if ((gate.when ?? null) !== null) reasons.push(`the gate ${name} of the stage ${stage.name} has a when, which hive does not run yet`);
+  }
+  for (const name of whenGates(stage)) {
+    if (namedGates(name).length !== 1 || namedGates(name)[0] !== name) {
+      reasons.push(
+        `the gate ${name} of the stage ${stage.name} has a when, and a hand-off can't name it on its gates line, which takes names without commas, or ${NO_GATES}`,
+      );
+    }
   }
   return reasons;
 }
@@ -166,8 +170,9 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     name = r.first;
   } else if (from.handoff !== null) {
     // The stage handed off before the run stopped: make the move it says, as the loop below does,
-    // once its gate, if it has one, is answered.
-    const gated = from.answer === null ? atGate(r.blueprint.stages[from.stage], from.handoff) : undefined;
+    // once each gate it opened is answered.
+    const answered = from.answers.map((answer) => answer.gate);
+    const gated = atGate(r.blueprint.stages[from.stage], from.handoff, answered);
     if (gated !== undefined) return { handoff: from.handoff, exit: NO_SESSION, gate: gated };
     if (!moves(from.handoff.status, from.handoff.next)) return { handoff: from.handoff, exit: NO_SESSION };
     name = from.handoff.next!;
@@ -229,8 +234,8 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     if (exit.passed !== null && (handoff === null || moves(handoff.status, handoff.next))) {
       return { ...ending, stopped: { signal: exit.passed, stage: name } };
     }
-    // A gated stage that hands off done waits at its gate, with its session ended, for a human's answer.
-    const gated = handoff === null ? undefined : atGate(stage, handoff);
+    // A hand-off that opens gates waits at the first, with its session ended, for a human's answer.
+    const gated = handoff === null ? undefined : atGate(stage, handoff, []);
     if (gated !== undefined) return { ...ending, gate: gated };
     if (handoff === null || !moves(handoff.status, handoff.next)) return ending;
     name = handoff.next!;
@@ -250,10 +255,14 @@ function capReached(r: StagesRun, name: string): string | null {
   return `the stage ${name} has been entered ${entered} ${entered === 1 ? "time" : "times"}, its cap, so the run did not enter it again`;
 }
 
-/** The gate a stage's hand-off stops the run at, or `undefined` when it goes on: a hand-off of `done` opens the stage's gate. */
-function atGate(stage: BlueprintStage | undefined, handoff: HandoffEvent): Ending["gate"] {
-  if (stage === undefined || handoff.status !== "done") return undefined;
-  const opened = stageGate(stage);
+/**
+ * The gate a stage's hand-off stops the run at, or `undefined` when it goes
+ * on: the next gate it opens that is not among the gates `answered` since the
+ * run entered the stage.
+ */
+function atGate(stage: BlueprintStage | undefined, handoff: HandoffEvent, answered: readonly string[]): Ending["gate"] {
+  if (stage === undefined) return undefined;
+  const opened = nextGate(stage, handoff, answered);
   if (opened === null) return undefined;
   return { stage: stage.name, gate: opened.name, prompt: opened.gate.prompt, answers: [...(opened.gate.answers ?? [])] };
 }

@@ -150,11 +150,11 @@ root scope has leaf stages, each with a `prompt`, such as
 `end`, as its hand-off says. A stage may be run by the foreman, or by another
 worker, as a child run, below. A blueprint may loop: a stage may have an edge
 back to an earlier stage, as a review that sends a change back to its build
-does, or to itself. A stage may have a gate, as [below](#wait-at-a-gate)
+does, or to itself. A stage may have gates, as [below](#wait-at-a-gate)
 says. It starts nothing, and says why, on any other blueprint: one with a
 stage that is a nested scope, a stage run by a worker whose harness is not
 `claude-code`, a `start` with edges to more than one stage, whose `when` hive
-has no session to judge, or a gate hive does not run yet, as below. The
+has no session to judge, or a gate hive can't run, as below. The
 repositories it prepares take in those that each worker that runs a stage
 requires, in its `requiredRepos`, beside the foreman's.
 
@@ -349,29 +349,57 @@ stages:
     to: change
 ```
 
+A stage may have several gates, which the spec calls ordered pause points,
+and a gate may have a `when`, so that it opens only in some cases, such as
+asking a human only when a change touches billing. A gate with no `when`
+opens on every hand-off of `done`. A `when` is prose, so the stage's session
+judges it, as it judges its edges' `when`: a hand-off of `done` of a stage
+that has a gate with a `when` gives a `gates` line, which names, comma-separated,
+the gates whose `when` holds, or says `none`. `hive handoff` refuses it
+without that line, or when the line names anything but the stage's gates
+with a `when`, and the run stays in the stage. hive checks a stage's gates
+on its hand-off, not in the middle of its work.
+
+```yaml
+    gates:
+      billing:
+        when: the change touches billing
+        prompt: Approve the billing change?
+        outputs: approve or reject
+        x-hive:
+          answers: [approve, reject]
+      plan-review:
+        prompt: Approve the plan?
+        outputs: approve or reject
+        x-hive:
+          answers: [approve, reject]
+```
+
 `hive validate` checks a gate's `x-hive`: a mapping with only `answers`, a list
 of at least one word, each listed once. `hive run` starts nothing, and names
 the gate or edge, on a gate that lists no answers, so that an approval never
-passes on a "no" it does not list, and, until hive runs them, on a gate with a
-`when`, a stage with more than one gate, and an edge whose `x-hive` names an
-`answer`.
+passes on a "no" it does not list, on a gate with a `when` whose name a
+`gates` line can't give, one with a comma in it, or `none`, and, until hive
+runs them, on an edge whose `x-hive` names an `answer`.
 
-A gate may be on a stage the foreman runs or on a child run's. When a gated
-stage hands off `done`, `hive run` ends its session as for any move: it lets
-the foreman's session end its turn, and stops it if it has not 5 seconds
-later, and stops a child run's session at once. Then, rather than
-entering the next stage, it logs the gate, with what it asks and the answers it
-takes, says that the run waits, at which stage and gate, what the gate asks
-and how to answer it, and exits 3, which is neither done's 0, failed's 1 nor a
-usage error's 2. Nothing of the run is left running. A hand-off of `failed`
-ends the run failed, as on any stage.
+A gate may be on a stage the foreman runs or on a child run's. When a stage
+hands off `done` and opens a gate, `hive run` ends its session as for any
+move: it lets the foreman's session end its turn, and stops it if it has not
+5 seconds later, and stops a child run's session at once. Then, rather than
+entering the next stage, it logs the first gate the hand-off opened, in the
+order the tree declares them, with what it asks and the answers it takes,
+says that the run waits, at which stage and gate, what the gate asks and how
+to answer it, and exits 3, which is neither done's 0, failed's 1 nor a usage
+error's 2. Nothing of the run is left running. A hand-off of `failed` opens
+no gate, and ends the run failed, as on any stage.
 
 `hive answer <run> <gate> <answer> [<words>...]` records one of the gate's
 answers, from any terminal, with the words after it, joined, as what the
 human said. Then it carries the run on in the foreground, as `hive resume`
-does: it logs its pickup, enters the stage the hand-off's `next` named, in the
-foreman's session resumed with its context, and goes on to the run's end, or
-to its next gate, where it exits 3 again. It refuses, says why, records
+does: it logs its pickup, and waits at the next gate the stage's hand-off
+opened, where it exits 3 again, or, once each is answered, enters the stage
+the hand-off's `next` named, in the foreman's session resumed with its
+context, and goes on to the run's end, or to its next gate. It refuses, says why, records
 nothing and exits 1, so that the run still waits, for an answer the gate does
 not list, a run that does not exist, has ended or does not wait at that gate,
 and a gate already answered. Of two `hive answer` at once, one claims the
@@ -496,6 +524,9 @@ blueprint, whose block has these too:
 - `outputs`: what the stage returns, on one line. It must not be empty when
   the stage declares `outputs`. OFS gives a stage's outputs as free text, so
   `hive handoff` checks that they are given, not what they say.
+- `gates`: the stage's gates with a `when` whose `when` holds,
+  comma-separated, or `none`, as [Wait at a gate](#wait-at-a-gate) says. A
+  hand-off of `done` must give it when the stage has such a gate.
 
 ```sh
 hive handoff 20261211T055237Z-a1b2 <<'EOF'
@@ -524,7 +555,7 @@ hive log 20261211T055237Z-a1b2
 line each: its time, its kind and what happened: the run's start, each stage
 of its blueprint it entered, the session started or resumed there, with its
 worker, the foreman or a child run's, and its id, each hand-off with its status and summary, and in
-a stage, the stage, the next stage and the outputs, a refused hand-off with
+a stage, the stage, the next stage, the gates it named and the outputs, a refused hand-off with
 its reasons, a stop, with its signal and stage, a gate, with what it asks
 and the answers it takes, an answer, with the gate and what the human said,
 each `hive resume` or `hive answer` that picked the run up, with its pid, and

@@ -3,7 +3,8 @@
 // In a blueprint, the foreman's session runs its stages one after another, so
 // its system prompt, which stays the same from stage to stage, holds the
 // general rules, and each stage's message names the stage, its prompt, where
-// the run can go from it and the outputs it declares, with the block to give.
+// the run can go from it, the outputs it declares and the gates it has that
+// open on a when, with the block to give.
 // When the worker lists commands under x-hive, the system prompt names them
 // too, as the session may run them.
 // A stage another worker runs is a child run, a fresh session of that worker,
@@ -12,7 +13,7 @@
 // comes back to the foreman, its session is told first what those children
 // handed off.
 
-import { declaresOutputs, stageTargets } from "../handoff.ts";
+import { NO_GATES, declaresOutputs, stageTargets, whenGates } from "../handoff.ts";
 import type { BlueprintStage } from "../model.ts";
 import type { HandoffEvent } from "../store/log.ts";
 
@@ -106,10 +107,23 @@ refused.
 
 /**
  * A stage's part of its message: the stage's name, its prompt, and how to hand
- * it off, with its `to` edges and their `when`, and the outputs it declares.
+ * it off, with its `to` edges and their `when`, the outputs it declares, and,
+ * when it has gates that open on a `when`, each of them, with the `gates` line
+ * that says which hold.
  */
 export function stagePart(run: string, stage: BlueprintStage): string {
   const targets = stageTargets(stage);
+  const conditional = whenGates(stage);
+  const gatesLine = conditional.length === 0 ? "" : `gates: <the gates whose when holds, comma-separated, or ${NO_GATES}>\n`;
+  const gates =
+    conditional.length === 0
+      ? ""
+      : `- gates: which of the stage's gates that open on a when hold, comma-separated,
+  or ${NO_GATES}, which a hand-off of done must give. Its gates are not asked
+  now: once the stage hands off done, the run waits at each gate that opens, in
+  turn, for a human's answer, before it goes to the next stage. Of:
+${conditional.map((name) => `  - ${name}: when ${stage.gates[name]!.when!.trim()}`).join("\n")}
+`;
   const edges = stage.to.map((edge) => (edge.when === null ? `  - ${edge.stage}` : `  - ${edge.stage}: when ${edge.when}`));
   const outputs = declaresOutputs(stage)
     ? `- outputs: what the stage returns, on one line, which a hand-off must give.\n  The stage declares them as: ${stage.outputs!.trim()}`
@@ -130,7 +144,7 @@ stage: ${stage.name}
 status: done
 next: ${targets.length === 1 ? targets[0] : "<the stage the run goes to next>"}
 outputs: <what the stage returns, on one line>
-summary: <one to three sentences, on one line, on what you did>
+${gatesLine}summary: <one to three sentences, on one line, on what you did>
 EOF
 
 - stage: ${stage.name}, the stage the run is at.
@@ -139,7 +153,7 @@ EOF
   one of:
 ${edges.join("\n")}
 ${outputs}
-- summary: what you did, and for failed, why it can't be done.
+${gates}- summary: what you did, and for failed, why it can't be done.
 
 Give these lines, each once, and no others.`;
 }

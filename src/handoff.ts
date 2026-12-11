@@ -2,8 +2,8 @@
 // to say how its work ended. Code checks the block against the run's state
 // before anything is recorded, and logs a refusal, with why, in place of a
 // block that fails. In a stage of a blueprint, it checks the block against
-// what the stage declares, too: the stage it names, the next stage it picks
-// and its outputs. Each entry into a stage takes one hand-off, checked against
+// what the stage declares, too: the stage it names, the next stage it picks,
+// its outputs, and which of its gates with a `when` it says hold. Each entry into a stage takes one hand-off, checked against
 // the stage the run is in then. A hand-off moves or ends nothing by itself:
 // hive run sees it in the log, and logs the next stage it enters or the run's
 // end.
@@ -16,7 +16,10 @@ import type { HandoffEvent, HandoffStatus } from "./store/log.ts";
 export const HANDOFF_LINES = ["status", "summary"] as const;
 
 /** The lines a block has in a stage of a blueprint, as well as HANDOFF_LINES. */
-export const STAGE_LINES = ["stage", "next", "outputs"] as const;
+export const STAGE_LINES = ["stage", "next", "outputs", "gates"] as const;
+
+/** What a `gates` line gives when none of the stage's gates with a `when` holds. */
+export const NO_GATES = "none";
 
 const STATUSES: readonly HandoffStatus[] = ["done", "failed"];
 
@@ -78,11 +81,30 @@ export function declaresOutputs(stage: BlueprintStage): boolean {
 }
 
 /**
+ * The names of a stage's gates that open only when their `when` holds, in the
+ * order the tree declares them. A model a run's start logged may lack a
+ * field, which reads as `null`.
+ */
+export function whenGates(stage: BlueprintStage): string[] {
+  return Object.entries(stage.gates)
+    .filter(([, gate]) => (gate.when ?? null) !== null)
+    .map(([name]) => name);
+}
+
+/** The gates a `gates` line names, each once: none for `none`, else each name between its commas, trimmed. */
+export function namedGates(line: string): string[] {
+  if (line.trim() === NO_GATES) return [];
+  return [...new Set(line.split(",").map((name) => name.trim()).filter((name) => name !== ""))];
+}
+
+/**
  * Checks a parsed block's stage lines against the stage the run is at: that
  * `stage` names it, that `next` is one of its `to` targets, which a block of
- * `done` must give, and that `outputs` is not empty when the stage declares
- * outputs. What the outputs say is not checked, since OFS gives them as free
- * text.
+ * `done` must give, that `outputs` is not empty when the stage declares
+ * outputs, and that `gates` names only gates of the stage with a `when`, or
+ * says `none`, which a block of `done` must give when the stage has such a
+ * gate. What the outputs say, and whether a `when` holds, are not checked,
+ * since OFS gives them as free text: the session judges them.
  */
 export function checkStage(stage: BlueprintStage, status: HandoffStatus, values: ReadonlyMap<string, string>): string[] {
   const reasons: string[] = [];
@@ -100,6 +122,25 @@ export function checkStage(stage: BlueprintStage, status: HandoffStatus, values:
 
   if (declaresOutputs(stage) && (values.get("outputs") ?? "") === "") {
     reasons.push(`no outputs: the stage ${stage.name} declares them, as: ${stage.outputs!.trim()}`);
+  }
+
+  const conditional = whenGates(stage);
+  const gates = values.get("gates") ?? "";
+  if (gates === "") {
+    if (status === "done" && conditional.length > 0) {
+      reasons.push(
+        `no gates: the stage ${stage.name} has gates that open only when their when holds, ${listed(conditional)}: give gates: with those whose when holds, comma-separated, or ${NO_GATES}`,
+      );
+    }
+  } else {
+    for (const name of namedGates(gates)) {
+      if (conditional.includes(name)) continue;
+      reasons.push(
+        conditional.length === 0
+          ? `gates names ${name}, and the stage ${stage.name} has no gate with a when: leave gates out, or give gates: ${NO_GATES}`
+          : `gates names ${name}, which is not a gate of the stage ${stage.name} with a when: give ${listed(conditional, "or")}, comma-separated, or ${NO_GATES}`,
+      );
+    }
   }
   return reasons;
 }
@@ -158,6 +199,8 @@ export function recordHandoff(home: string, id: string, block: string, now: Date
     event.stage = stage.name;
     event.next = parsed.values.get("next") || null;
     event.outputs = parsed.values.get("outputs") ?? "";
+    const gates = parsed.values.get("gates") ?? "";
+    if (gates !== "") event.gates = namedGates(gates);
   }
   appendEvent(dir, event);
   return { ok: true, event };

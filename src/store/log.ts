@@ -96,6 +96,11 @@ export interface HandoffEvent {
   next?: string | null;
   /** In a stage, what the stage returns, as its outputs text, or `""`. */
   outputs?: string;
+  /**
+   * In a stage, the gates with a `when` that it says hold, from its `gates`
+   * line, `[]` for `none`. Absent when it gives no `gates` line.
+   */
+  gates?: string[];
 }
 
 /** A hand-off hive handoff refused, with why. It is no outcome of the run's. */
@@ -193,7 +198,9 @@ export interface RunState {
   stopped: StoppedEvent | null;
   /** The gate the run waits at, which the current entry's hand-off opened and no one has answered, or `null`. */
   waiting: { stage: string; gate: string } | null;
-  /** The answer to the gate of the current entry, or `null` when there is none yet. */
+  /** The answers to the gates of the current entry, in the order they were given. */
+  answers: AnswerEvent[];
+  /** The last answer to a gate of the current entry, or `null` when there is none yet. */
   answer: AnswerEvent | null;
   end: EndEvent | null;
 }
@@ -289,11 +296,15 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
   const stopped =
     events.slice(resumed + 1).findLast((event): event is StoppedEvent => event.kind === "stopped") ?? null;
   const end = events.findLast((event): event is EndEvent => event.kind === "end") ?? null;
-  // The gate and the answer of the current entry: each entry's hand-off opens its gate at most once.
+  // The gates and answers of the current entry: its hand-off opens its gates, which are asked one at a
+  // time, so the run waits at the gate asked last until an answer to it follows.
   const entry = events.slice(entered + 1);
-  const gate = entry.find((event): event is GateEvent => event.kind === "gate") ?? null;
-  const answer = entry.find((event): event is AnswerEvent => event.kind === "answer") ?? null;
-  const waiting = gate !== null && answer === null && end === null ? { stage: gate.stage, gate: gate.gate } : null;
+  const answers = entry.filter((event): event is AnswerEvent => event.kind === "answer");
+  const asked = entry.findLastIndex((event) => event.kind === "gate");
+  const gate = asked === -1 ? null : (entry[asked] as GateEvent);
+  const answered = gate !== null && entry.slice(asked + 1).some((event) => event.kind === "answer" && event.gate === gate.gate);
+  const waiting = gate !== null && !answered && end === null ? { stage: gate.stage, gate: gate.gate } : null;
+  const answer = answers.at(-1) ?? null;
   const status = end !== null ? end.outcome : stopped !== null ? "stopped" : waiting !== null ? "waiting" : "running";
   return {
     id,
@@ -307,6 +318,7 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
     sessionPid: lastSession?.pid ?? null,
     stopped,
     waiting,
+    answers,
     answer,
     end,
   };
