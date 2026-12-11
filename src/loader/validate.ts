@@ -362,6 +362,8 @@ function checkRequiredRepos(worker: WorkerFile, factory: Record<string, unknown>
 
 /** §5.2: at least one worker, and exactly one foreman. */
 function checkWorkers(tree: Tree, errors: TreeError[]): void {
+  // A workers/ folder that could not be read has its error already.
+  if (tree.errors.some((error) => error.file === "workers/")) return;
   if (tree.workers.length === 0) {
     errors.push({ file: "workers/", message: "declares no worker; a tree needs at least one, as workers/<name>/worker.md" });
     return;
@@ -439,6 +441,7 @@ function fileProblem(kind: string): string {
   if (kind === "missing") return "does not exist";
   if (kind === "symlink") return "is a symlink, which hive does not follow";
   if (kind === "outside") return "is outside the factory's root";
+  if (kind.startsWith("unreadable")) return `can't be read ${kind.slice("unreadable ".length)}`;
   return "is not a file";
 }
 

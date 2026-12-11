@@ -8,8 +8,8 @@
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
-import type { Node as YamlNode } from "yaml";
+import { isMap, isScalar, isSeq, LineCounter, parseDocument, visit } from "yaml";
+import type { Document, Node as YamlNode } from "yaml";
 
 /** One thing wrong with a tree, in the file it is in and, where there is one, the field. */
 export interface TreeError {
@@ -55,10 +55,10 @@ export function readTree(root: string): Tree {
   const tree: Tree = { root, factory: undefined, workers: [], unchecked: [], errors: [] };
   const rootKind = kindOf(root);
   if (rootKind !== "dir") {
-    tree.errors.push({
-      file: root,
-      message: rootKind === "missing" ? "no such folder" : "is not a folder",
-    });
+    let message = "is not a folder";
+    if (rootKind === "missing") message = "no such folder";
+    else if (rootKind.startsWith("unreadable")) message = cantRead(rootKind);
+    tree.errors.push({ file: root, message });
     return tree;
   }
 
@@ -71,7 +71,7 @@ export function readTree(root: string): Tree {
 }
 
 /** What a relative path in the tree points at, without following symlinks. */
-export type TreeFileKind = "file" | "missing" | "outside" | "symlink" | "not-a-file";
+export type TreeFileKind = "file" | "missing" | "outside" | "symlink" | "not-a-file" | `unreadable (${string})`;
 
 /**
  * Says whether `rel` names a regular file inside the tree, checking each folder
@@ -89,6 +89,7 @@ export function treeFileKind(root: string, rel: string): TreeFileKind {
     const kind = kindOf(at);
     if (kind === "missing") return "missing";
     if (kind === "symlink") return "symlink";
+    if (kind.startsWith("unreadable")) return kind as TreeFileKind;
     const last = i === parts.length - 1;
     if (last) return kind === "file" ? "file" : "not-a-file";
     if (kind !== "dir") return "missing";
@@ -113,12 +114,19 @@ function readWorkers(root: string, errors: TreeError[]): WorkerFile[] {
     return [];
   }
   if (kind !== "dir") {
-    errors.push({ file: "workers/", message: "is not a folder" });
+    errors.push({ file: "workers/", message: kind.startsWith("unreadable") ? cantRead(kind) : "is not a folder" });
     return [];
   }
 
+  let listed;
+  try {
+    listed = readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    errors.push({ file: "workers/", message: cantRead(unreadable(error)) });
+    return [];
+  }
   const workers: WorkerFile[] = [];
-  const entries = readdirSync(folder, { withFileTypes: true })
+  const entries = listed
     .filter((entry) => !entry.name.startsWith("."))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const entry of entries) {
@@ -149,9 +157,16 @@ function readTreeFile(
   const kind = treeFileKind(root, file);
   if (kind === "missing") errors.push({ file, message: whenMissing });
   else if (kind === "symlink") errors.push({ file, message: NOT_FOLLOWED });
+  else if (kind.startsWith("unreadable")) errors.push({ file, message: cantRead(kind) });
   else if (kind !== "file") errors.push({ file, message: "is not a file" });
   if (kind !== "file") return undefined;
-  const text = readFileSync(path.join(root, file), "utf8");
+  let text;
+  try {
+    text = readFileSync(path.join(root, file), "utf8");
+  } catch (error) {
+    errors.push({ file, message: cantRead(unreadable(error)) });
+    return undefined;
+  }
   return text.replace(/^﻿/, "").replace(/\r\n?/g, "\n");
 }
 
@@ -192,7 +207,22 @@ function parseYaml(
 ): { ok: true; data: unknown } | { ok: false } {
   const lineCounter = new LineCounter();
   const doc = parseDocument(text, { prettyErrors: false, lineCounter, uniqueKeys: true });
-  if (doc.errors.length === 0) return { ok: true, data: doc.toJS() };
+  if (doc.errors.length === 0) {
+    // toJS throws, rather than listing an error, on an alias with no anchor
+    // or on more aliases than yaml allows.
+    try {
+      return { ok: true, data: doc.toJS() };
+    } catch (error) {
+      const alias = unresolvedAlias(doc);
+      if (alias) {
+        const line = lineCounter.linePos(alias.offset).line + lineOffset;
+        errors.push({ file, field: `line ${line}`, message: `the alias *${alias.name} has no anchor before it` });
+      } else {
+        errors.push({ file, message: `can't be read as YAML: ${(error as Error).message}` });
+      }
+      return { ok: false };
+    }
+  }
   for (const error of doc.errors) {
     const line = lineCounter.linePos(error.pos[0]).line + lineOffset;
     if (error.code === "DUPLICATE_KEY") {
@@ -207,6 +237,19 @@ function parseYaml(
     }
   }
   return { ok: false };
+}
+
+/** The first alias in a document whose anchor is not set before it. */
+function unresolvedAlias(doc: Document): { name: string; offset: number } | undefined {
+  let found: { name: string; offset: number } | undefined;
+  visit(doc, {
+    Alias(_, alias) {
+      if (alias.resolve(doc) !== undefined) return undefined;
+      found = { name: alias.source, offset: alias.range?.[0] ?? 0 };
+      return visit.BREAK;
+    },
+  });
+  return found;
 }
 
 /** The path to the mapping key that starts at `offset`, such as `["blueprint", "stages", "a"]`. */
@@ -237,7 +280,22 @@ export function formatField(at: readonly (string | number)[]): string {
   return out;
 }
 
-function kindOf(p: string): "file" | "dir" | "symlink" | "other" | "missing" {
+/** What can't be read, with the error's code, such as `unreadable (EACCES)`. */
+function unreadable(error: unknown): `unreadable (${string})` {
+  return `unreadable (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})`;
+}
+
+/** The message for a path that can't be read, such as `can't be read (EACCES)`. */
+function cantRead(kind: string): string {
+  return `can't be read ${kind.slice("unreadable ".length)}`;
+}
+
+/**
+ * What a path is, without following a symlink. An error other than a missing
+ * path, such as EACCES, gives `unreadable`, so that the tree is reported on
+ * rather than hive crashing.
+ */
+function kindOf(p: string): "file" | "dir" | "symlink" | "other" | "missing" | `unreadable (${string})` {
   try {
     const stat = lstatSync(p);
     if (stat.isSymbolicLink()) return "symlink";
@@ -248,6 +306,6 @@ function kindOf(p: string): "file" | "dir" | "symlink" | "other" | "missing" {
     if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") {
       return "missing";
     }
-    throw error;
+    return unreadable(error);
   }
 }

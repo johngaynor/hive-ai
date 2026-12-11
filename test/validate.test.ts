@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { chmodSync } from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import { runCli, writeTree } from "./helpers.ts";
 import type { TreeFiles } from "./helpers.ts";
@@ -99,6 +101,28 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     line: "factory.yaml: name: is a duplicate key (line 8); each key may appear once",
   },
   {
+    name: "an alias with no anchor in factory.yaml",
+    files: tree({ "factory.yaml": `${FACTORY}x-colour: *nope\n` }),
+    line: "factory.yaml: line 8: the alias *nope has no anchor before it",
+  },
+  {
+    name: "an alias with no anchor in a worker.md",
+    files: tree({ "workers/foreman/worker.md": "---\nworkerRole: foreman\nx-colour: *nope\n---\n" }),
+    line: "workers/foreman/worker.md: line 3: the alias *nope has no anchor before it",
+  },
+  {
+    name: "too many aliases",
+    files: tree({
+      "factory.yaml":
+        FACTORY +
+        "x-a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n" +
+        "x-b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\n" +
+        "x-c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\n" +
+        "x-d: [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]\n",
+    }),
+    line: "factory.yaml: can't be read as YAML: Excessive alias count indicates a resource exhaustion attack",
+  },
+  {
     name: "no foreman",
     files: tree({ "workers/foreman/worker.md": IMPLEMENTER }),
     line: "workers/: workerRole: no worker is the foreman; exactly one worker must declare workerRole: foreman",
@@ -145,6 +169,43 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
 for (const row of failing) {
   test(`a tree with ${row.name} is invalid`, (t) => {
     const run = runCli(["validate", writeTree(t, row.files)]);
+    assert.equal(run.code, 1);
+    const lines = run.stderr.trimEnd().split("\n");
+    assert.deepEqual(lines.slice(0, -1), [row.line]);
+    assert.match(lines.at(-1)!, /: 1 error$/);
+  });
+}
+
+// Root reads any file, so these run only as another user.
+const asRoot = process.getuid?.() === 0;
+
+const unreadable: { name: string; files: TreeFiles; path: string; line: string }[] = [
+  {
+    name: "a worker.md",
+    files: tree({}),
+    path: "workers/foreman/worker.md",
+    line: "workers/foreman/worker.md: can't be read (EACCES)",
+  },
+  { name: "the workers/ folder", files: tree({}), path: "workers", line: "workers/: can't be read (EACCES)" },
+  {
+    name: "the folder a prompt file is in",
+    files: blueprintTree(BLUEPRINT),
+    path: "stages",
+    line: "factory.yaml: blueprint.stages.build.prompt.file: stages/build.md can't be read (EACCES)",
+  },
+];
+
+for (const row of unreadable) {
+  test(`a tree with ${row.name} hive can't read is invalid, without a crash`, { skip: asRoot }, (t) => {
+    const root = writeTree(t, row.files);
+    const locked = path.join(root, row.path);
+    chmodSync(locked, 0o000);
+    let run;
+    try {
+      run = runCli(["validate", root]);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
     assert.equal(run.code, 1);
     const lines = run.stderr.trimEnd().split("\n");
     assert.deepEqual(lines.slice(0, -1), [row.line]);
