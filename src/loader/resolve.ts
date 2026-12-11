@@ -33,6 +33,7 @@ import type {
   BlueprintGate,
   BlueprintScope,
   BlueprintStage,
+  EdgeAnswer,
   Harness,
   HarnessAuth,
   McpServer,
@@ -307,10 +308,15 @@ function edgesOf(to: RawEdges): BlueprintEdge[] {
   return to.map((edge) => ({ stage: edge.stage, when: edge.when, answer: answerOf(edge["x-hive"]) }));
 }
 
-/** An edge's `x-hive.answer`, as text, or `null` when its x-hive gives none. */
-function answerOf(hive: unknown): string | null {
+/**
+ * An edge's `x-hive.answer`, `{ <gate>: <answer> }`, as the gate and the
+ * answer, or `null` when its x-hive gives none. Validation has checked that it
+ * names one gate and one of its answers.
+ */
+function answerOf(hive: unknown): EdgeAnswer | null {
   if (typeof hive !== "object" || hive === null || !Object.hasOwn(hive, "answer")) return null;
   const answer = (hive as { answer: unknown }).answer;
-  if (answer === undefined || answer === null) return null;
-  return typeof answer === "string" ? answer : JSON.stringify(answer);
+  if (typeof answer !== "object" || answer === null) return null;
+  const [entry] = Object.entries(answer);
+  return entry === undefined ? null : { gate: entry[0], answer: String(entry[1]) };
 }

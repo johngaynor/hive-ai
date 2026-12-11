@@ -1,6 +1,7 @@
 // hive answer <run> <gate> <answer> [<words>...]: records a human's answer to
 // the gate a run waits at, with what they said, then carries the run on from
-// its log, in the foreground, as hive resume does: to the stage its gated
+// its log, in the foreground, as hive resume does: to the stage of the edge
+// the answer takes, or, when it passes the gate, to the stage its gated
 // stage's hand-off named, and on to its end or its next gate. It refuses, and
 // records nothing, an answer the gate does not list, a run that does not
 // exist, has ended or does not wait at that gate, a gate already answered,

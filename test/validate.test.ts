@@ -61,6 +61,19 @@ function gateWith(lines: string): string {
   return `      to: review\n      gates:\n        approve:\n          prompt: Approve it?\n          outputs: yes or no\n${lines}`;
 }
 
+/**
+ * The build stage with a gate, approve, that takes approve or changes, and two
+ * edges: one back to build with the edge x-hive given, and one on to review.
+ */
+function answerEdge(hive: string): string {
+  return BLUEPRINT.replace(
+    "      to: review\n",
+    `      to:\n        - stage: build\n          when: the human asks for changes\n          x-hive: ${hive}\n        - stage: review\n          when: otherwise\n` +
+      "      gates:\n        approve:\n          prompt: Approve it?\n          outputs: approve or changes\n" +
+      "          x-hive:\n            answers: [approve, changes]\n",
+  );
+}
+
 /** What validation says of a gate's answer that is not a word. */
 const ANSWER_RULE = "must be one word, of letters, digits, _ and -, that starts with a letter or digit";
 
@@ -98,6 +111,7 @@ const passing: { name: string; files: TreeFiles }[] = [
     name: "a gate with the answers it takes under x-hive",
     files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answers: [approve, reject, needs-work]\n"))),
   },
+  { name: "an edge that an answer to its stage's gate takes", files: blueprintTree(answerEdge("{ answer: { approve: changes } }")) },
   {
     name: "a blueprint and a stage with x-hive.maxEntries",
     files: blueprintTree(
@@ -306,6 +320,46 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     name: "a gate's x-hive that is not a mapping",
     files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive: [approve]\n"))),
     line: "factory.yaml: blueprint.stages.build.gates.approve.x-hive: must be a mapping, such as { answers: [approve, reject] }",
+  },
+  {
+    name: "an edge's answer that names no gate of its stage",
+    files: blueprintTree(answerEdge("{ answer: { ship: changes } }")),
+    line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answer: ship is not a gate of the stage build, whose gates are approve",
+  },
+  {
+    name: "an edge's answer on a stage with no gate",
+    files: blueprintTree(answerEdge("{ answer: { approve: changes } }").replace(/      gates:\n(?: {8}.*\n)+/, "")),
+    line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answer: approve is not a gate of the stage build, which has no gates",
+  },
+  {
+    name: "an edge's answer that its gate does not list",
+    files: blueprintTree(answerEdge("{ answer: { approve: maybe } }")),
+    line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answer: the gate approve takes approve or changes, not maybe",
+  },
+  {
+    name: "an edge's answer that names a gate but no answer",
+    files: blueprintTree(answerEdge("{ answer: approve }")),
+    line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answer: must name one gate of the stage and one of its answers, such as { approve: changes }",
+  },
+  {
+    name: "an edge's answer on a start edge",
+    files: blueprintTree(
+      answerEdge("{ answer: { approve: changes } }").replace(
+        "    to: build\n",
+        "    to:\n      - stage: build\n        when: always\n        x-hive: { answer: { approve: changes } }\n",
+      ),
+    ),
+    line: "factory.yaml: blueprint.start.to[0].x-hive.answer: start has no gate, so no answer takes an edge from it",
+  },
+  {
+    name: "a key under an edge's x-hive that hive does not read",
+    files: blueprintTree(answerEdge("{ answers: { approve: changes } }")),
+    line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answers: is not a key hive reads on an edge; an edge's x-hive takes answer",
+  },
+  {
+    name: "an edge's x-hive that is not a mapping",
+    files: blueprintTree(answerEdge("[changes]")),
+    line: "factory.yaml: blueprint.stages.build.to[0].x-hive: must be a mapping, such as { answer: { approve: changes } }",
   },
   {
     name: "a missing prompt file",
