@@ -202,12 +202,12 @@ const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegE
     error: /the stage build is a nested scope, which hive does not run yet/,
   },
   {
-    name: "a blueprint whose stage another worker runs",
+    name: "a blueprint whose stage another worker runs on a harness other than claude-code",
     files: {
       "factory.yaml": FACTORY + blueprint(stage("build", "end").replace("worker: foreman", "worker: builder")),
-      "workers/builder/worker.md": BUILDER,
+      "workers/builder/worker.md": BUILDER.replace("---\n", "---\nharness:\n  type: codex\n  model: gpt\n"),
     },
-    error: /the stage build is run by builder, not the foreman foreman, and hive does not run a stage as a child run yet/,
+    error: /the stage build is run by builder, which runs on the codex harness, and hive runs only claude-code so far/,
   },
   {
     name: "a blueprint whose stage has an edge back to itself",

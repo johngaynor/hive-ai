@@ -139,14 +139,16 @@ hive run examples/one-stage "Add a section on installing to the README"
 `examples/one-stage` declares a blueprint: `start`, one stage, `change`, that
 the foreman runs, and `end`. Its prompt is in `stages/change.md`, and it
 declares its `outputs` and goes `to: end`. `hive run` runs a blueprint whose
-root scope has leaf stages, each with a `prompt`, all run by the foreman, such
-as `start → plan → change → end`, or one whose stage goes to another stage or
-to `end`, as its hand-off says. It starts nothing, and says why, on any other
+root scope has leaf stages, each with a `prompt`, such as
+`start → plan → change → end`, or one whose stage goes to another stage or to
+`end`, as its hand-off says. A stage may be run by the foreman, or by another
+worker, as a child run, below. It starts nothing, and says why, on any other
 blueprint: one with a loop, which is an edge back to an earlier stage or to
 the stage itself, a stage with `gates`, a stage that is a nested scope, a
-stage run by a worker other than the foreman, which would be a child run, or
-a `start` with edges to more than one stage, whose `when` hive has no session
-to judge.
+stage run by a worker whose harness is not `claude-code`, or a `start` with
+edges to more than one stage, whose `when` hive has no session to judge. The
+repositories it prepares take in those that each worker that runs a stage
+requires, in its `requiredRepos`, beside the foreman's.
 
 After the run's start, `hive run` logs that the run has entered the stage
 that `start` goes to, and runs it. As section 5.3 of the spec says, a stage
@@ -159,6 +161,20 @@ resume. The system prompt holds the foreman's prompt and the general rules
 for handing off. Each stage's message names the stage, gives its prompt, and
 says how to hand it off: each of its `to` edges, with its `when`, and the
 `outputs` it declares. The first stage's message has the ask after it.
+
+A stage whose worker is not the foreman runs as a child run, as section 5.3
+of the spec says. It is a fresh session of that worker, started with an id of
+its own, as `--session-id=<id>`, with that worker's prompt and model, and the
+same general rules for handing off, in the same `work/`, with the same
+environment and the one command it may run. Its message is the stage's, then
+the stage's `inputs` when it declares them, the ask, and the stage, status,
+summary and outputs of each hand-off the run has logged so far. It hands off
+to the same run, with `hive handoff`, and its block is checked as any stage's
+is, so its hand-off moves the run on. `hive run` logs its session with its
+worker, and stops it on its hand-off, since nothing resumes it. When the run
+next enters a stage the foreman runs, its session is resumed, and its message
+starts with what the child runs handed off since it last ran, then gives the
+stage's.
 
 The session hands off each stage with three more lines, which `hive handoff`
 checks against the stage the run is in, as below. Only then does `hive run`
@@ -194,17 +210,22 @@ the run. It logs that it has picked the run up, with its pid, and then:
 
 - When the stage the run is in has handed off, it makes the move the hand-off
   says: it enters the stage the hand-off's `next` names, or ends the run.
-- When it has not, it resumes the foreman's session in that stage, as
-  `--resume=<id>`, with the same options. Its message says the run was
-  stopped and has been picked up, then gives the stage's message again. A
-  session that Claude Code has no record of, as one killed as it started,
-  exits without a hand-off, which ends the run as failed.
+- When it has not, and the foreman runs the stage, it resumes the foreman's
+  session in that stage, as `--resume=<id>`, with the same options. Its
+  message says the run was stopped and has been picked up, then gives the
+  stage's message again. A session that Claude Code has no record of, as one
+  killed as it started, exits without a hand-off, which ends the run as
+  failed.
+- When it has not, and the stage is a child run's, it starts a fresh session
+  of that stage's worker, with a new id and the child's message given anew:
+  a session cut off partway has nothing worth carrying on for another
+  worker's fresh context.
 
 It refuses, says why, logs nothing and exits 1, for a run that does not
 exist, that has ended, that has no blueprint, or that is still running. `hive
 run` logs its pid in the run's start, and each session's pid as it starts it,
 and a run is still running while the pid of the hive carrying it on, or of
-its last session, is: one a signal reaches. A pid another process has taken
+its last session, the foreman's or a child run's, is: one a signal reaches. A pid another process has taken
 since reads as running too, which `hive resume` can't tell apart. So that two
 `hive resume` started at once can't both pick a run up, each claims its
 pickup before it logs it, with an exclusive create of `pickup.<n>` in the
@@ -265,8 +286,8 @@ hive log 20261211T055237Z-a1b2
 
 `hive log <run>` prints each event of the run in the order it was logged, one
 line each: its time, its kind and what happened: the run's start, each stage
-of its blueprint it entered, the foreman's session started or resumed there,
-with its id, each hand-off with its status and summary, and in
+of its blueprint it entered, the session started or resumed there, with its
+worker, the foreman or a child run's, and its id, each hand-off with its status and summary, and in
 a stage, the stage, the next stage and the outputs, a refused hand-off with
 its reasons, a stop, with its signal and stage, each `hive resume` that picked
 the run up, with its pid, and its end. The log is append-only, and a run's state is folded from it.

@@ -13,7 +13,7 @@
 // running, or, once it is logged, its pickup.
 
 import { checkBlueprint, runStages } from "../blueprint.ts";
-import { describeEnd, failRun, finishRun, foremanSpec, makeWorktrees } from "../run.ts";
+import { describeEnd, failRun, finishRun, makeWorktrees, workerSpec } from "../run.ts";
 import type { Ending } from "../run.ts";
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import path from "node:path";
@@ -36,8 +36,12 @@ export function isAlive(pid: number): boolean {
   }
 }
 
-/** Why hive resume can't pick the run up, or `null` when it can. */
-export function refusal(state: RunState): string | null {
+/**
+ * Why hive resume can't pick the run up, or `null` when it can. `worker` is
+ * the worker of its last session, the foreman or a child run's, as its log
+ * names it, or `null` when it logs none.
+ */
+export function refusal(state: RunState, worker: string | null): string | null {
   const { id } = state;
   if (state.end !== null) {
     return `run ${id} has ended, as ${state.end.outcome}: ${describeEnd(state.end.reason, state.end.exitCode, state.end.signal)}`;
@@ -50,7 +54,9 @@ export function refusal(state: RunState): string | null {
     return `run ${id} is still running: the hive carrying it on, pid ${state.pid}, runs. ${reused}`;
   }
   if (state.sessionPid !== null && isAlive(state.sessionPid)) {
-    return `run ${id} is still running: its foreman's session, pid ${state.sessionPid}, runs. ${reused}`;
+    const whose =
+      worker === null || worker === state.start.factory.foreman ? "its foreman's session" : `the session of its worker ${worker}`;
+    return `run ${id} is still running: ${whose}, pid ${state.sessionPid}, runs. ${reused}`;
   }
   return null;
 }
@@ -96,10 +102,11 @@ export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv
     output.err(`hive: run ${id} has no start in its log, so there is nothing to pick up`);
     return 1;
   }
-  const refused = refusal(state);
+  const last = events.findLast((event) => event.kind === "session");
+  const refused = refusal(state, last?.kind === "session" ? last.worker : null);
   const factory = state.start.factory;
   // The model was checked when the run started: a run whose blueprint hive can't run would not have started.
-  const checked = refused === null ? checkBlueprint(factory.blueprint!, factory.foreman) : null;
+  const checked = refused === null ? checkBlueprint(factory.blueprint!, factory.foreman, factory.workers) : null;
   if (checked === null || !checked.ok) {
     const reasons = checked === null ? [refused!] : checked.reasons.map((reason) => `run ${id}: ${reason}`);
     for (const reason of reasons) output.err(`hive: ${reason}`);
@@ -131,7 +138,7 @@ export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv
       first: checked.first,
       ask: state.start.ask,
       foreman: factory.foreman,
-      spec: foremanSpec(factory, run, home, thisHive()),
+      spec: (worker) => workerSpec(factory, worker, run, home, thisHive()),
       env,
       output,
       from: state,

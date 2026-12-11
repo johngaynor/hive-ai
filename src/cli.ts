@@ -67,18 +67,18 @@ const RUN_HELP = `Usage: hive run <tree> <ask>
 
 Runs the foreman of the OFS tree in the folder <tree> on <ask>. It checks
 first, and starts nothing when the tree is not valid, when it has a
-blueprint hive can't run yet, when the foreman's harness is not
-claude-code, or when a repository it prepares has no clone set with
-hive repo set. hive runs a blueprint of leaf stages that the foreman runs,
-entered from one stage, with no loop and no gates.
+blueprint hive can't run yet, when the foreman's harness, or that of a
+worker that runs a stage, is not claude-code, or when a repository it
+prepares has no clone set with hive repo set. hive runs a blueprint of leaf
+stages, entered from one stage, with no loop and no gates.
 
 Then it makes a run in HIVE_HOME/runs/<run>/, logs its start, makes a
 detached worktree at work/<owner>/<name> of each repository it prepares, at
 the HEAD of its clone, and runs the foreman as a headless Claude Code session
 in work/, given the foreman's prompt, the ask and its model. HIVE_CLAUDE
 names the command, which is claude unless it is set. The repositories it
-prepares are each one not deferred, and each the foreman's requiredRepos
-names. Put -- before an ask that starts with -, as in
+prepares are each one not deferred, and each that the requiredRepos of the
+foreman, or of a worker that runs a stage, names. Put -- before an ask that starts with -, as in
 hive run <tree> -- "- Add a footer".
 
 The session is told how to hand off with hive handoff, the one command it
@@ -87,13 +87,17 @@ as done or failed as the hand-off says, and exits 0 for done and 1 for
 failed. A session that exits without a hand-off ends the run as failed, and
 hive run exits 1. It exits 2 on a usage error.
 
-In a blueprint, hive run logs each stage it enters, and runs it in the
-foreman's one session: started in the first stage, with the ask, and resumed
-with its context in each stage after it. Each stage's message gives its
-prompt and how to hand it off. Once hive handoff has checked a stage's
-hand-off, hive run lets the session end its turn and goes on to the stage
-the hand-off's next names, or, on next: end or a hand-off of failed, ends
-the run.
+In a blueprint, hive run logs each stage it enters, and runs the foreman's
+stages in its one session: started in the first, with the ask, and resumed
+with its context in each after it. A stage another worker runs is a child
+run: a fresh session of that worker, with its prompt and model, in the same
+work/, whose message gives the stage's inputs, the ask and what the run's
+stages have handed off. When the run comes back to the foreman, its session
+is told first what the child runs handed off since it last ran. Each stage's
+message gives its prompt and how to hand it off. Once hive handoff has
+checked a stage's hand-off, hive run lets the foreman's session end its
+turn, or stops a child's, and goes on to the stage the hand-off's next
+names, or, on next: end or a hand-off of failed, ends the run.
 
 hive run passes an interrupt, a terminate or a hangup on to the session. In
 a blueprint, the run then stops without an end, unless the stage's hand-off
@@ -113,11 +117,14 @@ Where the stage it is in has handed off, it makes the move the hand-off says.
 Where it has not, it resumes the foreman's session, with --resume and the
 context it had, telling it that the run was stopped and has been picked up,
 then giving the stage's message again. A session Claude Code has no record
-of exits without a hand-off, which ends the run as failed.
+of exits without a hand-off, which ends the run as failed. In a stage
+another worker runs, a child run, it starts a fresh session of that worker
+instead, with the stage's message given anew.
 
 It refuses, says why, and changes nothing, for a run that does not exist,
 has ended, has no blueprint, or is still running: one whose hive, or whose
-foreman's session, has a pid that is still running. A pid another process
+last session, the foreman's or a child run's, has a pid that is still
+running. A pid another process
 has taken since reads as running too. Of two hive resume started at once on
 one run, one picks it up and the other is refused: each claims its pickup,
 as pickup.<n> in the run's folder, before it logs it.
