@@ -6,8 +6,8 @@ tree: one versioned, declarative tree that says what a factory's workers,
 blueprint stages, gates and runners are. OFS leaves the running to a runtime,
 and hive is that runtime.
 
-So far, the `hive` command checks a tree and prints the factory model it
-resolves to.
+So far, the `hive` command checks a tree, prints the factory model it
+resolves to, and runs the tree's foreman on an ask, on this machine.
 
 ## Install
 
@@ -58,6 +58,74 @@ one, and `[]` or `{}` clears it. A worker's `networkPolicy` inherits from the
 top-level `networkPolicy` of `factory.yaml`. `model: <id>`, at any level,
 selects `<id>` on the `claude-code` harness, and keeps a `reasoningLevel` or
 `auth` set above it.
+
+## Hive's home
+
+What belongs to this machine and to no tree, such as where each repository's
+clone is and what each run did, is kept in `HIVE_HOME`, which is `~/.hive`
+unless it is set.
+
+## Set a repository's clone
+
+```sh
+hive repo set johngaynor/hive-ai ~/code/hive-ai
+```
+
+`hive repo set <owner/name> <path>` records, in `HIVE_HOME/repos.json`, that
+the git clone in `<path>` is the one each worktree of `<owner/name>` is made
+from. An owner may hold a `/`: the name is what follows the last one. Setting
+it again puts the new clone in place of the old one. It refuses a folder that
+is not the top of a git clone. Hive clones nothing from a forge itself.
+
+## Run the foreman on an ask
+
+```sh
+hive run examples/minimal "Add a section on installing to the README"
+```
+
+`hive run <tree> <ask>` checks everything before it makes anything. It starts
+nothing, and says why, when the tree is not valid, when it has a blueprint,
+which hive does not run yet, when the foreman's harness is not `claude-code`,
+or when a repository the run prepares has no clone set. The run prepares each
+repository that is not `deferred`, and each one the foreman's `requiredRepos`
+names.
+
+Then it makes the run's folder, `HIVE_HOME/runs/<run>/`, and logs the run's
+start in its `log.jsonl`. It makes a detached git worktree of each repository
+at `work/<owner>/<name>`, at the commit its clone's `HEAD` is at, and starts
+the foreman in `work/` as a headless Claude Code session, with no one typing
+in it:
+
+```sh
+claude --append-system-prompt=<the foreman's prompt> --model=<its model> --permission-mode acceptEdits -p -- <ask>
+```
+
+`--model` is left out when the foreman's model is `""`, which leaves it to
+Claude Code. The ask comes after `--`, so an ask that starts with `-` is still
+the ask. To give `hive run` one, put `--` before it too, as in `hive run
+<tree> -- "- Add a footer"`. `acceptEdits` lets the session edit files, but
+asks before it runs a command, which a session no one is watching can't
+answer. The session runs without the variables a Claude Code session sets on
+the commands it runs, such as `CLAUDECODE` and `CLAUDE_CODE_CHILD_SESSION`, so
+that a run started from inside Claude Code is a session of its own, and not
+taken for that session's child. Every other variable stays, Claude Code's own
+settings among them, such as `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`
+and `CLAUDE_CODE_USE_BEDROCK`. `HIVE_CLAUDE` names the command, which is
+`claude` unless it is set.
+
+When the session exits, `hive run` logs the run's end. A session can't hand
+off its outcome yet, so every run ends as failed, and `hive run` exits 1. The
+worktrees are kept.
+
+## Read what a run did
+
+```sh
+hive log 20261211T055237Z-a1b2
+```
+
+`hive log <run>` prints each event of the run in the order it was logged, one
+line each: its time, its kind and what happened. The log is append-only, and
+a run's state is folded from it.
 
 ## Develop
 

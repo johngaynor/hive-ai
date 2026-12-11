@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stands in for the claude command in the tests, through HIVE_CLAUDE. It
+# records its arguments, each ending in a NUL, its folder and
+# its environment in the folder FAKE_CLAUDE_RECORD, then exits with
+# FAKE_CLAUDE_EXIT, or 0.
+set -e
+printf '%s\0' "$@" > "$FAKE_CLAUDE_RECORD/argv"
+pwd -P > "$FAKE_CLAUDE_RECORD/cwd"
+env > "$FAKE_CLAUDE_RECORD/env"
+exit "${FAKE_CLAUDE_EXIT:-0}"

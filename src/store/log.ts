@@ -1,0 +1,130 @@
+// The run store: one append-only log for each run, at
+// <home>/runs/<run>/log.jsonl, one event as JSON on each line. Nothing in it
+// is ever rewritten: a run's state is a fold over its events, so a run can be
+// moved, or replayed, by its folder alone.
+
+import { randomBytes } from "node:crypto";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import type { ResolvedFactory } from "../model.ts";
+
+/** A repository the run prepares, as the run found it when it started. */
+export interface RunRepository {
+  owner: string;
+  name: string;
+  /** The clone its worktree is made from. */
+  clone: string;
+  /** The commit the clone's HEAD was at, which the worktree is made at. */
+  commit: string;
+}
+
+export interface StartEvent {
+  kind: "start";
+  /** UTC, as an ISO 8601 time. */
+  at: string;
+  /** The tree's folder, as an absolute path. */
+  tree: string;
+  ask: string;
+  /** The model the run works from, as the loader resolved it when the run started. */
+  factory: ResolvedFactory;
+  repositories: RunRepository[];
+}
+
+export interface EndEvent {
+  kind: "end";
+  at: string;
+  outcome: "failed";
+  reason: string;
+  /** The session's exit code, or `null` when it did not exit by itself. */
+  exitCode: number | null;
+  /** The signal that ended the session, or `null`. */
+  signal: string | null;
+}
+
+export type RunEvent = StartEvent | EndEvent;
+
+/** A run's state, folded from its events. */
+export interface RunState {
+  id: string;
+  /** `running` from its start until its end. */
+  status: "running" | "failed";
+  start: StartEvent;
+  end: EndEvent | null;
+}
+
+const RUN_ID = /^\d{8}T\d{6}Z-[0-9a-f]{4}$/;
+
+/** A run id: the UTC time to the second, then 4 hex characters, as in `20261211T055237Z-a1b2`. */
+export function newRunId(now: Date = new Date()): string {
+  const time = now.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
+  return `${time}-${randomBytes(2).toString("hex")}`;
+}
+
+export function runsDir(home: string): string {
+  return path.join(home, "runs");
+}
+
+export function runDir(home: string, id: string): string {
+  return path.join(runsDir(home), id);
+}
+
+function logFile(dir: string): string {
+  return path.join(dir, "log.jsonl");
+}
+
+/** Makes a new run's folder, and gives its id and its folder. */
+export function makeRun(home: string, now: Date = new Date()): { id: string; dir: string } {
+  mkdirSync(runsDir(home), { recursive: true });
+  for (;;) {
+    const id = newRunId(now);
+    const dir = runDir(home, id);
+    try {
+      mkdirSync(dir);
+      return { id, dir };
+    } catch (error) {
+      // Another run took the same id in the same second: take another.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+}
+
+/** Adds an event to the end of a run's log. */
+export function appendEvent(dir: string, event: RunEvent): void {
+  appendFileSync(logFile(dir), `${JSON.stringify(event)}\n`);
+}
+
+export class UnknownRunError extends Error {}
+
+/** A run's events, in the order they were logged. */
+export function readEvents(home: string, id: string): RunEvent[] {
+  // An id is checked before it is made a path, so `../x` names no run.
+  if (!RUN_ID.test(id)) throw new UnknownRunError(`no run ${id} in ${runsDir(home)}`);
+  const file = logFile(runDir(home, id));
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new UnknownRunError(`no run ${id} in ${runsDir(home)}`);
+    }
+    throw error;
+  }
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line, i) => {
+      try {
+        return JSON.parse(line) as RunEvent;
+      } catch {
+        throw new Error(`${file}:${i + 1}: not an event hive can read`);
+      }
+    });
+}
+
+/** The state the events give, or `null` for a log with no start. */
+export function foldRun(id: string, events: RunEvent[]): RunState | null {
+  const start = events.find((event): event is StartEvent => event.kind === "start");
+  if (start === undefined) return null;
+  const end = events.findLast((event): event is EndEvent => event.kind === "end") ?? null;
+  return { id, status: end === null ? "running" : end.outcome, start, end };
+}
