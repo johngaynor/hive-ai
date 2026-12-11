@@ -611,3 +611,64 @@ test("hive run runs a stage another worker runs as a child run, in a fresh sessi
   assert.match(lines[6]!, /^\S+Z {2}handoff {2}done at b, next c: Reviewed the plan\. Outputs: The plan holds\.$/);
   assert.match(lines[8]!, new RegExp(`^\\S+Z {2}session {2}foreman resumed ${foremanId}$`));
 });
+
+/** The files of the example tree `name`, by their paths in it. */
+function exampleFiles(name: string): TreeFiles {
+  const root = path.join(REPO, "examples", name);
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  return Object.fromEntries(
+    files.map((entry) => {
+      const file = path.join(entry.parentPath, entry.name);
+      return [path.relative(root, file), readFileSync(file, "utf8")];
+    }),
+  );
+}
+
+const SDLC = {
+  define: "stage: define\nstatus: done\nnext: plan\noutputs: Why: a footer. Done when: the page has a footer.\nsummary: Wrote the Specification.",
+  plan: "stage: plan\nstatus: done\nnext: build\noutputs: Approach: add footer.html. Tests: a page test.\nsummary: Wrote the Plan.",
+  build: "stage: build\nstatus: done\nnext: review\noutputs: Added footer.html and its test, and npm test passed.\nsummary: Built the footer.",
+  sendBack: "stage: review\nstatus: done\nnext: build\noutputs: Not met: the page test does not check the footer's text.\nsummary: Sent the footer back to build.",
+  rebuild: "stage: build\nstatus: done\nnext: review\noutputs: The page test checks the footer's text, and npm test passed.\nsummary: Fixed the page test.",
+  pass: "stage: review\nstatus: done\nnext: end\noutputs: Every Done when item is met, and no defect found.\nsummary: The footer passed review.",
+};
+
+test("hive run runs examples/sdlc to end through a send-back from review, run by the reviewer as a child run, to build", (t) => {
+  const s = setup(t, [[SDLC.define], [SDLC.plan], [SDLC.build], [SDLC.sendBack], [SDLC.rebuild], [SDLC.pass]], {
+    files: exampleFiles("sdlc"),
+  });
+  const run = hiveRun(s);
+  const id = onlyRun(s);
+  assert.equal(run.code, 0, run.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
+  assert.match(run.stderr, new RegExp(`run ${id} done: The footer passed review\\.`));
+  assert.equal(readFileSync(path.join(s.record, "count"), "utf8").trim(), "6");
+  assert.equal(events(s, id).at(-1)!.outcome, "done");
+
+  // hive log shows build and review each entered twice, and each entry of review in a fresh session of the reviewer.
+  const log = runCli(["log", id], { env: s.env });
+  assert.equal(log.code, 0, log.stderr);
+  const entries = log.stdout
+    .trimEnd()
+    .split("\n")
+    .map((line) => /^\S+Z {2}(stage|session) {2,}(\S+)(?: (\S+) (\S+))?$/.exec(line))
+    .filter((match) => match !== null)
+    .map((match) => (match[1] === "stage" ? `stage ${match[2]}` : `session ${match[2]} ${match[3]}`));
+  assert.deepEqual(entries, [
+    "stage define",
+    "session foreman started",
+    "stage plan",
+    "session foreman resumed",
+    "stage build",
+    "session foreman resumed",
+    "stage review",
+    "session reviewer started",
+    "stage build",
+    "session foreman resumed",
+    "stage review",
+    "session reviewer started",
+  ]);
+  const reviews = [argvOf(s, 4), argvOf(s, 6)].map((argv) => argv.find((arg) => arg.startsWith("--session-id="))!);
+  assert.notEqual(reviews[0], reviews[1]);
+  assert.notEqual(reviews[0], argvOf(s, 1).find((arg) => arg.startsWith("--session-id=")));
+  assert.match(log.stdout, /handoff {2}done at review, next build: Sent the footer back to build\./);
+});
