@@ -1,19 +1,22 @@
-// Gates: a human's say between a stage and the next. A stage with a gate
-// pauses its run once it hands off `done`: hive logs the gate, with nothing of
-// the run left running, and the run waits there until a human answers it with
-// one of the answers the gate lists under x-hive, which hive answer records.
-// An answer that an edge of the stage names under x-hive takes that edge, as
-// when a plan answered changes goes back to plan, and every other answer
-// passes the gate, to the stage the hand-off named. Code alone makes that
-// move, from the answer: a hand-off's next never names a stage only an
-// answer leads to. An answer is checked against the run's state, folded from
-// its log, before anything is recorded, as a hand-off is: a session never
-// answers a gate.
+// Gates: a human's say between a stage and the next. A stage's hand-off of
+// `done` opens its gates with no `when`, and those with a `when` that its
+// `gates` line says hold, as SPEC §5.3's ordered pause points: hive asks them
+// one at a time, in the order the tree declares them. For each, it logs the
+// gate, with nothing of the run left running, and the run waits there until a
+// human answers it with one of the answers the gate lists under x-hive, which
+// hive answer records. An answer that an edge of the stage names under x-hive
+// takes that edge, as when a plan answered changes goes back to plan, and ends
+// the asking. Every other answer passes its gate, to the next open gate, and
+// once each is passed, to the stage the hand-off named. Code alone makes that
+// move, from the answer: a hand-off's next never names a stage only an answer
+// leads to. An answer is checked against the run's state, folded from its log,
+// before anything is recorded, as a hand-off is: a session never answers a
+// gate.
 
-import { listed } from "./handoff.ts";
+import { listed, whenGates } from "./handoff.ts";
 import type { BlueprintGate, BlueprintStage } from "./model.ts";
 import { UnknownRunError, appendEvent, foldRun, readEvents, runDir } from "./store/log.ts";
-import type { AnswerEvent, RunEvent, RunState } from "./store/log.ts";
+import type { AnswerEvent, HandoffEvent, RunEvent, RunState } from "./store/log.ts";
 
 /** A gate of a stage, by its name. */
 export interface NamedGate {
@@ -22,41 +25,57 @@ export interface NamedGate {
 }
 
 /**
- * The gate a stage's hand-off of `done` opens, or `null` when it has none:
- * its one gate with no when, which is all hive runs so far, as checkBlueprint
- * makes sure.
+ * The gates a stage's hand-off opens, in the order the tree declares them:
+ * none for a hand-off that is not `done`, else each gate with no `when`, and
+ * each with a `when` that the hand-off's `gates` line names.
  */
-export function stageGate(stage: BlueprintStage): NamedGate | null {
-  // A model a run's start logged may lack a field, which reads as `null`, as in checkBlueprint.
-  const found = Object.entries(stage.gates).find(([, gate]) => (gate.when ?? null) === null);
-  return found === undefined ? null : { name: found[0], gate: found[1] };
+export function openGates(stage: BlueprintStage, handoff: HandoffEvent): NamedGate[] {
+  if (handoff.status !== "done") return [];
+  const conditional = whenGates(stage);
+  const holds = handoff.gates ?? [];
+  return Object.entries(stage.gates)
+    .filter(([name]) => !conditional.includes(name) || holds.includes(name))
+    .map(([name, gate]) => ({ name, gate }));
 }
 
 /**
- * Where the run goes once the gate of `stage` is answered: the stage of the
- * first of its edges, in order, that the answer takes, as SPEC §5.3 takes the
- * first edge of a conditional list that holds, or, when no edge takes it, so
- * that it passes the gate, `next`, the stage the hand-off named.
+ * The gate the run waits at next after a stage's hand-off: the first of the
+ * gates it opens that `answered`, the gates answered since the run entered
+ * the stage, does not name, or `null` when each is answered and the run goes
+ * on.
  */
-export function afterAnswer(stage: BlueprintStage, answer: Pick<AnswerEvent, "gate" | "answer">, next: string): string {
+export function nextGate(stage: BlueprintStage, handoff: HandoffEvent, answered: readonly string[]): NamedGate | null {
+  return openGates(stage, handoff).find((open) => !answered.includes(open.name)) ?? null;
+}
+
+/**
+ * The stage an answer to a gate of `stage` takes the run to: that of the
+ * first of its edges, in order, that the answer takes, as SPEC §5.3 takes the
+ * first edge of a conditional list that holds, or `null` when no edge takes
+ * it, so that it passes the gate.
+ */
+export function takenEdge(stage: BlueprintStage, answer: Pick<AnswerEvent, "gate" | "answer">): string | null {
   // A model a run's start logged may lack a field, which reads as `null`, as in checkBlueprint.
   const taken = stage.to.find((edge) => edge.answer?.gate === answer.gate && edge.answer.answer === answer.answer);
-  return taken === undefined ? next : taken.stage;
+  return taken === undefined ? null : taken.stage;
 }
 
+
 /**
- * The answer that took the run into the stage it is in now, or `null` when
- * it entered it on a hand-off alone: an answer logged after the entry before
- * it, with no entry between.
+ * The answers that took the run into the stage it is in now, in the order
+ * they were given, or none when it entered it on a hand-off alone: those
+ * logged after the entry before it, with no entry between. Each passed its
+ * gate, but the last, which passed its gate or took an edge.
  */
-export function answerInto(events: readonly RunEvent[]): AnswerEvent | null {
+export function answersInto(events: readonly RunEvent[]): AnswerEvent[] {
   const entered = events.findLastIndex((event) => event.kind === "stage");
+  const answers: AnswerEvent[] = [];
   for (let i = entered - 1; i >= 0; i--) {
     const event = events[i]!;
-    if (event.kind === "answer") return event;
-    if (event.kind === "stage") return null;
+    if (event.kind === "stage") break;
+    if (event.kind === "answer") answers.unshift(event);
   }
-  return null;
+  return answers;
 }
 
 /** The gate the run waits at, from its model, or `null` when it waits at none. */

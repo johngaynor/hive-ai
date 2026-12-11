@@ -75,11 +75,11 @@ first, and starts nothing when the tree is not valid, when it has a
 blueprint hive can't run yet, when the foreman's harness, or that of a
 worker that runs a stage, is not claude-code, or when a repository it
 prepares has no clone set with hive repo set. hive runs a blueprint of leaf
-stages, entered from one stage. Its stages may loop, and each may have one
-gate, with no when, that lists its answers under x-hive. It starts nothing,
-and names the gate or edge, on a gate that lists no answers, a gate with a
-when, a stage with more than one gate, an edge an answer takes to end, or a
-stage whose every edge an answer takes.
+stages, entered from one stage. Its stages may loop, and each may have gates
+that list their answers under x-hive. It starts nothing, and names the gate
+or edge, on a gate that lists no answers, a gate with a when whose name has
+a comma or is none, an edge an answer takes to end, or a stage whose every
+edge an answer takes.
 
 Then it makes a run in HIVE_HOME/runs/<run>/, logs its start, makes a
 detached worktree at work/<owner>/<name> of each repository it prepares, at
@@ -140,12 +140,19 @@ an answer that no edge names passes the gate:
 The session's next may not name a stage that only an answer's edge goes to:
 only the human's answer takes the run there.
 
+A gate with a when opens only when the stage's hand-off names it on its
+gates line, which a hand-off of done gives when the stage has such a gate:
+the gates whose when holds, comma-separated, or none. A stage's open gates
+are asked one at a time, in the order the tree declares them.
+
 hive run then ends the stage's session, as for any move: it lets the
 foreman's session end its turn, and stops it if it has not, and stops a
-child run's at once. It logs the gate, says that the run waits, at which
-stage and gate, what the gate asks and how to answer it, and exits 3, with
-nothing of the run left running. hive answer <run> <gate> <answer> carries
-it on.
+child run's at once. It logs the first open gate, says that the run waits,
+at which stage and gate, what the gate asks and how to answer it, and exits
+3, with nothing of the run left running. hive answer <run> <gate> <answer>
+carries it on: an answer an edge names takes that edge, and no other gate of
+the stage is asked; any other answer passes its gate, to the next open gate,
+or once each is answered, to the stage the hand-off named.
 `;
 
 const RESUME_HELP = `Usage: hive resume <run>
@@ -191,8 +198,9 @@ its end or its next gate. <answer> is one of the answers the gate lists
 under x-hive. An answer that an edge of the gated stage names under x-hive
 sends the run to that edge's stage, the first such edge in order, as when
 changes sends it back to an earlier stage or to the gated stage itself,
-and the run enters it again. Every other answer passes the gate, to the
-stage the hand-off named. The stage the run enters is given the answer and
+and the run enters it again, with no other gate of the stage asked. Every
+other answer passes the gate, to the next gate the hand-off opened, or once
+each is answered, to the stage the hand-off named. The stage the run enters is given the answer and
 the words. Put -- before words that start with -.
 
 It refuses, says why, and records nothing, so that the run still waits, for

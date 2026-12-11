@@ -26,13 +26,25 @@ const GATES = {
 };
 
 /**
- * b's gate, review, which takes approve or changes, and b's edges: on the
- * answer changes, back to the stage `back`, and otherwise on to end.
+ * The gates on a for the cases of a gate with a when: billing, which opens only
+ * when its when holds, declared before plan-review, which opens on every
+ * hand-off of done.
  */
-function review(back: "a" | "b"): string {
+const WHEN_GATES =
+  "      gates:\n        billing:\n          when: the change touches billing\n          prompt: Approve the billing change?\n" +
+  "          outputs: approve or reject\n          x-hive:\n            answers: [approve, reject]\n" +
+  GATES.a.replace("      gates:\n", "");
+
+/**
+ * b's gate, review, which takes approve or changes, then the gates `more`
+ * gives, and b's edges: on the answer changes, back to the stage `back`, and
+ * otherwise on to end.
+ */
+function review(back: "a" | "b", more = ""): string {
   return (
     "      gates:\n        review:\n          prompt: Ship the change?\n          outputs: approve or changes\n" +
     "          x-hive:\n            answers: [approve, changes]\n" +
+    more +
     `      to:\n        - stage: ${back}\n          when: the human asks for changes\n          x-hive: { answer: { review: changes } }\n` +
     "        - stage: end\n          when: otherwise\n"
   );
@@ -40,12 +52,14 @@ function review(back: "a" | "b"): string {
 
 /**
  * A tree of two stages, as start → a → b → end, with a gate on each stage
- * `gated` names. The foreman runs both, or with `child` set, the planner runs
- * a, as a child run. With `back` set, b has the gate review instead, whose
- * answer changes sends the run back to `back`.
+ * `gated` names, or, for `a-when`, the gates WHEN_GATES gives on a. The
+ * foreman runs both, or with `child` set, the planner runs a, as a child run.
+ * With `back` set, b has the gate review first, whose answer changes sends the
+ * run back to `back`, followed by its own gate when `gated` names b.
  */
-function tree(gated: ("a" | "b")[], child = false, back?: "a" | "b"): string {
-  const gate = (stage: "a" | "b") => (gated.includes(stage) ? GATES[stage] : "");
+function tree(gated: ("a" | "b" | "a-when")[], child = false, back?: "a" | "b"): string {
+  const gate = (stage: "a" | "b") =>
+    stage === "a" && gated.includes("a-when") ? WHEN_GATES : gated.includes(stage) ? GATES[stage] : "";
   return `schemaVersion: "0.1"
 name: Gated factory
 repositories:
@@ -68,7 +82,7 @@ ${gate("a")}      to: b
     b:
       worker: foreman
       prompt: Make the change.
-${back === undefined ? `${gate("b")}      to: end\n` : review(back)}`;
+${back === undefined ? `${gate("b")}      to: end\n` : review(back, gated.includes("b") ? GATES.b.replace("      gates:\n", "") : "")}`;
 }
 
 interface Setup {
@@ -84,13 +98,14 @@ interface Setup {
  * two-stage tree with the gates `gated` names, whose a the planner runs with
  * `child` set, and whose b's answer changes sends the run back to `back`, or
  * the tree `files` in its place. `calls` holds the block of each call of the
- * fake. The fake exits after each hand-off, as a session that ends its turn
- * does, unless `wait` is set, when it waits to be stopped.
+ * fake, or the blocks it gives in turn, while hive refuses them. The fake
+ * exits after each hand-off, as a session that ends its turn does, unless
+ * `wait` is set, when it waits to be stopped.
  */
 function setup(
   t: TestContext,
-  calls: string[],
-  gated: ("a" | "b")[],
+  calls: (string | string[])[],
+  gated: ("a" | "b" | "a-when")[],
   { wait = false, child = false, back = undefined as "a" | "b" | undefined, files = undefined as TreeFiles | undefined } = {},
 ): Setup {
   const home = tempHome(t);
@@ -105,7 +120,9 @@ function setup(
     FAKE_CLAUDE_AFTER_HANDOFF: wait ? "wait" : "exit",
     HIVE_RUN: undefined,
   };
-  calls.forEach((block, call) => (env[`FAKE_CLAUDE_${call + 1}_BLOCK`] = block));
+  calls.forEach((blocks, call) =>
+    [blocks].flat().forEach((block, n) => (env[`FAKE_CLAUDE_${call + 1}_BLOCK${n === 0 ? "" : `_${n + 1}`}`] = block)),
+  );
   const set = runCli(["repo", "set", "johngaynor/hive-ai", gitClone(t).path], { env });
   assert.equal(set.code, 0, set.stderr);
   const dir = writeTree(
@@ -249,10 +266,104 @@ test("a gate on a stage a child run runs stops the run once the child hands off,
   assert.equal(loggedEvents(s.home, id)[8]!.worker, "foreman");
 });
 
+/** A hand-off of a done at the stage a of the tree with WHEN_GATES, with `gates` as its gates line, or none. */
+const whenDone = (gates?: string) => (gates === undefined ? A_DONE : `${A_DONE}\ngates: ${gates}`);
+
+const whenRows: {
+  name: string;
+  /** The blocks the session gives at a, in turn, while hive refuses them. */
+  blocks: string[];
+  /** The reason the first block is refused for, or `undefined` when it is recorded. */
+  refused?: RegExp;
+  /** The gates the run waits at, in turn, each answered approve. */
+  asked: string[];
+}[] = [
+  {
+    name: "a hand-off with no gates line",
+    blocks: [whenDone(), whenDone("none")],
+    refused: /no gates: the stage a has gates that open only when their when holds, billing: give gates: with those whose when holds, comma-separated, or none/,
+    asked: ["plan-review"],
+  },
+  {
+    name: "a hand-off that names a gate with no when",
+    blocks: [whenDone("plan-review"), whenDone("none")],
+    refused: /gates names plan-review, which is not a gate of the stage a with a when: give billing, comma-separated, or none/,
+    asked: ["plan-review"],
+  },
+  {
+    name: "a hand-off that names a gate the stage does not have",
+    blocks: [whenDone("ship"), whenDone("none")],
+    refused: /gates names ship, which is not a gate of the stage a with a when/,
+    asked: ["plan-review"],
+  },
+  { name: "a hand-off that says none", blocks: [whenDone("none")], asked: ["plan-review"] },
+  // The gate with a when is declared first, so it is asked first, then the gate with none.
+  { name: "a hand-off that names the gate with a when", blocks: [whenDone("billing")], asked: ["billing", "plan-review"] },
+];
+
+for (const row of whenRows) {
+  test(`a stage with a gate with a when, declared before a gate with none, on ${row.name}: asks each open gate in turn, in the order declared`, (t) => {
+    const s = setup(t, [row.blocks, B_DONE], ["a-when"]);
+    const run = hiveRun(s);
+    const id = onlyRun(s);
+    const said = readFileSync(path.join(s.record, "handoff"), "utf8");
+    assert.equal(run.code, 3, run.stderr + said);
+    // The stage's message names the gate with a when, and the line that says whether it holds.
+    const message = argvOf(s, 1).at(-1)!;
+    assert.match(message, /^gates: <the gates whose when holds, comma-separated, or none>$/m);
+    assert.match(message, /^ {2}- billing: when the change touches billing$/m);
+
+    if (row.refused !== undefined) {
+      assert.match(said, row.refused);
+      const logged = loggedEvents(s.home, id);
+      const refused = logged.findIndex((event) => event.kind === "refused");
+      // The refusal leaves the run in the stage, with no hand-off, until the next block.
+      const state = foldRun(id, readEvents(s.home, id).slice(0, refused + 1))!;
+      assert.deepEqual({ stage: state.stage, handoff: state.handoff, status: state.status }, { stage: "a", handoff: null, status: "running" });
+    }
+
+    const prompts: Record<string, string> = { billing: "Approve the billing change?", "plan-review": "Approve the plan?" };
+    let waits = run.stderr;
+    row.asked.forEach((gate, i) => {
+      assertWaits(waits, id, "a", gate, prompts[gate]!, "approve or reject");
+      const answered = runCli(["answer", id, gate, "approve", `Words for ${gate}.`], { env: s.env });
+      const last = i === row.asked.length - 1;
+      assert.equal(answered.code, last ? 0 : 3, answered.stderr);
+      waits = answered.stderr;
+    });
+    // Each open gate was asked once, in turn, at a, and only then did the run go on to b.
+    const logged = loggedEvents(s.home, id);
+    assert.deepEqual(
+      logged.filter((event) => event.kind === "gate" || event.kind === "answer").map((event) => `${event.kind} ${event.gate}`),
+      row.asked.flatMap((gate) => [`gate ${gate}`, `answer ${gate}`]),
+    );
+    assert.deepEqual(kinds(s, id).slice(-5), ["resumed", "stage b", "session resumed", "handoff", "end"]);
+    assert.equal(logged.at(-1)!.outcome, "done");
+    assert.equal(calls(s), 2);
+    // b's session is told every answer that let the run go on, with what the human said to each, in turn.
+    const told = argvOf(s, 2).at(-1)!;
+    row.asked.forEach((gate, i) => {
+      const last = i === row.asked.length - 1;
+      assert.match(
+        told,
+        new RegExp(`^The human answered the gate ${gate} of the stage a: approve, which ${last ? "took the run to this stage" : "passed it"}\\. They said: Words for ${gate}\\.$`, "m"),
+      );
+    });
+    const handoff = logged.find((event) => event.kind === "handoff")!;
+    assert.deepEqual(handoff.gates, row.asked.includes("billing") ? ["billing"] : []);
+
+    const log = runCli(["log", id], { env: s.env });
+    assert.match(log.stdout, new RegExp(`handoff  done at a, next b, gates ${row.asked.includes("billing") ? "billing" : "none"}: Planned the change\\.`));
+  });
+}
+
+
 const sentBack: {
   name: string;
   back: "a" | "b";
   child?: boolean;
+  /** The gates the tree has beside review: with b, b's gate ship, declared after review. */
+  gated?: "b"[];
   /** The blocks of the fake's calls once it is sent back, after a's and b's. */
   again: string[];
   /** The run's events from its entry on the answer. */
@@ -265,6 +376,14 @@ const sentBack: {
     entered: ["stage a", "session resumed", "handoff", "stage b", "session resumed", "handoff", "gate"],
   },
   { name: "the gated stage itself", back: "b", again: [B_DONE], entered: ["stage b", "session resumed", "handoff", "gate"] },
+  // The answer ends the asking: ship, the gate declared after review, is not asked before the run goes back.
+  {
+    name: "the gated stage itself, leaving the stage's next gate unasked",
+    back: "b",
+    gated: ["b"],
+    again: [B_DONE],
+    entered: ["stage b", "session resumed", "handoff", "gate"],
+  },
   {
     name: "an earlier stage a child run runs",
     back: "a",
@@ -276,7 +395,7 @@ const sentBack: {
 
 for (const row of sentBack) {
   test(`an answer an edge takes sends the run back to ${row.name}, whose session is given what the human said, and hive answer exits 3 when the run waits again`, (t) => {
-    const s = setup(t, [A_DONE, B_DONE, ...row.again], [], { back: row.back, child: row.child });
+    const s = setup(t, [A_DONE, B_DONE, ...row.again], row.gated ?? [], { back: row.back, child: row.child });
     const run = hiveRun(s);
     const id = onlyRun(s);
     assert.equal(run.code, 3, run.stderr);
@@ -297,18 +416,42 @@ for (const row of sentBack) {
   });
 }
 
-test("an answer that no edge takes passes the gate, and the run goes to the hand-off's next", (t) => {
-  const s = setup(t, [A_DONE, B_DONE], [], { back: "a" });
-  const run = hiveRun(s);
-  const id = onlyRun(s);
-  assert.equal(run.code, 3, run.stderr);
-  const answered = runCli(["answer", id, "review", "approve", "Ship", "it."], { env: s.env });
-  assert.equal(answered.code, 0, answered.stderr);
-  assert.match(answered.stderr, new RegExp(`run ${id} done: Made the change\\.`));
-  assert.equal(calls(s), 2);
-  assert.deepEqual(kinds(s, id).slice(7), ["gate", "answer", "resumed", "end"]);
-  assert.equal(loggedEvents(s.home, id).at(-1)!.outcome, "done");
-});
+const passes: {
+  name: string;
+  /** The gates the tree has beside review: with b, b's gate ship, declared after review. */
+  gated: "b"[];
+  /** The gates the run waits at after review, each answered with its first answer. */
+  then: { gate: string; prompt: string; answers: string }[];
+}[] = [
+  { name: "the hand-off's next", gated: [], then: [] },
+  {
+    name: "the next gate the hand-off opened, then the hand-off's next",
+    gated: ["b"],
+    then: [{ gate: "ship", prompt: "Ship it?", answers: "ship" }],
+  },
+];
+
+for (const row of passes) {
+  test(`an answer that no edge takes passes the gate, and the run goes to ${row.name}`, (t) => {
+    const s = setup(t, [A_DONE, B_DONE], row.gated, { back: "a" });
+    const run = hiveRun(s);
+    const id = onlyRun(s);
+    assert.equal(run.code, 3, run.stderr);
+    let answered = runCli(["answer", id, "review", "approve", "Ship", "it."], { env: s.env });
+    for (const next of row.then) {
+      assert.equal(answered.code, 3, answered.stderr);
+      assertWaits(answered.stderr, id, "b", next.gate, next.prompt, next.answers);
+      answered = runCli(["answer", id, next.gate, next.answers.split(" ")[0]!], { env: s.env });
+    }
+    assert.equal(answered.code, 0, answered.stderr);
+    assert.match(answered.stderr, new RegExp(`run ${id} done: Made the change\\.`));
+    assert.equal(calls(s), 2);
+    assert.deepEqual(kinds(s, id).slice(7), [
+      "gate", "answer", "resumed", ...row.then.flatMap(() => ["gate", "answer", "resumed"]), "end",
+    ]);
+    assert.equal(loggedEvents(s.home, id).at(-1)!.outcome, "done");
+  });
+}
 
 test("examples/sdlc waits after plan, until an answer of changes sends it back to plan with what the human said and an approval takes it through build and review to end", (t) => {
   const s = setup(t, [SDLC.define, SDLC.plan, SDLC.plan, SDLC.build, SDLC.pass], [], { files: exampleFiles("sdlc") });

@@ -36,8 +36,9 @@ export function formatEvent(event: RunEvent): string {
     case "handoff": {
       if (event.stage === undefined) return line(`${event.status}: ${event.summary}`);
       const next = event.next ? `, next ${event.next}` : "";
+      const gates = event.gates === undefined ? "" : `, gates ${event.gates.length === 0 ? "none" : event.gates.join(", ")}`;
       const outputs = event.outputs ? ` Outputs: ${event.outputs}` : "";
-      return line(`${event.status} at ${event.stage}${next}: ${event.summary}${outputs}`);
+      return line(`${event.status} at ${event.stage}${next}${gates}: ${event.summary}${outputs}`);
     }
     case "refused":
       return line(event.reasons.join("; "));

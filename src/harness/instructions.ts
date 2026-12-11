@@ -3,17 +3,18 @@
 // In a blueprint, the foreman's session runs its stages one after another, so
 // its system prompt, which stays the same from stage to stage, holds the
 // general rules, and each stage's message names the stage, its prompt, where
-// the run can go from it and the outputs it declares, with the block to give.
+// the run can go from it, the outputs it declares and the gates it has that
+// open on a when, with the block to give.
 // When the worker lists commands under x-hive, the system prompt names them
 // too, as the session may run them.
 // A stage another worker runs is a child run, a fresh session of that worker,
 // given the same general rules, and a message with the stage's part, its
 // inputs, the ask and what the run's stages have handed off. When the run
 // comes back to the foreman, its session is told first what those children
-// handed off. A stage the run enters on a human's answer to a gate is told the
-// answer and what the human said, whoever runs it.
+// handed off. A stage the run enters on a human's answers to gates is told
+// each answer and what the human said, whoever runs it.
 
-import { answerOnlyEdges, declaresOutputs, stageTargets } from "../handoff.ts";
+import { NO_GATES, answerOnlyEdges, declaresOutputs, stageTargets, whenGates } from "../handoff.ts";
 import type { BlueprintStage } from "../model.ts";
 import type { AnswerEvent, HandoffEvent } from "../store/log.ts";
 
@@ -107,12 +108,24 @@ refused.
 
 /**
  * A stage's part of its message: the stage's name, its prompt, and how to hand
- * it off, with its `to` edges and their `when`, and the outputs it declares.
- * An edge that only a human's answer to the stage's gate takes is named apart,
- * as one `next` may not name.
+ * it off, with its `to` edges and their `when`, the outputs it declares, and,
+ * when it has gates that open on a `when`, each of them, with the `gates` line
+ * that says which hold. An edge that only a human's answer to the stage's gate
+ * takes is named apart, as one `next` may not name.
  */
 export function stagePart(run: string, stage: BlueprintStage): string {
   const targets = stageTargets(stage);
+  const conditional = whenGates(stage);
+  const gatesLine = conditional.length === 0 ? "" : `gates: <the gates whose when holds, comma-separated, or ${NO_GATES}>\n`;
+  const gates =
+    conditional.length === 0
+      ? ""
+      : `- gates: which of the stage's gates that open on a when hold, comma-separated,
+  or ${NO_GATES}, which a hand-off of done must give. Its gates are not asked
+  now: once the stage hands off done, the run waits at each gate that opens, in
+  turn, for a human's answer, before it goes to the next stage. Of:
+${conditional.map((name) => `  - ${name}: when ${stage.gates[name]!.when!.trim()}`).join("\n")}
+`;
   const when = (edge: BlueprintStage["to"][number]) => (edge.when === null ? "" : `, when ${edge.when}`);
   const edges = stage.to
     .filter((edge) => (edge.answer ?? null) === null)
@@ -143,7 +156,7 @@ stage: ${stage.name}
 status: done
 next: ${targets.length === 1 ? targets[0] : "<the stage the run goes to next>"}
 outputs: <what the stage returns, on one line>
-summary: <one to three sentences, on one line, on what you did>
+${gatesLine}summary: <one to three sentences, on one line, on what you did>
 EOF
 
 - stage: ${stage.name}, the stage the run is at.
@@ -152,20 +165,24 @@ EOF
   one of:
 ${edges.join("\n")}${byAnswer}
 ${outputs}
-- summary: what you did, and for failed, why it can't be done.
+${gates}- summary: what you did, and for failed, why it can't be done.
 
 Give these lines, each once, and no others.`;
 }
 
 /**
- * What a stage the run entered on a human's answer to a gate is told: the
- * gate, its stage, the answer, and what the human said with it.
+ * What a stage the run entered on a human's answers to gates is told: for
+ * each answer, in turn, the gate, its stage, the answer, and what the human
+ * said with it. Each passed its gate, but the last, which took the run to
+ * this stage.
  */
-export function answerPart(answer: AnswerEvent): string {
-  const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
-  return `## The human's answer
-
-The human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which took the run to this stage. ${said}`;
+export function answerPart(answers: readonly AnswerEvent[]): string {
+  const lines = answers.map((answer, i) => {
+    const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
+    const what = i === answers.length - 1 ? "took the run to this stage" : "passed it";
+    return `The human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which ${what}. ${said}`;
+  });
+  return `## The human's ${answers.length === 1 ? "answer" : "answers"}\n\n${lines.join("\n")}`;
 }
 
 /** The ask, as the first message a session gets in a run gives it. */
@@ -186,7 +203,7 @@ function handoffList(handoffs: HandoffEvent[]): string {
 
 /**
  * A child run's message: the stage's part, the inputs the stage declares, the
- * human's answer when the run entered the stage on one, the ask, and each
+ * human's answers when the run entered the stage on them, the ask, and each
  * hand-off the run has logged before it, with its stage, its outputs and its
  * summary.
  */
@@ -195,12 +212,12 @@ export function childMessage(
   stage: BlueprintStage,
   ask: string,
   handoffs: HandoffEvent[],
-  answer: AnswerEvent | null = null,
+  answers: readonly AnswerEvent[] = [],
 ): string {
   const parts = [stagePart(run, stage)];
   const inputs = (stage.inputs ?? "").trim();
   if (inputs !== "") parts.push(`## The stage's inputs\n\nThe stage ${stage.name} declares its inputs as: ${inputs}`);
-  if (answer !== null) parts.push(answerPart(answer));
+  if (answers.length > 0) parts.push(answerPart(answers));
   parts.push(askPart(ask));
   parts.push(
     handoffs.length === 0

@@ -261,20 +261,12 @@ const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegE
     error: /the gate approve of the stage build lists no answers under x-hive: answers, and hive passes a gate only on an answer it lists/,
   },
   {
-    name: "a blueprint whose gate has a when",
+    name: "a blueprint whose gate with a when has a name a hand-off's gates line can't give",
     files: {
       "factory.yaml":
-        FACTORY + blueprint(stage("build", "end", gate("approve", "          when: the change is risky\n" + ANSWERS))),
+        FACTORY + blueprint(stage("build", "end", gate("none", "          when: the change is risky\n" + ANSWERS))),
     },
-    error: /the gate approve of the stage build has a when, which hive does not run yet/,
-  },
-  {
-    name: "a blueprint whose stage has two gates",
-    files: {
-      "factory.yaml":
-        FACTORY + blueprint(stage("build", "end", gate("approve", ANSWERS) + gate("ship", ANSWERS).replace("      gates:\n", ""))),
-    },
-    error: /the stage build has more than one gate, approve and ship, which hive does not run yet/,
+    error: /the gate none of the stage build has a when, and a hand-off can't name it on its gates line, which takes names without commas, or none/,
   },
   {
     name: "a blueprint whose answer's edge goes to end",
