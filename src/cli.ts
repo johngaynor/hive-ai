@@ -118,7 +118,9 @@ of exits without a hand-off, which ends the run as failed.
 It refuses, says why, and changes nothing, for a run that does not exist,
 has ended, has no blueprint, or is still running: one whose hive, or whose
 foreman's session, has a pid that is still running. A pid another process
-has taken since reads as running too.
+has taken since reads as running too. Of two hive resume started at once on
+one run, one picks it up and the other is refused: each claims its pickup,
+as pickup.<n> in the run's folder, before it logs it.
 
 Exits 0 when the run ends done, 1 when it ends failed, stops again or is
 refused, and 2 on a usage error.
