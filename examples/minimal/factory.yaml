@@ -1,0 +1,8 @@
+schemaVersion: "0.1"
+name: Minimal factory
+description: The smallest tree hive runs, with one repository and a foreman.
+repositories:
+  - owner: johngaynor
+    name: hive-ai
+workerDefaults:
+  model: claude-sonnet-4-5

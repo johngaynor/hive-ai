@@ -1,0 +1,31 @@
+{
+  "name": "@johngaynor/hive",
+  "version": "0.0.0",
+  "description": "A software factory runtime that runs coding agents from an Open Factory Spec tree.",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "hive": "dist/cli.js"
+  },
+  "files": [
+    "dist/",
+    "schemas/"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.0.2"
+  }
+}

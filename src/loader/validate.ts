@@ -1,0 +1,595 @@
+// Validates a tree that readTree has read: each file against the pinned OFS
+// v0.1 schemas, then the cross-file rules of SPEC §5.1–5.3 that JSON Schema
+// can't express.
+
+import { readdirSync, readFileSync } from "node:fs";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import type { ErrorObject, ValidateFunction } from "ajv";
+import { formatField, treeFileKind } from "./read.ts";
+import type { Tree, TreeError, WorkerFile } from "./read.ts";
+
+/** Checks a tree against the schemas and the spec's cross-file rules, and returns every error. */
+export function validateTree(tree: Tree): TreeError[] {
+  const errors = [...tree.errors];
+  if (tree.factory) errors.push(...checkSchema("factory.schema.json", tree.factory.file, tree.factory.data));
+  for (const worker of tree.workers) {
+    if (worker.frontmatter !== undefined) {
+      errors.push(...checkSchema("worker.schema.json", worker.file, worker.frontmatter));
+    }
+  }
+  if (tree.errors.some((error) => error.file === tree.root)) return errors;
+  errors.push(...checkRules(tree));
+  // A stable sort keeps each file's errors in the order they were found.
+  return errors.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+}
+
+// ---------------------------------------------------------------------------
+// The schemas
+
+const SCHEMA_DIR = new URL("../../schemas/ofs-0.1/", import.meta.url);
+
+interface Schemas {
+  ajv: Ajv2020;
+  /** Where each object of each schema is, so that a error's schema can be named and its branches compiled. */
+  located: Map<object, string>;
+}
+
+let schemas: Schemas | undefined;
+
+/**
+ * Registers every pinned schema under its file name, which is how their
+ * relative $refs name each other, since they have no $id.
+ */
+function loadSchemas(): Schemas {
+  if (schemas) return schemas;
+  // strictTypes is off because the schemas use union types, and if, not and
+  // required with no type, which Ajv's default would warn about on every run.
+  const ajv = new Ajv2020({ allErrors: true, verbose: true, strictTypes: false });
+  const located = new Map<object, string>();
+  const files = readdirSync(SCHEMA_DIR).filter((name) => name.endsWith(".schema.json")).sort();
+  for (const file of files) {
+    const schema = JSON.parse(readFileSync(new URL(file, SCHEMA_DIR), "utf8")) as object;
+    locate(schema, `${file}#`, located);
+    ajv.addSchema(schema, file);
+  }
+  schemas = { ajv, located };
+  return schemas;
+}
+
+function locate(node: unknown, at: string, located: Map<object, string>): void {
+  if (node === null || typeof node !== "object") return;
+  located.set(node, at);
+  for (const [key, value] of Object.entries(node)) {
+    locate(value, `${at}/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`, located);
+  }
+}
+
+function checkSchema(schemaFile: string, file: string, data: unknown): TreeError[] {
+  const { ajv } = loadSchemas();
+  const validate = ajv.getSchema(schemaFile);
+  if (!validate) throw new Error(`hive: the schema ${schemaFile} is missing from ${SCHEMA_DIR.pathname}`);
+  if (validate(data)) return [];
+  const seen = new Set<string>();
+  const out: TreeError[] = [];
+  for (const issue of reduceErrors(validate.errors ?? [])) {
+    const at = [...pointerToPath(issue.pointer, data), ...(issue.key === undefined ? [] : [issue.key])];
+    const error: TreeError = at.length ? { file, field: formatField(at), message: issue.message } : { file, message: issue.message };
+    const line = `${error.field}\0${error.message}`;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    out.push(error);
+  }
+  return out;
+}
+
+/** One error to report: where it is, as Ajv's instancePath and a key under it, and what it says. */
+interface Issue {
+  pointer: string;
+  key?: string;
+  message: string;
+}
+
+/**
+ * Turns Ajv's errors into one issue each, with each failed oneOf or anyOf
+ * reduced. Ajv lists the errors of each of a oneOf's branches just before the
+ * oneOf's own error, in branch order. When exactly one branch has the shape of
+ * the data, its errors are what is wrong, and stand in place of the oneOf's;
+ * otherwise the oneOf becomes one line, such as "declare exactly one of model
+ * or harness".
+ */
+function reduceErrors(errors: readonly ErrorObject[]): Issue[] {
+  const found: Issue[][] = [];
+  let k = errors.length - 1;
+  while (k >= 0) {
+    const error = errors[k]!;
+    if (error.keyword === "oneOf" || error.keyword === "anyOf") {
+      const counts = branchErrorCounts(error);
+      const total = counts?.reduce((sum, n) => sum + n, 0) ?? 0;
+      if (counts && total <= k) {
+        const block = errors.slice(k - total, k);
+        const branches: ErrorObject[][] = [];
+        let start = 0;
+        for (const n of counts) {
+          branches.push(block.slice(start, start + n));
+          start += n;
+        }
+        found.push(reduceCombinator(error, branches));
+        k -= total + 1;
+        continue;
+      }
+    }
+    found.push(issuesFor(error));
+    k -= 1;
+  }
+  return found.reverse().flat();
+}
+
+function reduceCombinator(error: ErrorObject, branches: ErrorObject[][]): Issue[] {
+  const tooMany = error.keyword === "oneOf" && Array.isArray(error.params.passingSchemas);
+  if (!tooMany) {
+    const fitting = branches.filter(
+      (branch) => !branch.some((e) => e.keyword === "type" && e.instancePath === error.instancePath),
+    );
+    if (fitting.length === 1 && fitting[0]!.length > 0) return reduceErrors(fitting[0]!);
+  }
+  return issuesFor(error);
+}
+
+/**
+ * How many errors each of a oneOf's or anyOf's branches gives on the same
+ * data, found by checking the data against each branch alone.
+ */
+function branchErrorCounts(error: ErrorObject): number[] | undefined {
+  const { ajv, located } = loadSchemas();
+  const at = error.parentSchema ? located.get(error.parentSchema) : undefined;
+  if (!at || !Array.isArray(error.schema)) return undefined;
+  const counts: number[] = [];
+  for (let i = 0; i < error.schema.length; i++) {
+    let branch: ValidateFunction | undefined;
+    try {
+      branch = ajv.getSchema(`${at}/${error.keyword}/${i}`);
+    } catch {
+      return undefined;
+    }
+    if (!branch) return undefined;
+    counts.push(branch(error.data) ? 0 : (branch.errors?.length ?? 0));
+  }
+  return counts;
+}
+
+/** Plain words for the oneOf, anyOf and not rules of the schemas, by where they are. */
+const RULE_MESSAGES: Record<string, { message: string; key?: string }> = {
+  "common.schema.json#/$defs/modelXorHarnessRequired": { message: "declare exactly one of model or harness" },
+  "common.schema.json#/$defs/modelXorHarnessOptional": {
+    key: "harness",
+    message: "model is declared too; declare model or harness, not both",
+  },
+  "common.schema.json#/$defs/mcpServerEntry": { message: "declare exactly one of command or url" },
+  "common.schema.json#/$defs/mcpServerEntry/allOf/0/then": { message: "args and env go only with command" },
+  "common.schema.json#/$defs/mcpServerEntry/allOf/1/then": { message: "headers go only with url" },
+  "common.schema.json#/$defs/harnessAuth/then/allOf/1/then": {
+    key: "secretName",
+    message: "goes only with source: secret",
+  },
+  "common.schema.json#/$defs/harnessOverride/allOf/1": {
+    message: "declare at least one of type, model, reasoningLevel or auth",
+  },
+  "factory.schema.json#/$defs/blueprintEdges": { message: "must be a stage name, or a list of { stage, when } edges" },
+  "factory.schema.json#/$defs/blueprintStage": {
+    message: "declare either prompt, for a leaf stage, or start and stages, for a nested scope",
+  },
+  "factory.schema.json#/$defs/blueprintStage/properties/prompt": { message: "must be text, or { file: <path> }" },
+};
+
+const RESERVED_STAGE_NAMES = new Set(["start", "end", "foreman"]);
+
+function issuesFor(error: ErrorObject): Issue[] {
+  const pointer = error.instancePath;
+  const params = error.params as Record<string, unknown>;
+  // An error inside propertyNames is told by the propertyNames error that follows it.
+  if ((error as ErrorObject & { propertyName?: string }).propertyName !== undefined) return [];
+  switch (error.keyword) {
+    case "if":
+      // Ajv adds this after the errors of `then`, which say what is wrong.
+      return [];
+    case "required":
+      return [{ pointer, key: String(params.missingProperty), message: "is required" }];
+    case "additionalProperties":
+      return [
+        {
+          pointer,
+          key: String(params.additionalProperty),
+          message: "is not an OFS field; a key of your own goes under an x- key",
+        },
+      ];
+    case "propertyNames": {
+      const name = String(params.propertyName);
+      let message = "is not a valid name";
+      if (RESERVED_STAGE_NAMES.has(name)) message = "is reserved: start, end and foreman can't name a stage";
+      else if (name.includes("/")) message = "must not contain /";
+      else if (name.trim() === "") message = "must not be blank";
+      return [{ pointer, key: name, message }];
+    }
+    case "type":
+      return [{ pointer, message: `must be ${typeWords(params.type)}` }];
+    case "const":
+      return [{ pointer, message: `must be ${JSON.stringify(params.allowedValue)}` }];
+    case "enum":
+      return [
+        {
+          pointer,
+          message: `must be one of ${(params.allowedValues as unknown[]).map((v) => (v === null ? "null" : String(v))).join(", ")}`,
+        },
+      ];
+    case "minLength":
+    case "pattern":
+      if (error.parentSchema && (error.parentSchema as { pattern?: string }).pattern === "\\S") {
+        return [{ pointer, message: "must not be empty" }];
+      }
+      return [{ pointer, message: error.message ?? "is not valid" }];
+    case "uniqueItems":
+      return [{ pointer, message: `must not list the same entry twice (entries ${params.j} and ${params.i})` }];
+    case "minItems":
+      return [{ pointer, message: `must list at least ${params.limit}` }];
+    case "minProperties":
+      return [{ pointer, message: `must have at least ${params.limit}` }];
+    case "oneOf":
+    case "anyOf":
+    case "not": {
+      const { located } = loadSchemas();
+      const at = error.parentSchema ? located.get(error.parentSchema) : undefined;
+      const rule = at ? RULE_MESSAGES[at] : undefined;
+      if (rule) return [{ pointer, key: rule.key, message: rule.message }];
+      return [{ pointer, message: error.keyword === "not" ? "is not allowed here" : (error.message ?? "is not valid") }];
+    }
+    default:
+      return [{ pointer, message: error.message ?? "is not valid" }];
+  }
+}
+
+function typeWords(type: unknown): string {
+  const words: Record<string, string> = {
+    object: "a mapping",
+    array: "a list",
+    string: "text",
+    boolean: "true or false",
+    number: "a number",
+    integer: "a whole number",
+    null: "null",
+  };
+  const types = Array.isArray(type) ? type : String(type).split(",");
+  return types.map((t) => words[String(t)] ?? String(t)).join(" or ");
+}
+
+/** Turns an instancePath into a field path, with list indexes as numbers. */
+function pointerToPath(pointer: string, data: unknown): (string | number)[] {
+  if (pointer === "") return [];
+  const at: (string | number)[] = [];
+  let node = data;
+  for (const raw of pointer.split("/").slice(1)) {
+    const part = raw.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (Array.isArray(node)) {
+      at.push(Number(part));
+      node = node[Number(part)];
+    } else {
+      at.push(part);
+      node = isRecord(node) ? node[part] : undefined;
+    }
+  }
+  return at;
+}
+
+// ---------------------------------------------------------------------------
+// The cross-file rules of SPEC §5.1–5.3
+//
+// The schemas have checked each file's shape already, and said what is wrong
+// with it, so these rules read only what has the shape they expect, and
+// leave the rest alone.
+
+const FACTORY = "factory.yaml";
+
+function checkRules(tree: Tree): TreeError[] {
+  const errors: TreeError[] = [];
+  const factory = isRecord(tree.factory?.data) ? tree.factory.data : undefined;
+  const workerNames = new Set(tree.workers.map((worker) => worker.name));
+
+  if (factory) checkCodeForges(factory, errors);
+  checkWorkers(tree, errors);
+  const foreman = theForeman(tree.workers);
+  if (factory) {
+    for (const worker of tree.workers) checkRequiredRepos(worker, factory, errors);
+    checkRunner(tree.root, FACTORY, ["workerDefaults", "runner"], recordAt(factory, "workerDefaults")?.runner, errors);
+  }
+  for (const worker of tree.workers) {
+    const frontmatter = isRecord(worker.frontmatter) ? worker.frontmatter : undefined;
+    if (!frontmatter) continue;
+    checkSpawnableBy(worker, frontmatter, factory, workerNames, errors);
+    checkRunner(tree.root, worker.file, ["runner"], frontmatter.runner, errors);
+  }
+  if (factory && isRecord(factory.blueprint)) {
+    checkBlueprint(tree.root, factory.blueprint, workerNames, foreman, errors);
+  }
+  return errors;
+}
+
+/** §5.1: with more than one forge, every repository names its own. */
+function checkCodeForges(factory: Record<string, unknown>, errors: TreeError[]): void {
+  const forges = Array.isArray(factory.codeForges) ? factory.codeForges : [];
+  if (forges.length <= 1 || !Array.isArray(factory.repositories)) return;
+  for (const [i, repo] of factory.repositories.entries()) {
+    if (isRecord(repo) && repo.codeForge === undefined) {
+      errors.push({
+        file: FACTORY,
+        field: formatField(["repositories", i, "codeForge"]),
+        message: "is required, since codeForges lists more than one forge",
+      });
+    }
+  }
+}
+
+/** §5.1: every requiredRepos entry is a repository factory.yaml declares. */
+function checkRequiredRepos(worker: WorkerFile, factory: Record<string, unknown>, errors: TreeError[]): void {
+  const frontmatter = isRecord(worker.frontmatter) ? worker.frontmatter : undefined;
+  if (!frontmatter || !Array.isArray(frontmatter.requiredRepos)) return;
+  const forges = Array.isArray(factory.codeForges) ? factory.codeForges : [];
+  const onlyForge = forges.length === 1 && typeof forges[0] === "string" ? forges[0] : undefined;
+  const repos = (Array.isArray(factory.repositories) ? factory.repositories : []).filter(isRecord);
+  for (const [i, entry] of frontmatter.requiredRepos.entries()) {
+    if (!isRecord(entry) || typeof entry.owner !== "string" || typeof entry.name !== "string") continue;
+    const same = repos.filter((repo) => repo.owner === entry.owner && repo.name === entry.name);
+    const forgeOf = (repo: Record<string, unknown>) => (typeof repo.codeForge === "string" ? repo.codeForge : onlyForge);
+    const named = `${entry.owner}/${entry.name}`;
+    const field = formatField(["requiredRepos", i]);
+    if (typeof entry.codeForge === "string") {
+      if (!same.some((repo) => forgeOf(repo) === entry.codeForge)) {
+        errors.push({
+          file: worker.file,
+          field,
+          message: `${named} on ${entry.codeForge} is not a repository that factory.yaml declares`,
+        });
+      }
+    } else if (same.length === 0) {
+      errors.push({ file: worker.file, field, message: `${named} is not a repository that factory.yaml declares` });
+    } else if (new Set(same.map(forgeOf)).size > 1) {
+      errors.push({
+        file: worker.file,
+        field: formatField(["requiredRepos", i, "codeForge"]),
+        message: `is required, since ${named} is on more than one forge in factory.yaml`,
+      });
+    }
+  }
+}
+
+/** §5.2: at least one worker, and exactly one foreman. */
+function checkWorkers(tree: Tree, errors: TreeError[]): void {
+  // A workers/ folder that could not be read has its error already.
+  if (tree.errors.some((error) => error.file === "workers/")) return;
+  if (tree.workers.length === 0) {
+    errors.push({ file: "workers/", message: "declares no worker; a tree needs at least one, as workers/<name>/worker.md" });
+    return;
+  }
+  const foremen = tree.workers.filter((worker) => roleOf(worker) === "foreman").map((worker) => worker.name);
+  // A worker whose frontmatter could not be read may be the foreman.
+  const allRead = tree.workers.every((worker) => worker.frontmatter !== undefined);
+  if (foremen.length === 0 && allRead) {
+    errors.push({
+      file: "workers/",
+      field: "workerRole",
+      message: "no worker is the foreman; exactly one worker must declare workerRole: foreman",
+    });
+  } else if (foremen.length > 1) {
+    errors.push({
+      file: "workers/",
+      field: "workerRole",
+      message: `${foremen.join(", ")} each declare foreman; exactly one worker may`,
+    });
+  }
+}
+
+function theForeman(workers: readonly WorkerFile[]): string | undefined {
+  const foremen = workers.filter((worker) => roleOf(worker) === "foreman");
+  return foremen.length === 1 ? foremen[0]!.name : undefined;
+}
+
+function roleOf(worker: WorkerFile): unknown {
+  return isRecord(worker.frontmatter) ? worker.frontmatter.workerRole : undefined;
+}
+
+/** §5.2: spawnableBy names workers that exist, and is not declared alongside a blueprint. */
+function checkSpawnableBy(
+  worker: WorkerFile,
+  frontmatter: Record<string, unknown>,
+  factory: Record<string, unknown> | undefined,
+  workerNames: ReadonlySet<string>,
+  errors: TreeError[],
+): void {
+  if (frontmatter.spawnableBy === undefined) return;
+  if (factory && factory.blueprint !== undefined) {
+    errors.push({
+      file: worker.file,
+      field: "spawnableBy",
+      message: "must not be declared, since factory.yaml declares a blueprint, whose graph says who spawns whom",
+    });
+    return;
+  }
+  if (!Array.isArray(frontmatter.spawnableBy)) return;
+  for (const [i, name] of frontmatter.spawnableBy.entries()) {
+    if (typeof name === "string" && name.trim() !== "" && !workerNames.has(name)) {
+      errors.push({
+        file: worker.file,
+        field: formatField(["spawnableBy", i]),
+        message: `there is no worker named ${name} in workers/`,
+      });
+    }
+  }
+}
+
+/** §5.2: a runner that is named has its runners/<runner>.yaml. */
+function checkRunner(root: string, file: string, at: (string | number)[], runner: unknown, errors: TreeError[]): void {
+  if (typeof runner !== "string" || runner.trim() === "") return;
+  const field = formatField(at);
+  if (/[/\\]/.test(runner) || runner === "." || runner === "..") {
+    errors.push({ file, field, message: `${runner} is not a runner's name, which is its file's name in runners/` });
+    return;
+  }
+  const rel = `runners/${runner}.yaml`;
+  const kind = treeFileKind(root, rel);
+  if (kind !== "file") errors.push({ file, field, message: `${rel} ${fileProblem(kind)}` });
+}
+
+function fileProblem(kind: string): string {
+  if (kind === "missing") return "does not exist";
+  if (kind === "symlink") return "is a symlink, which hive does not follow";
+  if (kind === "outside") return "is outside the factory's root";
+  if (kind.startsWith("unreadable")) return `can't be read ${kind.slice("unreadable ".length)}`;
+  return "is not a file";
+}
+
+/** One scope of a blueprint: the root, or a nested scope's stage. */
+interface Scope {
+  at: (string | number)[];
+  worker: unknown;
+  start: unknown;
+  stages: Record<string, unknown>;
+  /** The workers that drive this scope and each scope it is in, from the root down. */
+  drivers: string[];
+}
+
+/** §5.3: the blueprint's workers, stage names, edges, reachability, prompt files and containment. */
+function checkBlueprint(
+  root: string,
+  blueprint: Record<string, unknown>,
+  workerNames: ReadonlySet<string>,
+  foreman: string | undefined,
+  errors: TreeError[],
+): void {
+  const add = (at: (string | number)[], message: string) => errors.push({ file: FACTORY, field: formatField(at), message });
+
+  if (typeof blueprint.worker === "string" && blueprint.worker.trim() !== "") {
+    if (!workerNames.has(blueprint.worker)) {
+      add(["blueprint", "worker"], `there is no worker named ${blueprint.worker} in workers/`);
+    } else if (foreman !== undefined && blueprint.worker !== foreman) {
+      add(["blueprint", "worker"], `must name the foreman, ${foreman}, not ${blueprint.worker}`);
+    }
+  }
+  if (!isRecord(blueprint.stages)) return;
+
+  // Every stage's name, where it first appears, to find a name used twice.
+  const firstSeen = new Map<string, (string | number)[]>();
+  const scopes: Scope[] = [
+    {
+      at: ["blueprint"],
+      worker: blueprint.worker,
+      start: blueprint.start,
+      stages: blueprint.stages,
+      drivers: typeof blueprint.worker === "string" ? [blueprint.worker] : [],
+    },
+  ];
+  for (let s = 0; s < scopes.length; s++) {
+    const scope = scopes[s]!;
+    const nested = s > 0;
+    const names = new Set(Object.keys(scope.stages));
+
+    // start.to names sibling stages, never end.
+    const startEdges = isRecord(scope.start) ? edgesOf(scope.start.to, [...scope.at, "start", "to"]) : [];
+    // An edge to no sibling is reported once, and the scope's reachability not checked.
+    let broken = false;
+    for (const edge of startEdges) {
+      if (edge.target === "end") add(edge.at, "start can't go straight to end; it names a stage in this scope");
+      else if (!names.has(edge.target)) add(edge.at, noSibling(edge.target, firstSeen, scopes));
+      else continue;
+      broken = true;
+    }
+
+    const next = new Map<string, string[]>();
+    for (const [name, stage] of Object.entries(scope.stages)) {
+      const at = [...scope.at, "stages", name];
+      const first = firstSeen.get(name);
+      if (first) add(at, `the stage name ${name} is used at ${formatField(first)} too; each stage name is used once in a blueprint`);
+      else firstSeen.set(name, at);
+      if (!isRecord(stage)) continue;
+
+      const worker = typeof stage.worker === "string" && stage.worker.trim() !== "" ? stage.worker : undefined;
+      const isScope = isRecord(stage.stages);
+      if (worker !== undefined && !workerNames.has(worker)) {
+        add([...at, "worker"], `there is no worker named ${worker} in workers/`);
+      } else if (worker !== undefined && isScope && scope.drivers.includes(worker)) {
+        add([...at, "worker"], `${worker} drives a scope this one is in, and a worker can't contain a scope it staffs`);
+      } else if (worker !== undefined && nested && worker === foreman) {
+        add([...at, "worker"], `the foreman, ${foreman}, can't staff a stage in a nested scope`);
+      }
+
+      // to names sibling stages, or end.
+      const edges = edgesOf(stage.to, [...at, "to"]);
+      next.set(name, edges.map((edge) => edge.target));
+      for (const edge of edges) {
+        if (edge.target !== "end" && !names.has(edge.target)) {
+          add(edge.at, noSibling(edge.target, firstSeen, scopes));
+          broken = true;
+        }
+      }
+
+      if (isRecord(stage.prompt) && typeof stage.prompt.file === "string" && stage.prompt.file.trim() !== "") {
+        const kind = treeFileKind(root, stage.prompt.file);
+        if (kind !== "file") add([...at, "prompt", "file"], `${stage.prompt.file} ${fileProblem(kind)}`);
+      }
+
+      if (isScope) {
+        scopes.push({
+          at,
+          worker: stage.worker,
+          start: stage.start,
+          stages: stage.stages as Record<string, unknown>,
+          drivers: worker === undefined ? scope.drivers : [...scope.drivers, worker],
+        });
+      }
+    }
+
+    // end is reachable from start, when every edge goes somewhere.
+    const entries = startEdges.map((edge) => edge.target);
+    if (!broken && entries.length > 0 && !reachesEnd(entries, next)) {
+      add(scope.at, "end can't be reached from start");
+    }
+  }
+}
+
+function edgesOf(to: unknown, at: (string | number)[]): { target: string; at: (string | number)[] }[] {
+  if (typeof to === "string") return to.trim() === "" ? [] : [{ target: to, at }];
+  if (!Array.isArray(to)) return [];
+  const edges: { target: string; at: (string | number)[] }[] = [];
+  for (const [i, edge] of to.entries()) {
+    if (isRecord(edge) && typeof edge.stage === "string" && edge.stage.trim() !== "") {
+      edges.push({ target: edge.stage, at: [...at, i, "stage"] });
+    }
+  }
+  return edges;
+}
+
+function noSibling(target: string, firstSeen: ReadonlyMap<string, unknown>, scopes: readonly Scope[]): string {
+  const elsewhere = firstSeen.has(target) || scopes.some((scope) => Object.hasOwn(scope.stages, target));
+  return elsewhere
+    ? `${target} is a stage of another scope; an edge goes to a stage in its own scope, or end`
+    : `there is no stage named ${target} in this scope`;
+}
+
+function reachesEnd(entries: readonly string[], next: ReadonlyMap<string, string[]>): boolean {
+  const seen = new Set<string>();
+  const queue = [...entries];
+  while (queue.length > 0) {
+    const stage = queue.shift()!;
+    if (stage === "end") return true;
+    if (seen.has(stage)) continue;
+    seen.add(stage);
+    queue.push(...(next.get(stage) ?? []));
+  }
+  return false;
+}
+
+function recordAt(record: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
+  const value = record[key];
+  return isRecord(value) ? value : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
