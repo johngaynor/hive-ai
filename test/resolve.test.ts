@@ -7,16 +7,18 @@ import type { ResolvedFactory, ResolvedWorker } from "../src/model.ts";
 import { runCli, writeTree } from "./helpers.ts";
 import type { TreeFiles } from "./helpers.ts";
 
-test("hive resolve prints the minimal example's model as JSON", () => {
-  const run = runCli(["resolve", "examples/minimal"]);
-  assert.equal(run.stderr, "");
-  assert.equal(run.code, 0);
-  const model = JSON.parse(run.stdout) as ResolvedFactory;
-  assert.equal(model.foreman, "foreman");
-  const foreman = model.workers.foreman!;
-  assert.match(foreman.prompt, /^You are the foreman of this factory\./);
-  assert.deepEqual(foreman.harness, { type: "claude-code", model: "claude-sonnet-4-5", reasoningLevel: null, auth: null });
-});
+for (const example of ["minimal", "one-stage"]) {
+  test(`hive resolve prints the ${example} example's model as JSON, leaving the model to Claude Code`, () => {
+    const run = runCli(["resolve", `examples/${example}`]);
+    assert.equal(run.stderr, "");
+    assert.equal(run.code, 0);
+    const model = JSON.parse(run.stdout) as ResolvedFactory;
+    assert.equal(model.foreman, "foreman");
+    const foreman = model.workers.foreman!;
+    assert.match(foreman.prompt, /^You are the foreman of this factory\./);
+    assert.deepEqual(foreman.harness, { type: "claude-code", model: "", reasoningLevel: null, auth: null });
+  });
+}
 
 test("hive --help lists resolve", () => {
   const run = runCli(["--help"]);

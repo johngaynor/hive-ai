@@ -5,4 +5,6 @@ repositories:
   - owner: johngaynor
     name: hive-ai
 workerDefaults:
-  model: claude-sonnet-4-5
+  harness:
+    type: claude-code
+    model: ""
