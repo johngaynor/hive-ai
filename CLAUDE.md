@@ -1,0 +1,50 @@
+# hive-ai
+
+Hive is a software factory runtime that runs coding agents from an Open
+Factory Spec (OFS) tree. It is a TypeScript package for Node 24 or later, with
+the `hive` command as its entry point (`src/cli.ts`).
+
+## Build and test
+
+- **Make a checkout ready:** `just setup`, which runs `npm ci`. It installs the
+  dependencies and builds `dist/`.
+- **Type check:** `npm run typecheck` (`tsc --noEmit` over `src/` and `test/`).
+- **Tests:** `npm test` runs the whole suite with `node --test`. Node strips the
+  types of `src/` and `test/` itself, so the tests need no build, and the source
+  keeps to syntax that can be erased (`erasableSyntaxOnly`). Import with the
+  `.ts` extension, and import a type with `import type`.
+- **Build:** `npm run build` writes `dist/` from `src/` with
+  `tsconfig.build.json`. npm runs it on `npm install` and `npm pack`, through
+  `prepare`.
+- **Run without installing:** `node src/cli.ts validate examples/minimal`.
+
+The pull request check is the `tests` job of `.github/workflows/tests.yml`,
+which runs `npm ci`, the type check and the whole suite on Node 24.
+
+### Which test areas a change needs
+
+An area is one file, `test/<area>.test.ts`, run with
+`node --test test/<area>.test.ts`, and several at once by naming each file.
+
+| A change to | Needs |
+|---|---|
+| `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate` |
+| `src/cli.ts` | `validate` and `install` |
+| `test/<area>.test.ts` | that area |
+| `test/helpers.ts`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `schemas/**`, `.github/workflows/**` | the whole suite |
+| `README.md`, `CLAUDE.md`, `justfile`, `.gitignore` | nothing |
+
+A file the table does not cover needs the whole suite, until a row is added
+for it.
+
+## Rules
+
+- **Only the loader reads a tree's files.** `src/loader/` reads and checks a
+  tree, and everything else is given what it returns. It follows no symlinks,
+  and never reads outside the tree's root.
+- **The schemas in `schemas/ofs-0.1/` are never edited.** They are Warp's, copied
+  byte for byte at the commit `SOURCE.md` names.
+- **Hive's own keys in a tree go under `x-hive`.** OFS allows extension keys
+  that start with `x-`, and hive reads a tree as OFS writes it, never with
+  changed core fields.
+- **Commits** follow Conventional Commits, as in `feat: validate an OFS tree`.

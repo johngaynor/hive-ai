@@ -1,0 +1,35 @@
+# Runs the type check and the whole test suite on each pull request, so that
+# a change is tested before it merges, and the pull request shows the check
+# passing or failing. The check to wait for is the job named tests.
+#
+# It runs on edits too: a stacked slice's pull request is moved into main by
+# an edit once the slice below has merged, and GitHub runs nothing for the
+# push of a branch while its pull request has a conflict.
+name: Tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+# A newer push or edit of the same pull request cancels the run before it.
+concurrency:
+  group: tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      # npm ci also builds dist/, through the prepare script.
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

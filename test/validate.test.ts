@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runCli, writeTree } from "./helpers.ts";
+import type { TreeFiles } from "./helpers.ts";
+
+test("the minimal example tree is valid, with nothing on stderr", () => {
+  const run = runCli(["validate", "examples/minimal"]);
+  assert.equal(run.stderr, "");
+  assert.equal(run.code, 0);
+  assert.equal(run.stdout, "examples/minimal: valid\n");
+});
+
+const FACTORY = `schemaVersion: "0.1"
+name: Test factory
+repositories:
+  - owner: acme
+    name: shop
+workerDefaults:
+  model: m
+`;
+
+const FOREMAN = `---
+workerRole: foreman
+---
+Do the work.
+`;
+
+const IMPLEMENTER = `---
+workerRole: implement
+---
+Build it.
+`;
+
+const BLUEPRINT = `blueprint:
+  worker: foreman
+  start:
+    to: build
+  stages:
+    build:
+      worker: implementer
+      prompt:
+        file: stages/build.md
+      to: review
+    review:
+      worker: implementer
+      prompt: Review the change.
+      to: end
+`;
+
+/** A valid tree, with the files of a row in place of its own. */
+function tree(files: TreeFiles): TreeFiles {
+  return { "factory.yaml": FACTORY, "workers/foreman/worker.md": FOREMAN, ...files };
+}
+
+/** A valid tree with a blueprint, with the files of a row in place of its own. */
+function blueprintTree(blueprint: string, files: TreeFiles = {}): TreeFiles {
+  return tree({
+    "factory.yaml": FACTORY + blueprint,
+    "workers/implementer/worker.md": IMPLEMENTER,
+    "stages/build.md": "Build it.\n",
+    ...files,
+  });
+}
+
+const passing: { name: string; files: TreeFiles }[] = [
+  { name: "an unknown key under x-", files: tree({ "factory.yaml": `${FACTORY}x-colour: red\n` }) },
+  { name: "a second worker with an empty frontmatter", files: tree({ "workers/helper/worker.md": "---\n---\nHelp.\n" }) },
+  { name: "a worker.md with CRLF line endings", files: tree({ "workers/foreman/worker.md": FOREMAN.replace(/\n/g, "\r\n") }) },
+  { name: "a blueprint", files: blueprintTree(BLUEPRINT) },
+];
+
+for (const row of passing) {
+  test(`a tree with ${row.name} is valid`, (t) => {
+    const run = runCli(["validate", writeTree(t, row.files)]);
+    assert.equal(run.stderr, "");
+    assert.equal(run.code, 0);
+  });
+}
+
+const failing: { name: string; files: TreeFiles; line: string }[] = [
+  {
+    name: "no name",
+    files: tree({ "factory.yaml": FACTORY.replace("name: Test factory\n", "") }),
+    line: "factory.yaml: name: is required",
+  },
+  {
+    name: "an unknown key not under x-",
+    files: tree({ "factory.yaml": `${FACTORY}colour: red\n` }),
+    line: "factory.yaml: colour: is not an OFS field; a key of your own goes under an x- key",
+  },
+  {
+    name: "both model and harness in workerDefaults",
+    files: tree({ "factory.yaml": `${FACTORY}  harness:\n    type: claude-code\n    model: m\n` }),
+    line: "factory.yaml: workerDefaults: declare exactly one of model or harness",
+  },
+  {
+    name: "a duplicate key in factory.yaml",
+    files: tree({ "factory.yaml": `${FACTORY}name: Again\n` }),
+    line: "factory.yaml: name: is a duplicate key (line 8); each key may appear once",
+  },
+  {
+    name: "no foreman",
+    files: tree({ "workers/foreman/worker.md": IMPLEMENTER }),
+    line: "workers/: workerRole: no worker is the foreman; exactly one worker must declare workerRole: foreman",
+  },
+  {
+    name: "two foremen",
+    files: tree({ "workers/second/worker.md": FOREMAN }),
+    line: "workers/: workerRole: foreman, second each declare foreman; exactly one worker may",
+  },
+  {
+    name: "a worker.md with no closing fence",
+    files: tree({ "workers/foreman/worker.md": "---\nworkerRole: foreman\nDo the work.\n" }),
+    line: "workers/foreman/worker.md: has no closing --- fence after its frontmatter",
+  },
+  {
+    name: "an undeclared requiredRepos entry",
+    files: tree({
+      "workers/foreman/worker.md": "---\nworkerRole: foreman\nrequiredRepos:\n  - owner: acme\n    name: blog\n---\n",
+    }),
+    line: "workers/foreman/worker.md: requiredRepos[0]: acme/blog is not a repository that factory.yaml declares",
+  },
+  {
+    name: "a blueprint.worker that is not the foreman",
+    files: blueprintTree(BLUEPRINT.replace("worker: foreman", "worker: implementer")),
+    line: "factory.yaml: blueprint.worker: must name the foreman, foreman, not implementer",
+  },
+  {
+    name: "a to with no such sibling",
+    files: blueprintTree(BLUEPRINT.replace("to: review", "to: deploy")),
+    line: "factory.yaml: blueprint.stages.build.to: there is no stage named deploy in this scope",
+  },
+  {
+    name: "end unreachable",
+    files: blueprintTree(BLUEPRINT.replace("to: end", "to: build")),
+    line: "factory.yaml: blueprint: end can't be reached from start",
+  },
+  {
+    name: "a missing prompt file",
+    files: blueprintTree(BLUEPRINT, { "stages/build.md": undefined }),
+    line: "factory.yaml: blueprint.stages.build.prompt.file: stages/build.md does not exist",
+  },
+];
+
+for (const row of failing) {
+  test(`a tree with ${row.name} is invalid`, (t) => {
+    const run = runCli(["validate", writeTree(t, row.files)]);
+    assert.equal(run.code, 1);
+    const lines = run.stderr.trimEnd().split("\n");
+    assert.deepEqual(lines.slice(0, -1), [row.line]);
+    assert.match(lines.at(-1)!, /: 1 error$/);
+  });
+}
+
+test("every error is listed, across files", (t) => {
+  const root = writeTree(
+    t,
+    tree({
+      "factory.yaml": FACTORY.replace("name: Test factory\n", "") + "colour: red\n",
+      "workers/foreman/worker.md": "---\nworkerRole: foreman\nmodel: m\nharness:\n  model: x\n---\n",
+    }),
+  );
+  const run = runCli(["validate", root]);
+  assert.equal(run.code, 1);
+  assert.deepEqual(run.stderr.trimEnd().split("\n"), [
+    "factory.yaml: name: is required",
+    "factory.yaml: colour: is not an OFS field; a key of your own goes under an x- key",
+    "workers/foreman/worker.md: harness: model is declared too; declare model or harness, not both",
+    `${root}: 3 errors`,
+  ]);
+});
