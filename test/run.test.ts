@@ -55,7 +55,10 @@ function setup(t: TestContext, files: TreeFiles = {}, unset: string[] = []): Set
   const home = tempHome(t);
   const record = tempDir(t);
   const clones = { shop: gitClone(t), docs: gitClone(t), wiki: gitClone(t) };
-  const env = {
+  // None of the CLAUDE variables of the shell the tests run in, so that only the test's own reach the fake.
+  const inherited = Object.keys(process.env).filter((name) => name.startsWith("CLAUDE"));
+  const env: Record<string, string | undefined> = {
+    ...Object.fromEntries(inherited.map((name) => [name, undefined])),
     HIVE_HOME: home,
     HIVE_CLAUDE: FAKE_CLAUDE,
     FAKE_CLAUDE_RECORD: record,
@@ -68,6 +71,7 @@ function setup(t: TestContext, files: TreeFiles = {}, unset: string[] = []): Set
     CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/parent.sock",
     // Claude Code's own settings, such as its folder, how it signs in and its provider.
     CLAUDE_CONFIG_DIR: "/claude/config",
+    CLAUDE_CODE_SESSION_ACCESS_TOKEN: "access",
     CLAUDE_CODE_OAUTH_TOKEN_FILE: "/claude/token",
     CLAUDE_CODE_USE_MANTLE: "1",
     CLAUDE_CODE_MAX_OUTPUT_TOKENS: "8000",
@@ -132,6 +136,7 @@ for (const row of asks) {
     assert.deepEqual(claudeVars, [
       "CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000",
       "CLAUDE_CODE_OAUTH_TOKEN_FILE=/claude/token",
+      "CLAUDE_CODE_SESSION_ACCESS_TOKEN=access",
       "CLAUDE_CODE_USE_MANTLE=1",
       "CLAUDE_CONFIG_DIR=/claude/config",
     ]);

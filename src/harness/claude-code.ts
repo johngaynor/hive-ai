@@ -43,7 +43,10 @@ export function claudeArgs(spec: Omit<SessionSpec, "cwd">): string[] {
 
 /**
  * The variables a Claude Code session sets on the commands it runs, which mark
- * them as its own: by their whole name, or by a prefix for a family of them.
+ * them as its own, each by its whole name. None is matched by a prefix, since
+ * a prefix such as CLAUDE_CODE_SESSION_ also matches what a session's commands
+ * need, such as the CLAUDE_CODE_SESSION_ACCESS_TOKEN that git's credential
+ * helper uses in Claude Code on the web.
  */
 const SESSION_MARKERS = new Set([
   "CLAUDECODE",
@@ -53,16 +56,17 @@ const SESSION_MARKERS = new Set([
   "CLAUDE_CODE_EXECPATH",
   "CLAUDE_CODE_AGENT",
   "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_SESSION_ATTENDED",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_CHILD_NOTES_DIR",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
 ]);
-const SESSION_MARKER_PREFIXES = [
-  "CLAUDE_CODE_SESSION_",
-  "CLAUDE_CODE_CHILD_",
-  "CLAUDE_CODE_MESSAGING_",
-  "CLAUDE_CODE_STARTER_",
-];
 
 export function isSessionMarker(name: string): boolean {
-  return SESSION_MARKERS.has(name) || SESSION_MARKER_PREFIXES.some((prefix) => name.startsWith(prefix));
+  return SESSION_MARKERS.has(name);
 }
 
 /**
