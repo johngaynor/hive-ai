@@ -8,7 +8,7 @@
 // hive run sees it in the log, and logs the next stage it enters or the run's
 // end.
 
-import type { BlueprintStage } from "./model.ts";
+import type { BlueprintEdge, BlueprintStage, EdgeAnswer } from "./model.ts";
 import { UnknownRunError, appendEvent, foldRun, readEvents, runDir } from "./store/log.ts";
 import type { HandoffEvent, HandoffStatus } from "./store/log.ts";
 
@@ -67,9 +67,25 @@ export function parseBlock(text: string, lines: readonly string[] = HANDOFF_LINE
   return { ok: true, status: status as HandoffStatus, summary: summary!, values };
 }
 
-/** Each place a block's lines can send a stage's run: its `to` edges' targets, each once, in order. */
+/**
+ * Each place a block's lines can send a stage's run: the targets of its `to`
+ * edges that no answer to a gate takes, each once, in order. A model a hive
+ * before gates logged in a run's start has no `answer` on its edges.
+ */
 export function stageTargets(stage: BlueprintStage): string[] {
-  return [...new Set(stage.to.map((edge) => edge.stage))];
+  return [...new Set(stage.to.filter((edge) => (edge.answer ?? null) === null).map((edge) => edge.stage))];
+}
+
+/**
+ * The stage's edges that only a human's answer to its gate takes: those an
+ * answer names, to a stage no other edge goes to, which a block's `next` may
+ * not name.
+ */
+export function answerOnlyEdges(stage: BlueprintStage): (BlueprintEdge & { answer: EdgeAnswer })[] {
+  const targets = stageTargets(stage);
+  return stage.to.filter(
+    (edge): edge is BlueprintEdge & { answer: EdgeAnswer } => (edge.answer ?? null) !== null && !targets.includes(edge.stage),
+  );
 }
 
 /** Whether a stage declares outputs a hand-off must give. */
@@ -80,9 +96,10 @@ export function declaresOutputs(stage: BlueprintStage): boolean {
 /**
  * Checks a parsed block's stage lines against the stage the run is at: that
  * `stage` names it, that `next` is one of its `to` targets, which a block of
- * `done` must give, and that `outputs` is not empty when the stage declares
- * outputs. What the outputs say is not checked, since OFS gives them as free
- * text.
+ * `done` must give, and not one that only a human's answer to its gate leads
+ * to, so that no session routes around the answer, and that `outputs` is not
+ * empty when the stage declares outputs. What the outputs say is not checked,
+ * since OFS gives them as free text.
  */
 export function checkStage(stage: BlueprintStage, status: HandoffStatus, values: ReadonlyMap<string, string>): string[] {
   const reasons: string[] = [];
@@ -95,7 +112,12 @@ export function checkStage(stage: BlueprintStage, status: HandoffStatus, values:
   if (next === "") {
     if (status === "done") reasons.push(`no next: with status: done, give next: ${listed(targets, "or")}`);
   } else if (!targets.includes(next)) {
-    reasons.push(`next is ${next}, which the stage ${stage.name} has no edge to: give one of ${listed(targets, "or")}`);
+    const answered = answerOnlyEdges(stage).find((edge) => edge.stage === next);
+    reasons.push(
+      answered === undefined
+        ? `next is ${next}, which the stage ${stage.name} has no edge to: give one of ${listed(targets, "or")}`
+        : `next is ${next}, which only the human's answer to the gate ${answered.answer.gate} takes: give one of ${listed(targets, "or")}`,
+    );
   }
 
   if (declaresOutputs(stage) && (values.get("outputs") ?? "") === "") {

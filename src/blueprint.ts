@@ -26,18 +26,20 @@
 // `done`: rather than entering the next stage, it gives an ending that waits
 // at the gate, which hive run logs, with nothing of the run left running. Once
 // hive answer has logged a human's answer, it picks the run up from its log as
-// hive resume does, and the run makes the move the hand-off said. A run picked
-// up after a gated stage's hand-off whose gate has no answer yet is put at the
-// gate.
+// hive resume does, and the run takes the edge the answer names, back to an
+// earlier stage or to the gated stage itself, or, for an answer no edge
+// names, makes the move the hand-off said. The stage it enters is told the
+// answer and what the human said. A run picked up after a gated stage's
+// hand-off whose gate has no answer yet is put at the gate.
 
 import { randomUUID } from "node:crypto";
-import { stageGate } from "./gates.ts";
+import { afterAnswer, answerInto, stageGate } from "./gates.ts";
 import { listed } from "./handoff.ts";
 import { startSession } from "./harness/claude-code.ts";
 import type { SessionExit, SessionId, SessionSpec } from "./harness/claude-code.ts";
-import { askPart, catchUpPart, childMessage, stagePart } from "./harness/instructions.ts";
+import { answerPart, askPart, catchUpPart, childMessage, stagePart } from "./harness/instructions.ts";
 import { DEFAULT_HARNESS } from "./loader/resolve.ts";
-import type { BlueprintEdge, BlueprintScope, BlueprintStage, ResolvedWorker } from "./model.ts";
+import type { BlueprintScope, BlueprintStage, ResolvedWorker } from "./model.ts";
 import { watchSession } from "./run.ts";
 import type { Ending } from "./run.ts";
 import type { Output } from "./commands/validate.ts";
@@ -76,9 +78,8 @@ export function checkBlueprint(
       );
     }
     reasons.push(...gateReasons(stage));
-    reasons.push(...answerEdgeReasons(`the stage ${stage.name}`, stage.to));
+    reasons.push(...answerEdgeReasons(stage));
   }
-  reasons.push(...answerEdgeReasons("start", blueprint.start));
 
   return reasons.length > 0 ? { ok: false, reasons } : { ok: true, first: starts[0]! };
 }
@@ -106,11 +107,24 @@ function gateReasons(stage: BlueprintStage): string[] {
   return reasons;
 }
 
-/** Why hive can't run edges that are taken on an answer to a gate, which hive does not run yet. */
-function answerEdgeReasons(from: string, edges: readonly BlueprintEdge[]): string[] {
-  return edges
-    .filter((edge) => (edge.answer ?? null) !== null)
-    .map((edge) => `the edge from ${from} to ${edge.stage} names the answer ${edge.answer} under x-hive, and hive does not take an edge on an answer yet`);
+/**
+ * Why hive can't run a stage's edges that an answer to its gate takes: one
+ * that goes to end, as hive ends a run only on a hand-off, or a stage whose
+ * every edge an answer takes, whose hand-off would have no next to name.
+ */
+function answerEdgeReasons(stage: BlueprintStage): string[] {
+  const reasons: string[] = [];
+  for (const edge of stage.to) {
+    if (edge.answer && edge.stage === END) {
+      reasons.push(
+        `the edge from the stage ${stage.name} to end is taken on the answer ${edge.answer.answer} to the gate ${edge.answer.gate}, and hive does not end a run on an answer yet`,
+      );
+    }
+  }
+  if (stage.to.length > 0 && stage.to.every((edge) => edge.answer)) {
+    reasons.push(`every edge of the stage ${stage.name} is taken on an answer to its gate, so its hand-off has no next to name`);
+  }
+  return reasons;
 }
 
 export interface StagesRun {
@@ -166,11 +180,14 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     name = r.first;
   } else if (from.handoff !== null) {
     // The stage handed off before the run stopped: make the move it says, as the loop below does,
-    // once its gate, if it has one, is answered.
-    const gated = from.answer === null ? atGate(r.blueprint.stages[from.stage], from.handoff) : undefined;
+    // once its gate, if it has one, is answered, and the move the answer says, if an edge takes it.
+    const handed = r.blueprint.stages[from.stage];
+    const gated = from.answer === null ? atGate(handed, from.handoff) : undefined;
     if (gated !== undefined) return { handoff: from.handoff, exit: NO_SESSION, gate: gated };
-    if (!moves(from.handoff.status, from.handoff.next)) return { handoff: from.handoff, exit: NO_SESSION };
-    name = from.handoff.next!;
+    // A gate opens only on a hand-off of done, which names its next.
+    const next = from.answer === null || handed === undefined ? from.handoff.next : afterAnswer(handed, from.answer, from.handoff.next!);
+    if (!moves(from.handoff.status, next)) return { handoff: from.handoff, exit: NO_SESSION };
+    name = next!;
     const capped = capReached(r, name);
     if (capped !== null) return { handoff: from.handoff, exit: NO_SESSION, failure: capped, fromSession: false };
   } else {
@@ -189,17 +206,20 @@ export async function runStages(r: StagesRun): Promise<Ending> {
       // A child run is a fresh session, whether the run enters its stage or is picked up in it: one cut off
       // partway has nothing worth carrying on for another worker's fresh context.
       r.output.err(`hive: run ${r.run.id}: the worker ${stage.worker} is at work on the stage ${name}, as a child run, in ${spec.cwd}`);
-      message = childMessage(r.run.id, stage, r.ask, handoffs(events()));
+      message = childMessage(r.run.id, stage, r.ask, handoffs(events()), answerInto(events()));
       id = { id: randomUUID(), resume: false };
     } else {
       r.output.err(`hive: run ${r.run.id}: the foreman ${r.foreman} is at work on the stage ${name} in ${spec.cwd}`);
       // What the children handed off since the foreman's session last ran, which it is told first.
       const caughtUp = childHandoffs(r, events());
+      // The human's answer, when the run entered the stage on one.
+      const answer = answerInto(events());
       const parts = [
         // A session picked up partway through a stage is told so.
         ...(pickedUp && started ? [PICKED_UP] : []),
         ...(caughtUp.length > 0 ? [catchUpPart(caughtUp)] : []),
         stagePart(r.run.id, stage),
+        ...(answer !== null ? [answerPart(answer)] : []),
         // A session that has not started yet is given the ask.
         ...(started ? [] : [askPart(r.ask)]),
       ];

@@ -425,6 +425,8 @@ const stageHandoffs: {
   good?: string;
   /** The reason the block is refused for, or `undefined` when it is recorded. */
   refused?: RegExp;
+  /** Whether the stage has a gate, which the good block stops the run at, rather than ending it. */
+  gated?: boolean;
 }[] = [
   {
     name: "a hand-off that names another stage",
@@ -461,17 +463,34 @@ const stageHandoffs: {
     good: B_DONE,
     refused: /next is b, which the stage b has no edge to: give one of end/,
   },
+  // Only the human's answer to b's gate takes b's edge back to a, so a session can't route around it.
+  {
+    name: "a next that only an answer's edge leads to",
+    block: B_DONE.replace("next: end", "next: a"),
+    files: twoStages(
+      "b",
+      "\n        - stage: a\n          when: the human asks for changes\n          x-hive: { answer: { review: changes } }\n" +
+        "        - stage: end\n          when: otherwise\n" +
+        "      gates:\n        review:\n          prompt: Ship it?\n          outputs: approve or changes\n" +
+        "          x-hive:\n            answers: [approve, changes]\n",
+    ),
+    earlier: [[A_DONE]],
+    at: "b",
+    good: B_DONE,
+    refused: /next is a, which only the human's answer to the gate review takes: give one of end/,
+    gated: true,
+  },
 ];
 
 for (const row of stageHandoffs) {
   const what = row.refused === undefined ? "records" : "refuses";
-  test(`hive handoff ${what} ${row.name}, and the run ends only on an accepted hand-off`, (t) => {
+  test(`hive handoff ${what} ${row.name}, and the run ${row.gated ? "goes on" : "ends"} only on an accepted hand-off`, (t) => {
     const blocks = row.refused === undefined ? [row.block] : [row.block, row.good ?? GOOD];
     const s = setup(t, [...(row.earlier ?? []), blocks], { edit: row.edit, files: row.files });
     const run = hiveRun(s);
     const id = onlyRun(s);
     const said = readFileSync(path.join(s.record, "handoff"), "utf8");
-    assert.equal(run.code, 0, run.stderr + said);
+    assert.equal(run.code, row.gated ? 3 : 0, run.stderr + said);
 
     const logged = events(s, id);
     if (row.refused === undefined) {
@@ -486,7 +505,7 @@ for (const row of stageHandoffs) {
     assert.match(said, /the hand-off was not recorded/);
     assert.deepEqual(
       logged.slice(-3).map((event) => event.kind),
-      ["refused", "handoff", "end"],
+      ["refused", "handoff", row.gated ? "gate" : "end"],
     );
     const refused = logged.length - 3;
     const reasons = logged[refused]!.reasons as string[];
@@ -496,7 +515,7 @@ for (const row of stageHandoffs) {
     const at = row.at ?? "change";
     assert.deepEqual({ stage: state.stage, handoff: state.handoff, status: state.status }, { stage: at, handoff: null, status: "running" });
     assert.equal(logged[refused + 1]!.stage, at);
-    assert.equal(logged.at(-1)!.outcome, "done");
+    if (!row.gated) assert.equal(logged.at(-1)!.outcome, "done");
   });
 }
 

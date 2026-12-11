@@ -10,11 +10,12 @@
 // given the same general rules, and a message with the stage's part, its
 // inputs, the ask and what the run's stages have handed off. When the run
 // comes back to the foreman, its session is told first what those children
-// handed off.
+// handed off. A stage the run enters on a human's answer to a gate is told the
+// answer and what the human said, whoever runs it.
 
-import { declaresOutputs, stageTargets } from "../handoff.ts";
+import { answerOnlyEdges, declaresOutputs, stageTargets } from "../handoff.ts";
 import type { BlueprintStage } from "../model.ts";
-import type { HandoffEvent } from "../store/log.ts";
+import type { AnswerEvent, HandoffEvent } from "../store/log.ts";
 
 /** The command, as the session's Bash tool may run it. */
 export const HANDOFF_TOOL = "Bash(hive handoff:*)";
@@ -107,10 +108,22 @@ refused.
 /**
  * A stage's part of its message: the stage's name, its prompt, and how to hand
  * it off, with its `to` edges and their `when`, and the outputs it declares.
+ * An edge that only a human's answer to the stage's gate takes is named apart,
+ * as one `next` may not name.
  */
 export function stagePart(run: string, stage: BlueprintStage): string {
   const targets = stageTargets(stage);
-  const edges = stage.to.map((edge) => (edge.when === null ? `  - ${edge.stage}` : `  - ${edge.stage}: when ${edge.when}`));
+  const when = (edge: BlueprintStage["to"][number]) => (edge.when === null ? "" : `, when ${edge.when}`);
+  const edges = stage.to
+    .filter((edge) => (edge.answer ?? null) === null)
+    .map((edge) => (edge.when === null ? `  - ${edge.stage}` : `  - ${edge.stage}: when ${edge.when}`));
+  const answered = answerOnlyEdges(stage).map(
+    (edge) => `  - ${edge.stage}: on the answer ${edge.answer.answer} to the gate ${edge.answer.gate}${when(edge)}`,
+  );
+  const byAnswer =
+    answered.length === 0
+      ? ""
+      : `\n  Only a human's answer to the stage's gate takes these edges, once the\n  stage is handed off, so next may not name them:\n${answered.join("\n")}`;
   const outputs = declaresOutputs(stage)
     ? `- outputs: what the stage returns, on one line, which a hand-off must give.\n  The stage declares them as: ${stage.outputs!.trim()}`
     : "- outputs: what the stage returns, on one line. The stage declares none, so\n  it may be left empty.";
@@ -137,11 +150,22 @@ EOF
 - status: done when the stage's work is done, or failed when it can't be done.
 - next: the stage the run goes to next, which a hand-off of done must give,
   one of:
-${edges.join("\n")}
+${edges.join("\n")}${byAnswer}
 ${outputs}
 - summary: what you did, and for failed, why it can't be done.
 
 Give these lines, each once, and no others.`;
+}
+
+/**
+ * What a stage the run entered on a human's answer to a gate is told: the
+ * gate, its stage, the answer, and what the human said with it.
+ */
+export function answerPart(answer: AnswerEvent): string {
+  const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
+  return `## The human's answer
+
+The human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which took the run to this stage. ${said}`;
 }
 
 /** The ask, as the first message a session gets in a run gives it. */
@@ -162,13 +186,21 @@ function handoffList(handoffs: HandoffEvent[]): string {
 
 /**
  * A child run's message: the stage's part, the inputs the stage declares, the
- * ask, and each hand-off the run has logged before it, with its stage, its
- * outputs and its summary.
+ * human's answer when the run entered the stage on one, the ask, and each
+ * hand-off the run has logged before it, with its stage, its outputs and its
+ * summary.
  */
-export function childMessage(run: string, stage: BlueprintStage, ask: string, handoffs: HandoffEvent[]): string {
+export function childMessage(
+  run: string,
+  stage: BlueprintStage,
+  ask: string,
+  handoffs: HandoffEvent[],
+  answer: AnswerEvent | null = null,
+): string {
   const parts = [stagePart(run, stage)];
   const inputs = (stage.inputs ?? "").trim();
   if (inputs !== "") parts.push(`## The stage's inputs\n\nThe stage ${stage.name} declares its inputs as: ${inputs}`);
+  if (answer !== null) parts.push(answerPart(answer));
   parts.push(askPart(ask));
   parts.push(
     handoffs.length === 0

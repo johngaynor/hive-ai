@@ -505,7 +505,7 @@ interface Scope {
 /**
  * §5.3: the blueprint's workers, stage names, edges, reachability, prompt
  * files and containment, and hive's own `x-hive` on the blueprint, each
- * stage and each gate.
+ * stage, each gate and each edge.
  */
 function checkBlueprint(
   root: string,
@@ -544,6 +544,7 @@ function checkBlueprint(
 
     // start.to names sibling stages, never end.
     const startEdges = isRecord(scope.start) ? edgesOf(scope.start.to, [...scope.at, "start", "to"]) : [];
+    if (isRecord(scope.start)) checkEdgesHive(scope.start.to, null, [...scope.at, "start", "to"], add);
     // An edge to no sibling is reported once, and the scope's reachability not checked.
     let broken = false;
     for (const edge of startEdges) {
@@ -579,6 +580,7 @@ function checkBlueprint(
 
       // to names sibling stages, or end.
       const edges = edgesOf(stage.to, [...at, "to"]);
+      checkEdgesHive(stage.to, { name, gates: isRecord(stage.gates) ? stage.gates : {} }, [...at, "to"], add);
       next.set(name, edges.map((edge) => edge.target));
       for (const edge of edges) {
         if (edge.target !== "end" && !names.has(edge.target)) {
@@ -670,6 +672,67 @@ function checkGateHive(hive: unknown, at: (string | number)[], add: (at: (string
       seen.add(answer);
     }
   }
+}
+
+/** The keys hive reads under `x-hive` on an edge. */
+const EDGE_KEYS = ["answer"];
+
+/**
+ * Hive's own keys on each edge of a `to` list: a mapping with only `answer`,
+ * the gate of the edge's stage and the one of its answers that takes the
+ * edge, as `{ <gate>: <answer> }`. `from` is the stage the edges go from, with
+ * its gates, or `null` for start, which has no gate, so no answer takes an
+ * edge from it. A key hive does not read is an error, as on a gate.
+ */
+function checkEdgesHive(
+  to: unknown,
+  from: { name: string; gates: Record<string, unknown> } | null,
+  at: (string | number)[],
+  add: (at: (string | number)[], message: string) => void,
+): void {
+  if (!Array.isArray(to)) return;
+  for (const [i, edge] of to.entries()) {
+    if (!isRecord(edge) || !Object.hasOwn(edge, "x-hive")) continue;
+    const hive = edge["x-hive"];
+    const here = [...at, i, "x-hive"];
+    if (!isRecord(hive)) {
+      add(here, "must be a mapping, such as { answer: { approve: changes } }");
+      continue;
+    }
+    for (const [key, value] of Object.entries(hive)) {
+      if (!EDGE_KEYS.includes(key)) {
+        add([...here, key], `is not a key hive reads on an edge; an edge's x-hive takes ${EDGE_KEYS.join(", ")}`);
+        continue;
+      }
+      const problem = edgeAnswerProblem(value, from);
+      if (problem !== null) add([...here, key], problem);
+    }
+  }
+}
+
+/** What is wrong with an edge's `x-hive.answer`, from the stage `from`, or `null` when nothing is. */
+function edgeAnswerProblem(value: unknown, from: { name: string; gates: Record<string, unknown> } | null): string | null {
+  if (from === null) return "start has no gate, so no answer takes an edge from it";
+  const entries = isRecord(value) ? Object.entries(value) : [];
+  if (entries.length !== 1 || typeof entries[0]![1] !== "string") {
+    return "must name one gate of the stage and one of its answers, such as { approve: changes }";
+  }
+  const [gate, answer] = entries[0]! as [string, string];
+  const gates = Object.keys(from.gates);
+  if (!gates.includes(gate)) {
+    return `${gate} is not a gate of the stage ${from.name}, ${gates.length === 0 ? "which has no gates" : `whose gates are ${gates.join(", ")}`}`;
+  }
+  const raw = from.gates[gate];
+  const hive = isRecord(raw) ? raw["x-hive"] : undefined;
+  const answers = isRecord(hive) && Array.isArray(hive.answers) ? hive.answers.filter((a): a is string => typeof a === "string") : [];
+  if (answers.length === 0) return `the gate ${gate} lists no answers under x-hive: answers, so no answer to it takes an edge`;
+  if (!answers.includes(answer)) return `the gate ${gate} takes ${orList(answers)}, not ${answer}`;
+  return null;
+}
+
+/** Words joined as a list that ends with `or`, as in `approve, reject or changes`. */
+function orList(words: readonly string[]): string {
+  return words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words.at(-1)}`;
 }
 
 function edgesOf(to: unknown, at: (string | number)[]): { target: string; at: (string | number)[] }[] {

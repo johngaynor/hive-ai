@@ -119,11 +119,18 @@ export interface BlueprintEdge {
   /** `null` for an unconditional edge, a `to: <stage>`. */
   when: string | null;
   /**
-   * The answer to a gate the edge is taken on, from its `x-hive.answer`, as
-   * the tree gives it, or `null`. hive does not run such an edge yet. A model
-   * a hive before gates logged in a run's start has no such key.
+   * The answer to a gate of the edge's stage that takes the edge, from its
+   * `x-hive.answer`, as `{ <gate>: <answer> }`, or `null`. Only that answer
+   * takes it: a hand-off's `next` never does. A model a hive before gates
+   * logged in a run's start has no such key.
    */
-  answer: string | null;
+  answer: EdgeAnswer | null;
+}
+
+/** The gate, and the one of its answers, that takes an edge. */
+export interface EdgeAnswer {
+  gate: string;
+  answer: string;
 }
 
 export interface BlueprintGate {
@@ -131,8 +138,9 @@ export interface BlueprintGate {
   prompt: string;
   outputs: string;
   /**
-   * The answers a human may give the gate, from its `x-hive.answers`, each of
-   * which passes it, or `null` when it lists none, which hive does not run.
+   * The answers a human may give the gate, from its `x-hive.answers`, or
+   * `null` when it lists none, which hive does not run. An answer that an
+   * edge of the stage names takes that edge, and every other passes the gate.
    * A model a hive before gates logged in a run's start has no such key.
    */
   answers: string[] | null;
