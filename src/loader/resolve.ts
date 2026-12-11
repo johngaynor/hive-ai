@@ -9,8 +9,9 @@
 // - `null` inherits on model, runner, networkPolicy and harness.type, and
 //   clears harness.reasoningLevel and harness.auth. An empty reasoningLevel
 //   clears too.
-// - secrets and mcpServers replace the inherited list or map whole, and `[]`
-//   or `{}` clears it.
+// - secrets, mcpServers and hive's own x-hive.commands replace the inherited
+//   list or map whole, and `[]` or `{}` clears it. An x-hive with no commands
+//   inherits them.
 // - networkPolicy has no place in workerDefaults: a worker inherits the
 //   top-level networkPolicy of factory.yaml.
 //
@@ -72,6 +73,7 @@ export function resolve(tree: Tree): ResolveResult {
     networkPolicy: factory.networkPolicy == null ? null : policyOf(factory.networkPolicy),
     secrets: [...(defaults.secrets ?? [])],
     mcpServers: serversOf(defaults.mcpServers ?? {}),
+    commands: [...(defaults["x-hive"]?.commands ?? [])],
   };
 
   const workers: [string, ResolvedWorker][] = [];
@@ -90,6 +92,7 @@ export function resolve(tree: Tree): ResolveResult {
       networkPolicy: raw.networkPolicy == null ? base.networkPolicy : policyOf(raw.networkPolicy),
       secrets: raw.secrets === undefined ? [...base.secrets] : [...raw.secrets],
       mcpServers: serversOf(raw.mcpServers ?? base.mcpServers),
+      commands: [...(raw["x-hive"]?.commands ?? base.commands)],
       requiredRepos: (raw.requiredRepos ?? []).map((entry) => requiredRepo(entry, repositories)),
     };
     workers.push([file.name, resolved]);
@@ -140,6 +143,12 @@ interface RawSettings {
   runner?: string | null;
   secrets?: string[];
   mcpServers?: Record<string, McpServer>;
+  "x-hive"?: RawHiveKeys;
+}
+
+/** Hive's own keys on a level, which validation has checked. */
+interface RawHiveKeys {
+  commands?: string[];
 }
 
 interface RawWorker extends RawSettings {
@@ -192,6 +201,7 @@ interface Settings {
   networkPolicy: NetworkPolicy | null;
   secrets: string[];
   mcpServers: Record<string, McpServer>;
+  commands: string[];
 }
 
 // ---------------------------------------------------------------------------

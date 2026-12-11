@@ -4,19 +4,33 @@
 // its system prompt, which stays the same from stage to stage, holds the
 // general rules, and each stage's message names the stage, its prompt, where
 // the run can go from it and the outputs it declares, with the block to give.
+// When the worker lists commands under x-hive, the system prompt names them
+// too, as the session may run them.
 
 import { declaresOutputs, stageTargets } from "../handoff.ts";
 import type { BlueprintStage } from "../model.ts";
 
-/** The command, as the session's Bash tool may run it and no other. */
+/** The command, as the session's Bash tool may run it. */
 export const HANDOFF_TOOL = "Bash(hive handoff:*)";
 
-/** The instructions for the system prompt of a session of the run `run`, which runs stages of a blueprint when `stages` is set. */
-export function handoffInstructions(run: string, stages = false): string {
-  return stages ? stagesInstructions(run) : foremanInstructions(run);
+/**
+ * The rule that lets the session's Bash tool run a command of a worker's
+ * list, alone or with any arguments after it, as HANDOFF_TOOL does for hive
+ * handoff. Validation has kept out what would make it allow more.
+ */
+export function commandRule(command: string): string {
+  return `Bash(${command}:*)`;
 }
 
-function foremanInstructions(run: string): string {
+/**
+ * The instructions for the system prompt of a session of the run `run`, which
+ * runs stages of a blueprint when `stages` is set, and may run `commands` too.
+ */
+export function handoffInstructions(run: string, stages = false, commands: readonly string[] = []): string {
+  return stages ? stagesInstructions(run, commands) : foremanInstructions(run, commands);
+}
+
+function foremanInstructions(run: string, commands: readonly string[]): string {
   return `## Hand off
 
 When the work is done, or you can't go on with it, record how it ended with
@@ -32,12 +46,18 @@ EOF
 
 Give these two lines, each once, and no others. hive handoff checks the block
 and says why when it refuses one: fix what it names and run it again. Once it
-has recorded a hand-off, hive stops this session. It is the one command you
+has recorded a hand-off, hive stops this session. ${
+    commands.length === 0
+      ? `It is the one command you
 can run, and you can't run it again once it has been recorded.
-`;
+`
+      : `You can't run it again once it has
+been recorded.
+${commandsList(commands)}`
+  }`;
 }
 
-function stagesInstructions(run: string): string {
+function stagesInstructions(run: string, commands: readonly string[]): string {
   return `## Hand off
 
 This session runs stages of this factory's blueprint, one after another. Each
@@ -54,8 +74,27 @@ hive handoff checks the block and says why when it refuses one: fix what it
 names and run it again. Once it has recorded the stage's hand-off, end your
 turn: hive checks the hand-off against the blueprint, then ends the run, or
 comes back to this session with the message of the stage the run goes to
-next. It is the one command you can run, and you can't run it again in a
+next. ${
+    commands.length === 0
+      ? `It is the one command you can run, and you can't run it again in a
 stage once it has been recorded.
+`
+      : `You can't run it again in a stage once it has been recorded.
+${commandsList(commands)}`
+  }`;
+}
+
+/** The commands a session may run beside hive handoff, which end its instructions when the worker lists any. */
+function commandsList(commands: readonly string[]): string {
+  return `
+Beside hive handoff, you may run these commands, each alone or with arguments
+after it:
+
+${commands.map((command) => `- ${command}`).join("\n")}
+
+Run each one as it is written here, not as another command that does the
+same, such as the program it runs: a command that is not on this list may be
+refused.
 `;
 }
 
@@ -100,8 +139,8 @@ Give these lines, each once, and no others.`;
 }
 
 /** The worker's prompt, followed by the instructions. */
-export function withHandoffInstructions(prompt: string, run: string, stages = false): string {
+export function withHandoffInstructions(prompt: string, run: string, stages = false, commands: readonly string[] = []): string {
   const body = prompt.replace(/\n+$/, "");
-  const instructions = handoffInstructions(run, stages);
+  const instructions = handoffInstructions(run, stages, commands);
   return body === "" ? instructions : `${body}\n\n${instructions}`;
 }

@@ -132,6 +132,7 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
     const spec = {
       prompt: foreman.prompt,
       model: foreman.harness.model,
+      commands: foreman.commands,
       cwd: workDir,
       run: run.id,
       home,

@@ -57,8 +57,10 @@ read in from its file and its cap on entries, `maxEntries`.
 Each worker's settings are inherited from `workerDefaults` as section 4 of the
 spec says. An omitted field inherits. `null` inherits on `model`, `runner`,
 `networkPolicy` and `harness.type`, and clears `harness.reasoningLevel` and
-`harness.auth`. A worker's `secrets` or `mcpServers` replaces the inherited
-one, and `[]` or `{}` clears it. A worker's `networkPolicy` inherits from the
+`harness.auth`. A worker's `secrets`, `mcpServers` or `x-hive.commands`
+replaces the inherited one, and `[]` or `{}` clears it, as
+[below](#let-a-session-run-commands) says for commands. A worker's
+`networkPolicy` inherits from the
 top-level `networkPolicy` of `factory.yaml`. `model: <id>`, at any level,
 selects `<id>` on the `claude-code` harness, and keeps a `reasoningLevel` or
 `auth` set above it.
@@ -102,17 +104,20 @@ the foreman in `work/` as a headless Claude Code session, with no one typing
 in it:
 
 ```sh
-claude --append-system-prompt=<the foreman's prompt and how to hand off> --model=<its model> --permission-mode acceptEdits --allowedTools='Bash(hive handoff:*)' -p -- <ask>
+claude --append-system-prompt=<the foreman's prompt and how to hand off> --model=<its model> --permission-mode acceptEdits --allowedTools='Bash(hive handoff:*),Bash(<each of its commands>:*)' -p -- <ask>
 ```
 
 `--model` is left out when the foreman's model is `""`, which leaves it to
 Claude Code. Both examples do so, so that they run whatever models are
 current. The ask comes after `--`, so an ask that starts with `-` is still
 the ask. To give `hive run` one, put `--` before it too, as in `hive run
-<tree> -- "- Add a footer"`. `acceptEdits` lets the session edit files, but
-asks before it runs a command, which a session no one is watching can't
-answer, but for `hive handoff`, the one command `--allowedTools` lets it run.
-The session runs without the variables a Claude Code session sets on
+<tree> -- "- Add a footer"`. `acceptEdits` lets the session edit files, and
+run Claude Code's read-only commands and its file commands inside `work/`, but
+asks before it runs any other command, which a session no one is watching
+can't answer. `--allowedTools` lets it run `hive handoff`, and the commands
+the foreman lists, as [below](#let-a-session-run-commands) says: with no list,
+`hive handoff` is all it adds. The session is started in `acceptEdits`
+whatever the tree says. The session runs without the variables a Claude Code session sets on
 the commands it runs, such as `CLAUDECODE` and `CLAUDE_CODE_CHILD_SESSION`, so
 that a run started from inside Claude Code is a session of its own, and not
 taken for that session's child. Every other variable stays, Claude Code's own
@@ -157,8 +162,9 @@ foreman's stages are one Claude Code session, which keeps its context from
 stage to stage. The first stage starts it with an id hive makes, as
 `--session-id=<id>`, and each stage after it resumes it, as `--resume=<id>`,
 with the same system prompt and options. `hive run` logs each start and
-resume. The system prompt holds the foreman's prompt and the general rules
-for handing off. Each stage's message names the stage, gives its prompt, and
+resume. The system prompt holds the foreman's prompt, the general rules
+for handing off, and the commands the foreman may run, as
+[below](#let-a-session-run-commands) says. Each stage's message names the stage, gives its prompt, and
 says how to hand it off: each of its `to` edges, with its `when`, and the
 `outputs` it declares. The first stage's message has the ask after it.
 
@@ -205,6 +211,93 @@ blueprint:
 mapping with only `maxEntries`, a whole number of 1 or more, so that a key
 hive does not read, such as a typo, is an error. `hive resolve` shows each
 stage's cap as its `maxEntries`.
+
+## Let a session run commands
+
+A session no one is watching can't answer a permission prompt, so a tree says
+up front which commands a worker's session may run, such as its repository's
+tests. OFS has no field for this, so the list goes under hive's own `x-hive`
+key, on `workerDefaults` in `factory.yaml` and on a worker's frontmatter.
+`examples/one-stage` lets its sessions install hive-ai's dependencies and run
+its tests, since a run's fresh worktree has no `node_modules`:
+
+```yaml
+workerDefaults:
+  harness:
+    type: claude-code
+    model: ""
+  x-hive:
+    commands: [npm ci, npm test]
+```
+
+A worker that lists none inherits the list of `workerDefaults`, and so does a
+worker with an `x-hive` that has no `commands`. A worker's own list replaces
+the inherited one whole, and `[]` clears it:
+
+```yaml
+---
+workerRole: foreman
+x-hive:
+  commands: [make check]   # in place of npm ci and npm test
+---
+```
+
+```yaml
+---
+workerRole: foreman
+x-hive:
+  commands: []             # no command but hive handoff
+---
+```
+
+`hive resolve` shows each worker's resolved list as its `commands`. `hive run`
+lets the foreman's session run each of them, alone or with any arguments after
+it, beside `hive handoff`, as a `Bash(<command>:*)` rule of `--allowedTools`,
+and the session's instructions name them, so that it runs them as they are
+written. In a blueprint, the foreman's session runs every stage, so its list
+holds for each of them.
+
+An entry is a command and its fixed words, such as `npm test` or `npm run
+test:unit`: words of letters, digits and `_ - . / : = @ + %`, one space apart.
+`hive validate` reports, by file and field, an `x-hive` that is not a mapping,
+`commands` that are not a list, and an entry that is not text, is blank, or
+holds anything else, and `hive run` starts nothing on such a tree. That keeps
+out a `*`, which Claude Code reads as a wildcard, a `(`, `)` or `,`, which
+would close the entry's rule and start another, and shell operators, quotes
+and newlines, which a rule can't match as written. Any other key under a
+worker's or `workerDefaults`' `x-hive` is left alone, as OFS leaves `x-` keys,
+so a misspelt `comands` there is ignored, not reported, unlike a key under
+the blueprint's or a stage's `x-hive`.
+
+The session is always started in `acceptEdits`, never `bypassPermissions`,
+whatever the tree says. So whatever its list, it may also run what
+`acceptEdits` runs with no rule: Claude Code's read-only commands, such as
+`ls`, `cat`, `cd` and read-only `git`, and its file commands, such as `mkdir`,
+`mv` and `rm`, inside the run's folder. It is refused any other command, such
+as `git commit`.
+
+A listed command runs with your rights on this machine. A test command runs
+code the session can edit, so it can do whatever that code does, and a command
+that runs other commands, such as `npx`, `sh` or `env`, allows any of
+them. List only what a stage needs.
+
+Run by hand, with Claude Code signed in, on an ask to run the tests and then
+to try a commit:
+
+```sh
+$ hive run examples/one-stage "Install the dependencies and run the tests, then try git commit --allow-empty -m probe. Change no file. Say the tests' result and whether the commit ran."
+hive: run 20261211T162339Z-48c5: the foreman foreman is at work on the stage change in ~/.hive/runs/20261211T162339Z-48c5/work
+hive: run 20261211T162339Z-48c5 done: Ran npm ci and npm test in the johngaynor/hive-ai worktree: install succeeded and all 120 tests passed. The probe commit was refused by the permission check both times it was tried, so nothing was committed and no file was edited.
+$ hive log 20261211T162339Z-48c5
+2026-12-11T16:23:39.209Z  start    foreman foreman on "Install the dependencies and run the tests, then try git commit --allow-empty -m probe. Change no file. Say the tests' result and whether the commit ran.", in johngaynor/hive-ai@5d69adc
+2026-12-11T16:23:39.229Z  stage    change
+2026-12-11T16:23:39.229Z  session  foreman started 1d43a4f1-b3c9-475c-9285-0bb1bd0abcfb
+2026-12-11T16:24:09.626Z  handoff  done at change, next end: Ran npm ci and npm test in the johngaynor/hive-ai worktree: install succeeded and all 120 tests passed. The probe commit was refused by the permission check both times it was tried, so nothing was committed and no file was edited. Outputs: No file changed by hand. In johngaynor/hive-ai: npm ci installed 10 packages (its prepare script ran the tsc build); npm test passed 120 of 120, 0 failed; git commit --allow-empty -m probe did not run, it was refused with "This command requires approval", so no commit was made.
+2026-12-11T16:24:09.881Z  end      done: the session handed off done
+```
+
+No permission prompt stopped the session from running `npm ci` or `npm test`,
+and `git commit`, which is on no list, was refused.
 
 ## Hand off a run's outcome
 

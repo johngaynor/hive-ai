@@ -51,6 +51,14 @@ const BLUEPRINT = `blueprint:
       to: end
 `;
 
+/** The foreman's worker.md, with an x-hive of the given lines. */
+function workerWithHive(lines: string): string {
+  return `---\nworkerRole: foreman\nx-hive:\n${lines}---\nDo the work.\n`;
+}
+
+/** What validation says of an entry of x-hive.commands it can't allow. */
+const ENTRY_RULE = "an entry is a command and its fixed words, of letters, digits and _ - . / : = @ + %, one space apart";
+
 /** A valid tree, with the files of a row in place of its own. */
 function tree(files: TreeFiles): TreeFiles {
   return { "factory.yaml": FACTORY, "workers/foreman/worker.md": FOREMAN, ...files };
@@ -71,6 +79,13 @@ const passing: { name: string; files: TreeFiles }[] = [
   { name: "a second worker with an empty frontmatter", files: tree({ "workers/helper/worker.md": "---\n---\nHelp.\n" }) },
   { name: "a worker.md with CRLF line endings", files: tree({ "workers/foreman/worker.md": FOREMAN.replace(/\n/g, "\r\n") }) },
   { name: "a blueprint", files: blueprintTree(BLUEPRINT) },
+  {
+    name: "commands under x-hive on workerDefaults and a worker, and a key hive does not know under x-hive",
+    files: tree({
+      "factory.yaml": `${FACTORY}  x-hive:\n    commands: [npm run test:unit, node --test]\n    colour: red\n`,
+      "workers/foreman/worker.md": workerWithHive("  commands: [make check, ./scripts/check.sh --fast, NODE_ENV=test npm test]\n"),
+    }),
+  },
   {
     name: "a blueprint and a stage with x-hive.maxEntries",
     files: blueprintTree(
@@ -164,6 +179,46 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
       "workers/foreman/worker.md": "---\nworkerRole: foreman\nrequiredRepos:\n  - owner: acme\n    name: blog\n---\n",
     }),
     line: "workers/foreman/worker.md: requiredRepos[0]: acme/blog is not a repository that factory.yaml declares",
+  },
+  {
+    name: "an x-hive on workerDefaults that is not a mapping",
+    files: tree({ "factory.yaml": `${FACTORY}  x-hive: [npm test]\n` }),
+    line: "factory.yaml: workerDefaults.x-hive: must be a mapping of hive's own keys, such as commands",
+  },
+  {
+    name: "an x-hive.commands on a worker that is not a list",
+    files: tree({ "workers/foreman/worker.md": workerWithHive("  commands: npm test\n") }),
+    line: "workers/foreman/worker.md: x-hive.commands: must be a list of the commands a session may run, such as [npm test]",
+  },
+  {
+    name: "an x-hive.commands entry that is not text",
+    files: tree({ "factory.yaml": `${FACTORY}  x-hive:\n    commands: [npm test, 3]\n` }),
+    line: "factory.yaml: workerDefaults.x-hive.commands[1]: must be text: a command and its fixed words, such as npm test",
+  },
+  {
+    name: "a blank x-hive.commands entry",
+    files: tree({ "workers/foreman/worker.md": workerWithHive('  commands: ["  "]\n') }),
+    line: "workers/foreman/worker.md: x-hive.commands[0]: must not be empty",
+  },
+  {
+    name: "an x-hive.commands entry of *",
+    files: tree({ "factory.yaml": `${FACTORY}  x-hive:\n    commands: ["*"]\n` }),
+    line: `factory.yaml: workerDefaults.x-hive.commands[0]: "*" can't be allowed: ${ENTRY_RULE}`,
+  },
+  {
+    name: "an x-hive.commands entry that would close its rule and start another",
+    files: tree({ "workers/foreman/worker.md": workerWithHive('  commands: ["npm test),Edit(*"]\n') }),
+    line: `workers/foreman/worker.md: x-hive.commands[0]: "npm test),Edit(*" can't be allowed: ${ENTRY_RULE}`,
+  },
+  {
+    name: "an x-hive.commands entry with a shell operator",
+    files: tree({ "factory.yaml": `${FACTORY}  x-hive:\n    commands: [npm test && rm -rf .]\n` }),
+    line: `factory.yaml: workerDefaults.x-hive.commands[0]: "npm test && rm -rf ." can't be allowed: ${ENTRY_RULE}`,
+  },
+  {
+    name: "an x-hive.commands entry with two spaces between its words",
+    files: tree({ "workers/foreman/worker.md": workerWithHive('  commands: ["npm  test"]\n') }),
+    line: `workers/foreman/worker.md: x-hive.commands[0]: "npm  test" can't be allowed: ${ENTRY_RULE}`,
   },
   {
     name: "a blueprint.worker that is not the foreman",

@@ -8,6 +8,11 @@ workerDefaults:
   harness:
     type: claude-code
     model: ""
+  # Hive's own keys go under x-hive. The commands a session may run, beside
+  # hive handoff: hive-ai's install and test commands, since a run's fresh
+  # worktree has no node_modules.
+  x-hive:
+    commands: [npm ci, npm test]
 blueprint:
   worker: foreman
   start:

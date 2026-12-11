@@ -1,6 +1,7 @@
 // Validates a tree that readTree has read: each file against the pinned OFS
 // v0.1 schemas, then the cross-file rules of SPEC §5.1–5.3 that JSON Schema
-// can't express.
+// can't express, and hive's own keys under x-hive, which the schemas leave
+// open.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -298,13 +299,16 @@ function checkRules(tree: Tree): TreeError[] {
   const foreman = theForeman(tree.workers);
   if (factory) {
     for (const worker of tree.workers) checkRequiredRepos(worker, factory, errors);
-    checkRunner(tree.root, FACTORY, ["workerDefaults", "runner"], recordAt(factory, "workerDefaults")?.runner, errors);
+    const defaults = recordAt(factory, "workerDefaults");
+    checkRunner(tree.root, FACTORY, ["workerDefaults", "runner"], defaults?.runner, errors);
+    if (defaults) checkHiveKeys(FACTORY, ["workerDefaults"], defaults, errors);
   }
   for (const worker of tree.workers) {
     const frontmatter = isRecord(worker.frontmatter) ? worker.frontmatter : undefined;
     if (!frontmatter) continue;
     checkSpawnableBy(worker, frontmatter, factory, workerNames, errors);
     checkRunner(tree.root, worker.file, ["runner"], frontmatter.runner, errors);
+    checkHiveKeys(worker.file, [], frontmatter, errors);
   }
   if (factory && isRecord(factory.blueprint)) {
     checkBlueprint(tree.root, factory.blueprint, workerNames, foreman, errors);
@@ -435,6 +439,49 @@ function checkRunner(root: string, file: string, at: (string | number)[], runner
   const rel = `runners/${runner}.yaml`;
   const kind = treeFileKind(root, rel);
   if (kind !== "file") errors.push({ file, field, message: `${rel} ${fileProblem(kind)}` });
+}
+
+/**
+ * One word of an x-hive.commands entry. It keeps out `*`, which Claude Code
+ * reads as a wildcard; `(`, `)` and `,`, which would close the entry's rule
+ * in --allowedTools and start another; and shell operators, quotes and
+ * newlines, which a rule can't match as written.
+ */
+const COMMAND_WORD = "[A-Za-z0-9_\\-./:=@+%]+";
+const COMMAND_ENTRY = new RegExp(`^${COMMAND_WORD}( ${COMMAND_WORD})*$`);
+
+/**
+ * Hive's own keys on a level: workerDefaults in factory.yaml, at `at`, or a
+ * worker's frontmatter. x-hive is a mapping, and its commands a list of
+ * entries a session can be allowed. Any other key under x-hive is left alone,
+ * as OFS leaves x- keys.
+ */
+function checkHiveKeys(file: string, at: (string | number)[], level: Record<string, unknown>, errors: TreeError[]): void {
+  if (!Object.hasOwn(level, "x-hive")) return;
+  const hive = level["x-hive"];
+  const add = (path: (string | number)[], message: string) => errors.push({ file, field: formatField([...at, "x-hive", ...path]), message });
+  if (!isRecord(hive)) {
+    add([], "must be a mapping of hive's own keys, such as commands");
+    return;
+  }
+  if (!Object.hasOwn(hive, "commands")) return;
+  const commands = hive.commands;
+  if (!Array.isArray(commands)) {
+    add(["commands"], "must be a list of the commands a session may run, such as [npm test]");
+    return;
+  }
+  for (const [i, entry] of commands.entries()) {
+    if (typeof entry !== "string") {
+      add(["commands", i], "must be text: a command and its fixed words, such as npm test");
+    } else if (entry.trim() === "") {
+      add(["commands", i], "must not be empty");
+    } else if (!COMMAND_ENTRY.test(entry)) {
+      add(
+        ["commands", i],
+        `${JSON.stringify(entry)} can't be allowed: an entry is a command and its fixed words, of letters, digits and _ - . / : = @ + %, one space apart`,
+      );
+    }
+  }
 }
 
 function fileProblem(kind: string): string {

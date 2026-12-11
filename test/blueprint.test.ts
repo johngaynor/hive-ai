@@ -153,12 +153,18 @@ test("hive run runs the one-stage blueprint's stage on the ask in the foreman's 
   assert.ok(message.includes(OUTPUTS), message);
   // The example leaves the model to Claude Code.
   assert.equal(argv.some((arg) => arg.startsWith("--model")), false, argv.join(" "));
+  // The example lets its session install and run hive-ai's tests, beside hive handoff, in acceptEdits.
+  assert.ok(argv.includes("--allowedTools=Bash(hive handoff:*),Bash(npm ci:*),Bash(npm test:*)"), argv.join(" "));
+  assert.equal(argv[argv.indexOf("--permission-mode") + 1], "acceptEdits");
   // The system prompt holds the foreman's prompt and the general rules, and no stage's part.
   const instructions = argv[0]!;
   assert.ok(instructions.startsWith("--append-system-prompt=You are the foreman of this factory."), instructions);
   assert.ok(instructions.includes(`hive handoff ${id} <<'EOF'`), instructions);
   assert.match(instructions, /This session runs stages of this factory's blueprint/);
   assert.doesNotMatch(instructions, /^stage: /m);
+  // It names the commands the example lists, for every stage the session runs.
+  assert.match(instructions, /^Beside hive handoff, you may run these commands/m);
+  assert.match(instructions, /^- npm ci\n- npm test$/m);
 
   const logged = events(s, id);
   assert.deepEqual(

@@ -17,6 +17,7 @@ for (const example of ["minimal", "one-stage"]) {
     const foreman = model.workers.foreman!;
     assert.match(foreman.prompt, /^You are the foreman of this factory\./);
     assert.deepEqual(foreman.harness, { type: "claude-code", model: "", reasoningLevel: null, auth: null });
+    assert.deepEqual(foreman.commands, example === "one-stage" ? ["npm ci", "npm test"] : []);
   });
 }
 
@@ -62,6 +63,8 @@ const DEFAULTS_HARNESS = `workerDefaults:
   mcpServers:
     docs:
       url: https://docs.example.com/mcp
+  x-hive:
+    commands: [npm test]
 networkPolicy:
   allowedHosts: [example.com]
 `;
@@ -81,15 +84,16 @@ const INHERITED: Partial<ResolvedWorker> = {
   networkPolicy: { allowedHosts: ["example.com"] },
   secrets: ["A"],
   mcpServers: { docs: { url: "https://docs.example.com/mcp" } },
+  commands: ["npm test"],
 };
 
 const inheritance: { name: string; defaults: string; frontmatter: string; foreman: Partial<ResolvedWorker> }[] = [
   { name: "an omitted field inherits", defaults: DEFAULTS_HARNESS, frontmatter: "", foreman: INHERITED },
   {
-    name: "nothing set at any level gives no runner, policy, secrets or servers",
+    name: "nothing set at any level gives no runner, policy, secrets, servers or commands",
     defaults: DEFAULTS_MODEL,
     frontmatter: "",
-    foreman: { runner: null, networkPolicy: null, secrets: [], mcpServers: {} },
+    foreman: { runner: null, networkPolicy: null, secrets: [], mcpServers: {}, commands: [] },
   },
   {
     name: "a value set on the worker overrides",
@@ -139,16 +143,27 @@ const inheritance: { name: string; defaults: string; frontmatter: string; forema
     foreman: { harness: { type: "codex", model: "gpt", reasoningLevel: "high", auth: null } },
   },
   {
-    name: "secrets and mcpServers replace the inherited ones",
+    name: "secrets, mcpServers and x-hive.commands replace the inherited ones",
     defaults: DEFAULTS_HARNESS,
-    frontmatter: "secrets: [B]\nmcpServers:\n  tools:\n    command: tools\n    args: [--stdio]\n",
-    foreman: { secrets: ["B"], mcpServers: { tools: { command: "tools", args: ["--stdio"] } } },
+    frontmatter:
+      "secrets: [B]\nmcpServers:\n  tools:\n    command: tools\n    args: [--stdio]\nx-hive:\n  commands: [make check, npm run lint]\n",
+    foreman: {
+      secrets: ["B"],
+      mcpServers: { tools: { command: "tools", args: ["--stdio"] } },
+      commands: ["make check", "npm run lint"],
+    },
   },
   {
-    name: "secrets: [] and mcpServers: {} clear",
+    name: "secrets: [], mcpServers: {} and x-hive.commands: [] clear",
     defaults: DEFAULTS_HARNESS,
-    frontmatter: "secrets: []\nmcpServers: {}\n",
-    foreman: { secrets: [], mcpServers: {} },
+    frontmatter: "secrets: []\nmcpServers: {}\nx-hive:\n  commands: []\n",
+    foreman: { secrets: [], mcpServers: {}, commands: [] },
+  },
+  {
+    name: "an x-hive with no commands inherits",
+    defaults: DEFAULTS_HARNESS,
+    frontmatter: "x-hive:\n  note: kept for later\n",
+    foreman: { commands: ["npm test"] },
   },
   {
     name: "the model shorthand on a worker selects claude-code",
@@ -225,6 +240,7 @@ blueprint:
     networkPolicy: null,
     secrets: [],
     mcpServers: {},
+    commands: [],
     requiredRepos: [{ owner: "acme", name: "docs", codeForge: "github" }],
   };
   assert.deepEqual(model, {
