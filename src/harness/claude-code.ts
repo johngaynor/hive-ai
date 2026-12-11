@@ -53,6 +53,12 @@ export interface SessionExit {
 }
 
 /**
+ * hive answer, which no session may run, whatever commands its tree allows:
+ * only a human answers a gate.
+ */
+export const ANSWER_TOOL = "Bash(hive answer:*)";
+
+/**
  * The session's arguments. Each value from the tree is joined to its option
  * with `=`, and the ask comes last, after `--`, so that no text a tree or an
  * ask holds is read as an option, as an ask such as `--help` would be.
@@ -66,6 +72,9 @@ export interface SessionExit {
  * --allowedTools value say; any other command is refused, since no one is
  * there to answer a prompt. bypassPermissions stays out: it would let a
  * session nobody watches run anything on this machine.
+ *
+ * hive answer is denied with --disallowedTools, which Claude Code holds to
+ * over any rule that allows it, as an x-hive.commands entry of hive would.
  *
  * A session hive names is started with --session-id, and resumed with
  * --resume, which carries on its conversation with the context it had. Every
@@ -84,6 +93,7 @@ export function claudeArgs(
     "--permission-mode",
     "acceptEdits",
     `--allowedTools=${allowed.join(",")}`,
+    `--disallowedTools=${ANSWER_TOOL}`,
     ...session,
     "-p",
     "--",

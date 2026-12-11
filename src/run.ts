@@ -9,7 +9,9 @@
 // end, so that a session never moves a run on its own say. A session that
 // exits without a hand-off ends the run as failed. In a blueprint, an
 // interrupt, a terminate or a hangup, passed on to the session, stops the run
-// without an end, for hive resume to pick up.
+// without an end, for hive resume to pick up. A gated stage's hand-off of done
+// leaves the run waiting at the gate, without an end: hive run logs the gate,
+// says how to answer it, and exits WAITING_EXIT, for hive answer to carry on.
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -18,6 +20,7 @@ import { checkBlueprint, runStages } from "./blueprint.ts";
 import { STOP_GRACE_MS, startSession } from "./harness/claude-code.ts";
 import type { Session, SessionExit } from "./harness/claude-code.ts";
 import { formatError } from "./commands/validate.ts";
+import { listed } from "./handoff.ts";
 import type { Output } from "./commands/validate.ts";
 import { readTree } from "./loader/read.ts";
 import { DEFAULT_HARNESS, resolve } from "./loader/resolve.ts";
@@ -33,6 +36,9 @@ export interface RunOptions {
   /** The command that runs this hive, which the session's `hive` runs: node, its options and the CLI's file. */
   hive: string[];
 }
+
+/** hive's exit code for a run that waits at a gate, which neither done (0), failed (1) nor a usage error (2) uses. */
+export const WAITING_EXIT = 3;
 
 /** How often the log is read for a hand-off while the session runs. */
 export const POLL_MS = 200;
@@ -192,7 +198,9 @@ export function failRun(
  * as its hand-off says, or failed when it gave none or the run may not go on,
  * as at a stage's cap, or, when the session was
  * stopped by a signal hive passed on in a blueprint, that the run stops,
- * without an end. Says so, and gives hive's exit code: 0 for done, else 1.
+ * without an end, or, when a gated stage handed off done, that the run waits
+ * at its gate, without an end. Says so, and gives hive's exit code: 0 for
+ * done, WAITING_EXIT for a run that waits, else 1.
  */
 export function finishRun(run: RunFolder, ending: Ending, output: Output): number {
   const { handoff, exit } = ending;
@@ -201,6 +209,15 @@ export function finishRun(run: RunFolder, ending: Ending, output: Output): numbe
     appendEvent(run.dir, { kind: "stopped", at: at(), signal, stage });
     output.err(`hive: run ${run.id} stopped on ${signal} at the stage ${stage}: pick it up with hive resume ${run.id}`);
     return 1;
+  }
+  if (ending.gate !== undefined) {
+    const { stage, gate, prompt, answers } = ending.gate;
+    appendEvent(run.dir, { kind: "gate", at: at(), stage, gate, prompt, answers });
+    output.err(`hive: run ${run.id} waits at the gate ${gate} of the stage ${stage}: ${prompt}`);
+    output.err(
+      `hive: answer it with hive answer ${run.id} ${gate} <answer> [<words>], where <answer> is ${listed(answers, "or")}`,
+    );
+    return WAITING_EXIT;
   }
   if (ending.failure !== undefined) {
     return ending.fromSession === false
@@ -240,6 +257,11 @@ export interface Ending {
    * hand-off ended the run, the signal and the stage the run stops in.
    */
   stopped?: { signal: string; stage: string };
+  /**
+   * When a gated stage handed off done, the gate the run waits at, with what
+   * it asks and the answers it takes.
+   */
+  gate?: { stage: string; gate: string; prompt: string; answers: string[] };
 }
 
 /**

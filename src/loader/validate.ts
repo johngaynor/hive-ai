@@ -504,8 +504,8 @@ interface Scope {
 
 /**
  * §5.3: the blueprint's workers, stage names, edges, reachability, prompt
- * files and containment, and hive's own `x-hive` on the blueprint and each
- * stage.
+ * files and containment, and hive's own `x-hive` on the blueprint, each
+ * stage and each gate.
  */
 function checkBlueprint(
   root: string,
@@ -561,6 +561,11 @@ function checkBlueprint(
       else firstSeen.set(name, at);
       if (!isRecord(stage)) continue;
       checkHive(stage["x-hive"], [...at, "x-hive"], add);
+      if (isRecord(stage.gates)) {
+        for (const [gate, raw] of Object.entries(stage.gates)) {
+          if (isRecord(raw)) checkGateHive(raw["x-hive"], [...at, "gates", gate, "x-hive"], add);
+        }
+      }
 
       const worker = typeof stage.worker === "string" && stage.worker.trim() !== "" ? stage.worker : undefined;
       const isScope = isRecord(stage.stages);
@@ -625,6 +630,44 @@ function checkHive(hive: unknown, at: (string | number)[], add: (at: (string | n
       add([...at, key], `is not a key hive reads; x-hive takes ${HIVE_KEYS.join(", ")}`);
     } else if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
       add([...at, key], "must be a whole number of 1 or more");
+    }
+  }
+}
+
+/** The keys hive reads under `x-hive` on a gate. */
+const GATE_KEYS = ["answers"];
+
+/** An answer a gate lists: a word that can't be read as an option, as `hive answer` takes it. */
+const ANSWER_WORD = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/**
+ * Hive's own keys on a gate: a mapping with only `answers`, the answers a
+ * human may give it, a list of distinct words, at least one. A key hive does
+ * not read is an error, as on a stage, so that a typo is caught.
+ */
+function checkGateHive(hive: unknown, at: (string | number)[], add: (at: (string | number)[], message: string) => void): void {
+  if (hive === undefined) return;
+  if (!isRecord(hive)) {
+    add(at, "must be a mapping, such as { answers: [approve, reject] }");
+    return;
+  }
+  for (const [key, value] of Object.entries(hive)) {
+    if (!GATE_KEYS.includes(key)) {
+      add([...at, key], `is not a key hive reads on a gate; a gate's x-hive takes ${GATE_KEYS.join(", ")}`);
+      continue;
+    }
+    if (!Array.isArray(value) || value.length === 0) {
+      add([...at, key], "must be a list of at least one answer a human may give, such as [approve, reject]");
+      continue;
+    }
+    const seen = new Set<unknown>();
+    for (const [i, answer] of value.entries()) {
+      if (typeof answer !== "string" || !ANSWER_WORD.test(answer)) {
+        add([...at, key, i], "must be one word, of letters, digits, _ and -, that starts with a letter or digit");
+      } else if (seen.has(answer)) {
+        add([...at, key, i], `${answer} is listed twice; each answer is listed once`);
+      }
+      seen.add(answer);
     }
   }
 }

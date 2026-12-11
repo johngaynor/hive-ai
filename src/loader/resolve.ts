@@ -178,7 +178,12 @@ interface RawScope {
   stages: Record<string, RawStage>;
 }
 
-type RawEdges = string | { stage: string; when: string }[];
+type RawEdges = string | { stage: string; when: string; "x-hive"?: unknown }[];
+
+/** A gate's own keys under `x-hive`, which validation has checked. */
+interface RawGateHive {
+  answers?: string[];
+}
 
 interface RawStage {
   displayName?: string | null;
@@ -187,7 +192,7 @@ interface RawStage {
   inputs?: string;
   outputs?: string;
   prompt?: string | { file: string };
-  gates?: Record<string, { when?: string; prompt: string; outputs: string }>;
+  gates?: Record<string, { when?: string; prompt: string; outputs: string; "x-hive"?: RawGateHive }>;
   to: RawEdges;
   start?: RawScope["start"];
   stages?: RawScope["stages"];
@@ -273,7 +278,10 @@ function scopeOf(root: string, scope: RawScope, maxEntries: number, errors: Tree
       prompt = readTreeFile(root, promptFile, errors, "does not exist") ?? null;
     }
     const gates = Object.entries(stage.gates ?? {}).map(
-      ([gate, raw]): [string, BlueprintGate] => [gate, { when: raw.when ?? null, prompt: raw.prompt, outputs: raw.outputs }],
+      ([gate, raw]): [string, BlueprintGate] => {
+        const answers = raw["x-hive"]?.answers;
+        return [gate, { when: raw.when ?? null, prompt: raw.prompt, outputs: raw.outputs, answers: answers === undefined ? null : [...answers] }];
+      },
     );
     const resolved: BlueprintStage = {
       name,
@@ -295,6 +303,14 @@ function scopeOf(root: string, scope: RawScope, maxEntries: number, errors: Tree
 }
 
 function edgesOf(to: RawEdges): BlueprintEdge[] {
-  if (typeof to === "string") return [{ stage: to, when: null }];
-  return to.map((edge) => ({ stage: edge.stage, when: edge.when }));
+  if (typeof to === "string") return [{ stage: to, when: null, answer: null }];
+  return to.map((edge) => ({ stage: edge.stage, when: edge.when, answer: answerOf(edge["x-hive"]) }));
+}
+
+/** An edge's `x-hive.answer`, as text, or `null` when its x-hive gives none. */
+function answerOf(hive: unknown): string | null {
+  if (typeof hive !== "object" || hive === null || !Object.hasOwn(hive, "answer")) return null;
+  const answer = (hive as { answer: unknown }).answer;
+  if (answer === undefined || answer === null) return null;
+  return typeof answer === "string" ? answer : JSON.stringify(answer);
 }

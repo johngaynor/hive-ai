@@ -118,10 +118,20 @@ export interface BlueprintEdge {
   stage: string;
   /** `null` for an unconditional edge, a `to: <stage>`. */
   when: string | null;
+  /**
+   * The answer to a gate the edge is taken on, from its `x-hive.answer`, as
+   * the tree gives it, or `null`. hive does not run such an edge yet.
+   */
+  answer: string | null;
 }
 
 export interface BlueprintGate {
   when: string | null;
   prompt: string;
   outputs: string;
+  /**
+   * The answers a human may give the gate, from its `x-hive.answers`, each of
+   * which passes it, or `null` when it lists none, which hive does not run.
+   */
+  answers: string[] | null;
 }

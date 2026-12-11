@@ -56,6 +56,14 @@ function workerWithHive(lines: string): string {
   return `---\nworkerRole: foreman\nx-hive:\n${lines}---\nDo the work.\n`;
 }
 
+/** The build stage's edge and a gate on it, with more lines from a row. */
+function gateWith(lines: string): string {
+  return `      to: review\n      gates:\n        approve:\n          prompt: Approve it?\n          outputs: yes or no\n${lines}`;
+}
+
+/** What validation says of a gate's answer that is not a word. */
+const ANSWER_RULE = "must be one word, of letters, digits, _ and -, that starts with a letter or digit";
+
 /** What validation says of an entry of x-hive.commands it can't allow. */
 const ENTRY_RULE = "an entry is a command and its fixed words, of letters, digits and _ - . / : = @ + %, one space apart";
 
@@ -85,6 +93,10 @@ const passing: { name: string; files: TreeFiles }[] = [
       "factory.yaml": `${FACTORY}  x-hive:\n    commands: [npm run test:unit, node --test]\n    colour: red\n`,
       "workers/foreman/worker.md": workerWithHive("  commands: [make check, ./scripts/check.sh --fast, NODE_ENV=test npm test]\n"),
     }),
+  },
+  {
+    name: "a gate with the answers it takes under x-hive",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answers: [approve, reject, needs-work]\n"))),
   },
   {
     name: "a blueprint and a stage with x-hive.maxEntries",
@@ -254,6 +266,46 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     name: "an x-hive that is not a mapping",
     files: blueprintTree(BLUEPRINT.replace("  worker: foreman\n", "  x-hive: 5\n  worker: foreman\n")),
     line: "factory.yaml: blueprint.x-hive: must be a mapping, such as { maxEntries: 5 }",
+  },
+  {
+    name: "a gate's x-hive.answers that is an empty list",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answers: []\n"))),
+    line: "factory.yaml: blueprint.stages.build.gates.approve.x-hive.answers: must be a list of at least one answer a human may give, such as [approve, reject]",
+  },
+  {
+    name: "a gate's x-hive.answers that is not a list",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answers: approve\n"))),
+    line: "factory.yaml: blueprint.stages.build.gates.approve.x-hive.answers: must be a list of at least one answer a human may give, such as [approve, reject]",
+  },
+  {
+    name: "a gate's answer listed twice",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answers: [approve, approve]\n"))),
+    line: "factory.yaml: blueprint.stages.build.gates.approve.x-hive.answers[1]: approve is listed twice; each answer is listed once",
+  },
+  {
+    name: "a gate's answer of two words",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answers: [send it back]\n"))),
+    line: `factory.yaml: blueprint.stages.build.gates.approve.x-hive.answers[0]: ${ANSWER_RULE}`,
+  },
+  {
+    name: "a gate's answer that would be read as an option",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answers: [--yes]\n"))),
+    line: `factory.yaml: blueprint.stages.build.gates.approve.x-hive.answers[0]: ${ANSWER_RULE}`,
+  },
+  {
+    name: "a gate's answer that is not text",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answers: [3]\n"))),
+    line: `factory.yaml: blueprint.stages.build.gates.approve.x-hive.answers[0]: ${ANSWER_RULE}`,
+  },
+  {
+    name: "a key under a gate's x-hive that hive does not read",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive:\n            answer: [approve]\n"))),
+    line: "factory.yaml: blueprint.stages.build.gates.approve.x-hive.answer: is not a key hive reads on a gate; a gate's x-hive takes answers",
+  },
+  {
+    name: "a gate's x-hive that is not a mapping",
+    files: blueprintTree(BLUEPRINT.replace("      to: review\n", gateWith("          x-hive: [approve]\n"))),
+    line: "factory.yaml: blueprint.stages.build.gates.approve.x-hive: must be a mapping, such as { answers: [approve, reject] }",
   },
   {
     name: "a missing prompt file",

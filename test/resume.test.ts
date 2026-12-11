@@ -253,6 +253,16 @@ const refusals: {
     reason: (id) => new RegExp(`^hive: run ${id} has no blueprint, and hive resume picks up only a blueprint's run$`, "m"),
   },
   {
+    name: "a run that waits at a gate",
+    after: [
+      { kind: "stage", at, stage: "a" },
+      handoff("a", "b", "Planned the change."),
+      { kind: "gate", at, stage: "a", gate: "plan-review", prompt: "Approve the plan?", answers: ["approve"] },
+    ],
+    reason: (id) =>
+      new RegExp(`^hive: run ${id} waits at the gate plan-review of the stage a for a human's answer: answer it with hive answer ${id} plan-review <answer>$`, "m"),
+  },
+  {
     name: "a run whose hive runs",
     start: { pid: process.pid },
     after: [{ kind: "stage", at, stage: "a" }],
