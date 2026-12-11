@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { runCli, writeTree } from "./helpers.ts";
 import type { TreeFiles } from "./helpers.ts";
 
-for (const example of ["minimal", "one-stage"]) {
+for (const example of ["minimal", "one-stage", "sdlc"]) {
   test(`the ${example} example tree is valid, with nothing on stderr`, () => {
     const run = runCli(["validate", `examples/${example}`]);
     assert.equal(run.stderr, "");

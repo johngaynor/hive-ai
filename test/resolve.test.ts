@@ -7,7 +7,10 @@ import type { ResolvedFactory, ResolvedWorker } from "../src/model.ts";
 import { runCli, writeTree } from "./helpers.ts";
 import type { TreeFiles } from "./helpers.ts";
 
-for (const example of ["minimal", "one-stage"]) {
+/** The commands each example lets its foreman run. */
+const COMMANDS: Record<string, string[]> = { minimal: [], "one-stage": ["npm ci", "npm test"], sdlc: ["npm ci", "npm run typecheck", "npm test"] };
+
+for (const example of ["minimal", "one-stage", "sdlc"]) {
   test(`hive resolve prints the ${example} example's model as JSON, leaving the model to Claude Code`, () => {
     const run = runCli(["resolve", `examples/${example}`]);
     assert.equal(run.stderr, "");
@@ -17,7 +20,7 @@ for (const example of ["minimal", "one-stage"]) {
     const foreman = model.workers.foreman!;
     assert.match(foreman.prompt, /^You are the foreman of this factory\./);
     assert.deepEqual(foreman.harness, { type: "claude-code", model: "", reasoningLevel: null, auth: null });
-    assert.deepEqual(foreman.commands, example === "one-stage" ? ["npm ci", "npm test"] : []);
+    assert.deepEqual(foreman.commands, COMMANDS[example]);
   });
 }
 
