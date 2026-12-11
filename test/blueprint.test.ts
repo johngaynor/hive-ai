@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -257,6 +258,55 @@ test("hive run goes where a hand-off's next says, and ends the run on next: end 
     ["start", "stage a", "session", "handoff", "end"],
   );
 });
+
+/** Runs hive run on the setup's tree, sends it `signal` once the fake's first hand-off is recorded, and gives its exit code. */
+function hiveRunSignalled(s: Setup, signal: NodeJS.Signals): Promise<{ code: number | null; stderr: string }> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries({ ...process.env, ...s.env })) {
+    if (value !== undefined) env[name] = value;
+  }
+  const child = spawn(
+    process.execPath,
+    ["--disable-warning=ExperimentalWarning", path.join(REPO, "src", "cli.ts"), "run", s.tree, ASK],
+    { cwd: REPO, env, stdio: ["ignore", "ignore", "pipe"] },
+  );
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  const handoff = path.join(s.record, "handoff");
+  const timer = setInterval(() => {
+    if (existsSync(handoff) && /recorded the hand-off/.test(readFileSync(handoff, "utf8"))) {
+      clearInterval(timer);
+      child.kill(signal);
+    }
+  }, 20);
+  return new Promise((resolve) => {
+    child.on("close", (code) => {
+      clearInterval(timer);
+      resolve({ code, stderr });
+    });
+  });
+}
+
+// hive passes an interrupt or a terminate on to the session. Once a stage has handed off, the session it stops is not resumed.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  test(`hive run sent ${signal} after a stage hands off to another ends the run failed, and enters no other stage`, async (t) => {
+    const s = setup(t, [[A_DONE], [B_DONE]], { files: twoStages() });
+    // The session waits once it has handed off, so that the signal comes while hive waits for it to end its turn.
+    s.env.FAKE_CLAUDE_AFTER_HANDOFF = "wait";
+    const run = await hiveRunSignalled(s, signal);
+    const id = onlyRun(s);
+    assert.equal(run.code, 1, run.stderr);
+    assert.equal(readFileSync(path.join(s.record, "count"), "utf8").trim(), "1");
+    const logged = events(s, id);
+    assert.deepEqual(
+      logged.map((event) => event.kind),
+      ["start", "stage", "session", "handoff", "end"],
+    );
+    assert.equal(logged[4]!.outcome, "failed");
+    assert.match(logged[4]!.reason as string, new RegExp(`^hive run was sent ${signal} after the stage a handed off, so the run did not go on to the stage b$`));
+    assert.match(run.stderr, new RegExp(`run ${id} failed: hive run was sent ${signal}`));
+  });
+}
 
 const NO_OUTPUTS = (factory: string) => factory.replace(`      outputs: ${OUTPUTS}\n`, "");
 

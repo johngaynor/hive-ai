@@ -168,6 +168,9 @@ has entered the stage the hand-off's `next` names, and resumes the session
 there. A hand-off with `next: end` ends the run done, and one of `failed`
 ends it failed, and on either, `hive run` stops the session at once. A
 session that exits without handing off its stage ends the run as failed.
+An interrupt or a terminate sent to `hive run` is passed on to the session,
+and a run sent one goes on to no other stage: when it comes after a hand-off
+that would move the run, the run ends failed, saying so.
 
 ## Hand off a run's outcome
 

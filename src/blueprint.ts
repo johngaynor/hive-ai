@@ -101,7 +101,9 @@ export interface StagesRun {
  * Runs the blueprint's stages in the foreman's one session, from the first
  * stage until a hand-off ends the run, and gives how the last stage's session
  * ended: on a hand-off of `done` with `end` next, on one of `failed`, or with
- * none. The run's end is not logged here.
+ * none, or, when hive was sent an interrupt or a terminate after a hand-off
+ * that moves the run, with why the run stops there. The run's end is not
+ * logged here.
  */
 export async function runStages(r: StagesRun): Promise<Ending> {
   const at = () => new Date().toISOString();
@@ -131,6 +133,13 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     );
     const { handoff } = ending;
     if (handoff === null || !moves(handoff.status, handoff.next)) return ending;
+    // An interrupt or a terminate hive passed on stopped the session: the run stops with it, and goes on to no other stage.
+    if (ending.exit.passed !== null) {
+      return {
+        ...ending,
+        failure: `hive run was sent ${ending.exit.passed} after the stage ${name} handed off, so the run did not go on to the stage ${handoff.next}`,
+      };
+    }
     name = handoff.next!;
   }
 }

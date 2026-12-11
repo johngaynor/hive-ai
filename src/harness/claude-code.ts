@@ -42,6 +42,12 @@ export interface SessionExit {
   signal: string | null;
   /** Why it could not start, or `null` when it did. */
   error: string | null;
+  /**
+   * The first interrupt or terminate hive was sent, and passed on to the
+   * session, while the session ran, or `null` when it was sent none. A run
+   * that has been sent one goes on to no other stage.
+   */
+  passed: string | null;
 }
 
 /**
@@ -162,7 +168,7 @@ export interface Session {
 /**
  * Starts the session with hive's own stdin, stdout and stderr. While it runs,
  * an interrupt or a terminate is passed on to it rather than ending hive, so
- * that hive is still there to log the run's end.
+ * that hive is still there to log the run's end, and its exit says so.
  */
 export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session {
   writeShim(spec.bin, spec.hive);
@@ -173,8 +179,12 @@ export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session
   });
   let ended = false;
   let killTimer: NodeJS.Timeout | undefined;
+  let passed: NodeJS.Signals | null = null;
   const exited = new Promise<SessionExit>((resolve) => {
-    const pass = (signal: NodeJS.Signals) => () => child.kill(signal);
+    const pass = (signal: NodeJS.Signals) => () => {
+      passed ??= signal;
+      child.kill(signal);
+    };
     const onInt = pass("SIGINT");
     const onTerm = pass("SIGTERM");
     process.on("SIGINT", onInt);
@@ -187,8 +197,8 @@ export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session
       process.off("SIGTERM", onTerm);
       resolve(exit);
     };
-    child.on("error", (error) => done({ code: null, signal: null, error: error.message }));
-    child.on("exit", (code, signal) => done({ code, signal, error: null }));
+    child.on("error", (error) => done({ code: null, signal: null, error: error.message, passed }));
+    child.on("exit", (code, signal) => done({ code, signal, error: null, passed }));
   });
   const stop = () => {
     if (ended || killTimer !== undefined) return;

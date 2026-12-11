@@ -91,7 +91,7 @@ with its context in each stage after it. Each stage's message gives its
 prompt and how to hand it off. Once hive handoff has checked a stage's
 hand-off, hive run lets the session end its turn and goes on to the stage
 the hand-off's next names, or, on next: end or a hand-off of failed, ends
-the run.
+the run. A run sent an interrupt or a terminate goes on to no other stage.
 `;
 
 const HANDOFF_HELP = `Usage: hive handoff <run> <<'EOF'
