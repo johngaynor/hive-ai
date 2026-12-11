@@ -111,6 +111,16 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     line: "workers/foreman/worker.md: line 3: the alias *nope has no anchor before it",
   },
   {
+    name: "an alias inside its own anchor",
+    files: tree({
+      "factory.yaml":
+        FACTORY +
+        "blueprint:\n  worker: foreman\n  start:\n    to: a\n  stages: &s\n" +
+        "    a:\n      worker: foreman\n      start:\n        to: a\n      stages: *s\n      to: end\n",
+    }),
+    line: "factory.yaml: line 17: the alias *s is inside its own anchor, so its data would never end",
+  },
+  {
     name: "too many aliases",
     files: tree({
       "factory.yaml":

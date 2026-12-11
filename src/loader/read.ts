@@ -8,7 +8,7 @@
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isMap, isScalar, isSeq, LineCounter, parseDocument, visit } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, visit } from "yaml";
 import type { Document, Node as YamlNode } from "yaml";
 
 /** One thing wrong with a tree, in the file it is in and, where there is one, the field. */
@@ -208,18 +208,24 @@ function parseYaml(
   const lineCounter = new LineCounter();
   const doc = parseDocument(text, { prettyErrors: false, lineCounter, uniqueKeys: true });
   if (doc.errors.length === 0) {
-    // toJS throws, rather than listing an error, on an alias with no anchor
-    // or on more aliases than yaml allows.
+    // yaml lists no error for an alias with no anchor, nor for one inside
+    // its own anchor, whose data never ends and would overflow the stack of
+    // whatever walks it.
+    const alias = badAlias(doc);
+    if (alias) {
+      const line = lineCounter.linePos(alias.offset).line + lineOffset;
+      const message =
+        alias.problem === "no anchor"
+          ? `the alias *${alias.name} has no anchor before it`
+          : `the alias *${alias.name} is inside its own anchor, so its data would never end`;
+      errors.push({ file, field: `line ${line}`, message });
+      return { ok: false };
+    }
+    // toJS throws, rather than listing an error, on more aliases than yaml allows.
     try {
       return { ok: true, data: doc.toJS() };
     } catch (error) {
-      const alias = unresolvedAlias(doc);
-      if (alias) {
-        const line = lineCounter.linePos(alias.offset).line + lineOffset;
-        errors.push({ file, field: `line ${line}`, message: `the alias *${alias.name} has no anchor before it` });
-      } else {
-        errors.push({ file, message: `can't be read as YAML: ${(error as Error).message}` });
-      }
+      errors.push({ file, message: `can't be read as YAML: ${(error as Error).message}` });
       return { ok: false };
     }
   }
@@ -239,15 +245,33 @@ function parseYaml(
   return { ok: false };
 }
 
-/** The first alias in a document whose anchor is not set before it. */
-function unresolvedAlias(doc: Document): { name: string; offset: number } | undefined {
-  let found: { name: string; offset: number } | undefined;
-  visit(doc, {
-    Alias(_, alias) {
-      if (alias.resolve(doc) !== undefined) return undefined;
-      found = { name: alias.source, offset: alias.range?.[0] ?? 0 };
+/**
+ * The first alias in a document that has no anchor before it, or that is
+ * inside the node its anchor is on. It reads the document once, in order,
+ * keeping the last node each anchor was set on, as yaml resolves an alias to.
+ * An alias can only name an anchor set before it, so a cycle always runs
+ * through an anchor on a node the alias is inside.
+ */
+function badAlias(
+  doc: Document,
+): { name: string; offset: number; problem: "no anchor" | "cycle" } | undefined {
+  const anchors = new Map<string, unknown>();
+  let found: { name: string; offset: number; problem: "no anchor" | "cycle" } | undefined;
+  visit(doc, (_, node, path) => {
+    if (isAlias(node)) {
+      const target = anchors.get(node.source);
+      if (target !== undefined && !path.includes(target as never)) return undefined;
+      found = {
+        name: node.source,
+        offset: node.range?.[0] ?? 0,
+        problem: target === undefined ? "no anchor" : "cycle",
+      };
       return visit.BREAK;
-    },
+    }
+    // An empty document's contents are null.
+    const anchor = (node as { anchor?: string } | null)?.anchor;
+    if (anchor) anchors.set(anchor, node);
+    return undefined;
   });
   return found;
 }
