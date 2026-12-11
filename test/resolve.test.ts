@@ -274,11 +274,73 @@ blueprint:
             { stage: "build", when: "the human said no" },
             { stage: "end", when: "the human said yes" },
           ],
+          maxEntries: 5,
         },
       },
     },
   } satisfies ResolvedFactory);
 });
+
+/** A blueprint of a stage, a, and a nested scope, b, with a stage, inner, each with the x-hive `caps` gives it. */
+function cappedBlueprint(caps: { blueprint?: string; a?: string; inner?: string }): string {
+  return `${HEAD}workerDefaults:
+  model: m
+blueprint:
+${caps.blueprint ?? ""}  worker: foreman
+  start:
+    to: a
+  stages:
+    a:
+${caps.a ?? ""}      worker: foreman
+      prompt: Do it.
+      to: b
+    b:
+      worker: builder
+      start:
+        to: inner
+      stages:
+        inner:
+${caps.inner ?? ""}          worker: builder
+          prompt: Build it.
+          to: end
+      to: end
+`;
+}
+
+const maxEntries: { name: string; caps: { blueprint?: string; a?: string; inner?: string }; want: Record<string, number> }[] = [
+  { name: "5 on every stage by default", caps: {}, want: { a: 5, b: 5, inner: 5 } },
+  {
+    name: "the blueprint's own on every stage, nested ones too",
+    caps: { blueprint: "  x-hive:\n    maxEntries: 2\n" },
+    want: { a: 2, b: 2, inner: 2 },
+  },
+  {
+    name: "a stage's own on that stage alone",
+    caps: {
+      blueprint: "  x-hive:\n    maxEntries: 2\n",
+      a: "      x-hive:\n        maxEntries: 7\n",
+      inner: "          x-hive: { maxEntries: 1 }\n",
+    },
+    want: { a: 7, b: 2, inner: 1 },
+  },
+];
+
+for (const row of maxEntries) {
+  test(`hive resolve shows each stage's maxEntries: ${row.name}`, (t) => {
+    const root = writeTree(t, {
+      "factory.yaml": cappedBlueprint(row.caps),
+      "workers/foreman/worker.md": worker(""),
+      "workers/builder/worker.md": "---\n---\nBuild.\n",
+    });
+    const run = runCli(["resolve", root]);
+    assert.equal(run.code, 0, run.stderr);
+    const stages = (JSON.parse(run.stdout) as ResolvedFactory).blueprint!.stages;
+    assert.deepEqual(
+      { a: stages.a!.maxEntries, b: stages.b!.maxEntries, inner: stages.b!.scope!.stages.inner!.maxEntries },
+      row.want,
+    );
+  });
+}
 
 test("resolve keeps a worker, MCP server, stage and gate named __proto__ as an entry", (t) => {
   const model = resolveFiles(t, {

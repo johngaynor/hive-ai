@@ -65,8 +65,10 @@ const RUN_HELP = `Usage: hive run <tree> <ask>
 
 Runs the foreman of the OFS tree in the folder <tree> on <ask>. It checks
 first, and starts nothing when the tree is not valid, when it has a
-blueprint, when the foreman's harness is not claude-code, or when a
-repository it prepares has no clone set with hive repo set.
+blueprint hive can't run yet, when the foreman's harness is not
+claude-code, or when a repository it prepares has no clone set with
+hive repo set. hive runs a blueprint of leaf stages that the foreman runs,
+entered from one stage, with no gates. Its stages may loop.
 
 Then it makes a run in HIVE_HOME/runs/<run>/, logs its start, makes a
 detached worktree at work/<owner>/<name> of each repository it prepares, at
@@ -82,6 +84,20 @@ may run. On its hand-off, hive run stops the session and logs the run's end,
 as done or failed as the hand-off says, and exits 0 for done and 1 for
 failed. A session that exits without a hand-off ends the run as failed, and
 hive run exits 1. It exits 2 on a usage error.
+
+In a blueprint, hive run logs each stage it enters, and runs it in the
+foreman's one session: started in the first stage, with the ask, and resumed
+with its context in each stage after it. Each stage's message gives its
+prompt and how to hand it off. Once hive handoff has checked a stage's
+hand-off, hive run lets the session end its turn and goes on to the stage
+the hand-off's next names, or, on next: end or a hand-off of failed, ends
+the run. A run sent an interrupt or a terminate goes on to no other stage.
+
+A next may name a stage the run has entered before, or the one it is in,
+and the run enters it again. A run enters each stage at most as many times
+as its cap, 5 unless the tree sets x-hive: { maxEntries: <n> } on the
+blueprint, for every stage, or on a stage, for that stage alone. A hand-off
+that would enter a stage once more ends the run failed, naming the stage.
 `;
 
 const HANDOFF_HELP = `Usage: hive handoff <run> <<'EOF'

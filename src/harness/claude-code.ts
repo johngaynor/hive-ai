@@ -4,16 +4,24 @@
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { BlueprintStage } from "../model.ts";
 import { HANDOFF_TOOL, commandRule, withHandoffInstructions } from "./instructions.ts";
 
+/** A session hive names, so that it can be resumed with its context. */
+export interface SessionId {
+  id: string;
+  /** Whether to resume the session of that id, rather than start it. */
+  resume: boolean;
+}
+
 export interface SessionSpec {
-  /** The session's message: the ask, or in a stage, the stage's prompt and then the ask. */
-  ask: string;
+  /** The session's message: the ask, or in a stage, the stage's part, and in the first stage, the ask after it. */
+  message: string;
   /** The worker's prompt, added to Claude Code's own system prompt, with how to hand off after it. */
   prompt: string;
-  /** The blueprint's stage the session runs, which the hand-off instructions name, or `null` outside a blueprint. */
-  stage: BlueprintStage | null;
+  /** Whether the session runs stages of a blueprint, whose messages say how to hand each off. */
+  stages: boolean;
+  /** The session's id, or `null` to leave it to Claude Code. */
+  session: SessionId | null;
   /** `""` leaves the model to Claude Code. */
   model: string;
   /** The commands the session may run beside `hive handoff`, each alone or with arguments: the worker's resolved list. */
@@ -36,6 +44,12 @@ export interface SessionExit {
   signal: string | null;
   /** Why it could not start, or `null` when it did. */
   error: string | null;
+  /**
+   * The first interrupt or terminate hive was sent, and passed on to the
+   * session, while the session ran, or `null` when it was sent none. A run
+   * that has been sent one goes on to no other stage.
+   */
+  passed: string | null;
 }
 
 /**
@@ -52,18 +66,28 @@ export interface SessionExit {
  * --allowedTools value say; any other command is refused, since no one is
  * there to answer a prompt. bypassPermissions stays out: it would let a
  * session nobody watches run anything on this machine.
+ *
+ * A session hive names is started with --session-id, and resumed with
+ * --resume, which carries on its conversation with the context it had. Every
+ * other argument is the same on a resume: Claude Code keeps the system prompt
+ * the session started with, and the same text again keeps it after a
+ * compaction.
  */
-export function claudeArgs(spec: Pick<SessionSpec, "ask" | "prompt" | "stage" | "model" | "run" | "commands">): string[] {
+export function claudeArgs(
+  spec: Pick<SessionSpec, "message" | "prompt" | "stages" | "session" | "model" | "run" | "commands">,
+): string[] {
+  const session = spec.session === null ? [] : [`${spec.session.resume ? "--resume" : "--session-id"}=${spec.session.id}`];
   const allowed = [HANDOFF_TOOL, ...spec.commands.map(commandRule)];
   return [
-    `--append-system-prompt=${withHandoffInstructions(spec.prompt, spec.run, spec.stage, spec.commands)}`,
+    `--append-system-prompt=${withHandoffInstructions(spec.prompt, spec.run, spec.stages, spec.commands)}`,
     ...(spec.model === "" ? [] : [`--model=${spec.model}`]),
     "--permission-mode",
     "acceptEdits",
     `--allowedTools=${allowed.join(",")}`,
+    ...session,
     "-p",
     "--",
-    spec.ask,
+    spec.message,
   ];
 }
 
@@ -157,7 +181,7 @@ export interface Session {
 /**
  * Starts the session with hive's own stdin, stdout and stderr. While it runs,
  * an interrupt or a terminate is passed on to it rather than ending hive, so
- * that hive is still there to log the run's end.
+ * that hive is still there to log the run's end, and its exit says so.
  */
 export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session {
   writeShim(spec.bin, spec.hive);
@@ -168,8 +192,12 @@ export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session
   });
   let ended = false;
   let killTimer: NodeJS.Timeout | undefined;
+  let passed: NodeJS.Signals | null = null;
   const exited = new Promise<SessionExit>((resolve) => {
-    const pass = (signal: NodeJS.Signals) => () => child.kill(signal);
+    const pass = (signal: NodeJS.Signals) => () => {
+      passed ??= signal;
+      child.kill(signal);
+    };
     const onInt = pass("SIGINT");
     const onTerm = pass("SIGTERM");
     process.on("SIGINT", onInt);
@@ -182,8 +210,8 @@ export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session
       process.off("SIGTERM", onTerm);
       resolve(exit);
     };
-    child.on("error", (error) => done({ code: null, signal: null, error: error.message }));
-    child.on("exit", (code, signal) => done({ code, signal, error: null }));
+    child.on("error", (error) => done({ code: null, signal: null, error: error.message, passed }));
+    child.on("exit", (code, signal) => done({ code, signal, error: null, passed }));
   });
   const stop = () => {
     if (ended || killTimer !== undefined) return;

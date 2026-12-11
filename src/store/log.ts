@@ -38,6 +38,20 @@ export interface StageEvent {
   stage: string;
 }
 
+/**
+ * A worker's session starting, which only hive run logs: started anew, or
+ * resumed, with the context it had, to run the next stage.
+ */
+export interface SessionEvent {
+  kind: "session";
+  at: string;
+  /** The worker whose session it is. */
+  worker: string;
+  /** The session's id, which a resume names. */
+  session: string;
+  mode: "started" | "resumed";
+}
+
 /** How a session says its work ended. */
 export type HandoffStatus = "done" | "failed";
 
@@ -79,7 +93,7 @@ export interface EndEvent {
   signal: string | null;
 }
 
-export type RunEvent = StartEvent | StageEvent | HandoffEvent | RefusedEvent | EndEvent;
+export type RunEvent = StartEvent | StageEvent | SessionEvent | HandoffEvent | RefusedEvent | EndEvent;
 
 /** A run's state, folded from its events. */
 export interface RunState {
@@ -89,8 +103,16 @@ export interface RunState {
   start: StartEvent;
   /** The stage of its blueprint the run is in: the last one it entered, or `null` for none. */
   stage: string | null;
-  /** The first hand-off accepted, which is the one the run ends on, or `null`. */
+  /** How many times the run has entered each stage of its blueprint, by the stage's name: a stage it has not entered has none. */
+  entries: Record<string, number>;
+  /**
+   * The hand-off of the current entry: the first accepted since the run last
+   * entered a stage, or, in a run with no blueprint, the first accepted. `null`
+   * when there is none yet.
+   */
   handoff: HandoffEvent | null;
+  /** The id of the foreman's session, the last one logged, or `null` for none. */
+  session: string | null;
   end: EndEvent | null;
 }
 
@@ -167,8 +189,18 @@ export function readEvents(home: string, id: string): RunEvent[] {
 export function foldRun(id: string, events: RunEvent[]): RunState | null {
   const start = events.find((event): event is StartEvent => event.kind === "start");
   if (start === undefined) return null;
-  const stage = events.findLast((event): event is StageEvent => event.kind === "stage")?.stage ?? null;
-  const handoff = events.find((event): event is HandoffEvent => event.kind === "handoff") ?? null;
+  const entered = events.findLastIndex((event) => event.kind === "stage");
+  const stage = entered === -1 ? null : (events[entered] as StageEvent).stage;
+  const handoff = events.slice(entered + 1).find((event): event is HandoffEvent => event.kind === "handoff") ?? null;
+  const counts = new Map<string, number>();
+  for (const event of events) {
+    if (event.kind === "stage") counts.set(event.stage, (counts.get(event.stage) ?? 0) + 1);
+  }
+  // From entries, so that a stage named __proto__ is counted as an entry, not set as the record's prototype.
+  const entries = Object.fromEntries(counts);
+  const session =
+    events.findLast((event): event is SessionEvent => event.kind === "session" && event.worker === start.factory.foreman)
+      ?.session ?? null;
   const end = events.findLast((event): event is EndEvent => event.kind === "end") ?? null;
-  return { id, status: end === null ? "running" : end.outcome, start, stage, handoff, end };
+  return { id, status: end === null ? "running" : end.outcome, start, stage, entries, handoff, session, end };
 }
