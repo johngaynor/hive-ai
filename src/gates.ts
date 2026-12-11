@@ -4,10 +4,14 @@
 // one at a time, in the order the tree declares them. For each, it logs the
 // gate, with nothing of the run left running, and the run waits there until a
 // human answers it with one of the answers the gate lists under x-hive, which
-// hive answer records. Every answer it lists passes the gate, to the next open
-// gate, and once each is passed, to the stage the hand-off named. An
-// answer is checked against the run's state, folded from its log, before
-// anything is recorded, as a hand-off is: a session never answers a gate.
+// hive answer records. An answer that an edge of the stage names under x-hive
+// takes that edge, as when a plan answered changes goes back to plan, and ends
+// the asking. Every other answer passes its gate, to the next open gate, and
+// once each is passed, to the stage the hand-off named. Code alone makes that
+// move, from the answer: a hand-off's next never names a stage only an answer
+// leads to. An answer is checked against the run's state, folded from its log,
+// before anything is recorded, as a hand-off is: a session never answers a
+// gate.
 
 import { listed, whenGates } from "./handoff.ts";
 import type { BlueprintGate, BlueprintStage } from "./model.ts";
@@ -42,6 +46,34 @@ export function openGates(stage: BlueprintStage, handoff: HandoffEvent): NamedGa
  */
 export function nextGate(stage: BlueprintStage, handoff: HandoffEvent, answered: readonly string[]): NamedGate | null {
   return openGates(stage, handoff).find((open) => !answered.includes(open.name)) ?? null;
+}
+
+/**
+ * The stage an answer to a gate of `stage` takes the run to: that of the
+ * first of its edges, in order, that the answer takes, as SPEC §5.3 takes the
+ * first edge of a conditional list that holds, or `null` when no edge takes
+ * it, so that it passes the gate.
+ */
+export function takenEdge(stage: BlueprintStage, answer: Pick<AnswerEvent, "gate" | "answer">): string | null {
+  // A model a run's start logged may lack a field, which reads as `null`, as in checkBlueprint.
+  const taken = stage.to.find((edge) => edge.answer?.gate === answer.gate && edge.answer.answer === answer.answer);
+  return taken === undefined ? null : taken.stage;
+}
+
+
+/**
+ * The answer that took the run into the stage it is in now, or `null` when
+ * it entered it on a hand-off alone: an answer logged after the entry before
+ * it, with no entry between.
+ */
+export function answerInto(events: readonly RunEvent[]): AnswerEvent | null {
+  const entered = events.findLastIndex((event) => event.kind === "stage");
+  for (let i = entered - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.kind === "answer") return event;
+    if (event.kind === "stage") return null;
+  }
+  return null;
 }
 
 /** The gate the run waits at, from its model, or `null` when it waits at none. */

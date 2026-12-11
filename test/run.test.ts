@@ -269,18 +269,33 @@ const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegE
     error: /the gate none of the stage build has a when, and a hand-off can't name it on its gates line, which takes names without commas, or none/,
   },
   {
-    name: "a blueprint whose edge names an answer",
+    name: "a blueprint whose answer's edge goes to end",
     files: {
       "factory.yaml":
         FACTORY +
         blueprint(
           stage("build", "end", gate("approve", ANSWERS)).replace(
             "      to: end\n",
-            "      to:\n        - stage: end\n          when: the human approved\n          x-hive: { answer: approve }\n",
+            "      to:\n        - stage: end\n          when: the human said no\n          x-hive: { answer: { approve: no } }\n" +
+              "        - stage: build\n          when: otherwise\n",
           ),
         ),
     },
-    error: /the edge from the stage build to end names the answer approve under x-hive, and hive does not take an edge on an answer yet/,
+    error: /the edge from the stage build to end is taken on the answer no to the gate approve, and hive does not end a run on an answer yet/,
+  },
+  {
+    name: "a blueprint whose stage has only edges an answer takes",
+    files: {
+      "factory.yaml":
+        FACTORY +
+        blueprint(
+          stage("build", "end", gate("approve", ANSWERS)).replace(
+            "      to: end\n",
+            "      to:\n        - stage: ship\n          when: the human said no\n          x-hive: { answer: { approve: no } }\n",
+          ) + stage("ship", "end"),
+        ),
+    },
+    error: /every edge of the stage build is taken on an answer to its gate, so its hand-off has no next to name/,
   },
   {
     name: "a blueprint whose stage is a nested scope",

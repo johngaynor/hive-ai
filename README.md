@@ -333,7 +333,9 @@ A gate puts a human's say between a stage and the next. As section 5.3 of the
 spec says, a stage with a gate pauses once its work is done, until a human's
 answer satisfies the gate's `outputs`. OFS gives `outputs` as prose, so the
 answers a gate takes go under `x-hive`, each a word of letters, digits, `_`
-and `-`, and so far every one of them passes the gate:
+and `-`. The spec lets a stage's `to` edges refer to its gates' answers, but
+gives an edge's `when` as prose too, so an edge that an answer takes names it
+under `x-hive`, as `{ answer: { <gate>: <answer> } }`, beside its `when`:
 
 ```yaml
 stages:
@@ -343,10 +345,15 @@ stages:
     gates:
       plan-review:
         prompt: Approve the plan?
-        outputs: approve or reject
+        outputs: approve or changes
         x-hive:
-          answers: [approve, reject]
-    to: change
+          answers: [approve, changes]
+    to:
+      - stage: plan
+        when: the human asks for changes
+        x-hive: { answer: { plan-review: changes } }
+      - stage: change
+        when: the plan is approved
 ```
 
 A stage may have several gates, which the spec calls ordered pause points,
@@ -376,11 +383,15 @@ on its hand-off, not in the middle of its work.
 ```
 
 `hive validate` checks a gate's `x-hive`: a mapping with only `answers`, a list
-of at least one word, each listed once. `hive run` starts nothing, and names
-the gate or edge, on a gate that lists no answers, so that an approval never
-passes on a "no" it does not list, on a gate with a `when` whose name a
-`gates` line can't give, one with a comma in it, or `none`, and, until hive
-runs them, on an edge whose `x-hive` names an `answer`.
+of at least one word, each listed once. It checks an edge's `x-hive` too: a
+mapping with only `answer`, which names one gate of the edge's own stage and
+one of the answers that gate lists, and is on no `start` edge, as `start` has
+no gate. `hive run` starts nothing, and names the gate or edge, on a gate that
+lists no answers, so that an approval never passes on a "no" it does not list,
+on a gate with a `when` whose name a `gates` line can't give, one with a comma
+in it, or `none`, on an edge an answer takes to `end`, as hive ends a run only
+on a hand-off, and on a stage whose every edge an answer takes, whose hand-off
+would have no `next` to name.
 
 A gate may be on a stage the foreman runs or on a child run's. When a stage
 hands off `done` and opens a gate, `hive run` ends its session as for any
@@ -396,10 +407,19 @@ no gate, and ends the run failed, as on any stage.
 `hive answer <run> <gate> <answer> [<words>...]` records one of the gate's
 answers, from any terminal, with the words after it, joined, as what the
 human said. Then it carries the run on in the foreground, as `hive resume`
-does: it logs its pickup, and waits at the next gate the stage's hand-off
-opened, where it exits 3 again, or, once each is answered, enters the stage
-the hand-off's `next` named, in the foreman's session resumed with its
-context, and goes on to the run's end, or to its next gate. It refuses, says why, records
+does: it logs its pickup, and moves the run as the answer says. An answer that
+an edge of the gated stage names takes the first such edge, in order, as the
+spec takes the first edge of a list whose `when` holds, and no other gate of
+the stage is asked: the run enters that edge's stage again, whether it is an
+earlier stage, as when a plan answered `changes` goes back to `plan`, or the
+gated stage itself, and the entry counts against the stage's cap. An answer
+that no edge names passes the gate: the run waits at the next gate the
+stage's hand-off opened, where `hive answer` exits 3 again, or, once each is
+answered, enters the stage the hand-off's `next` named, or ends, on
+`next: end`. The stage the run enters, in the foreman's session resumed with
+its context or in a child run's, is told the gate, the answer and the words
+after its own message, and the run goes on to its end, or to its next gate,
+where `hive answer` exits 3 again. It refuses, says why, records
 nothing and exits 1, so that the run still waits, for an answer the gate does
 not list, a run that does not exist, has ended or does not wait at that gate,
 and a gate already answered. Of two `hive answer` at once, one claims the
@@ -409,7 +429,10 @@ other is refused.
 Only a human answers a gate. `hive answer` refuses when `HIVE_RUN` is set, as
 it is in every session hive starts, and each session is started with
 `--disallowedTools=Bash(hive answer:*)`, which Claude Code holds to over any
-command its tree allows, as an `x-hive.commands` entry of `hive` would.
+command its tree allows, as an `x-hive.commands` entry of `hive` would. Nor
+can a session route around an answer: a gated stage's message names the edges
+only an answer takes apart from those its `next` may name, and `hive handoff`
+refuses a `next` that only an answer's edge goes to.
 
 ## Let a session run commands
 
@@ -520,7 +543,8 @@ blueprint, whose block has these too:
 
 - `stage`: the stage the run is at, which it must name.
 - `next`: the stage the run goes to next, which must be one of the stage's
-  `to` edges, such as `end`. A hand-off of `done` must give it.
+  `to` edges, such as `end`, but not one that only an answer to its gate
+  takes. A hand-off of `done` must give it.
 - `outputs`: what the stage returns, on one line. It must not be empty when
   the stage declares `outputs`. OFS gives a stage's outputs as free text, so
   `hive handoff` checks that they are given, not what they say.

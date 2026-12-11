@@ -36,11 +36,28 @@ const WHEN_GATES =
   GATES.a.replace("      gates:\n", "");
 
 /**
+ * b's gate, review, which takes approve or changes, then the gates `more`
+ * gives, and b's edges: on the answer changes, back to the stage `back`, and
+ * otherwise on to end.
+ */
+function review(back: "a" | "b", more = ""): string {
+  return (
+    "      gates:\n        review:\n          prompt: Ship the change?\n          outputs: approve or changes\n" +
+    "          x-hive:\n            answers: [approve, changes]\n" +
+    more +
+    `      to:\n        - stage: ${back}\n          when: the human asks for changes\n          x-hive: { answer: { review: changes } }\n` +
+    "        - stage: end\n          when: otherwise\n"
+  );
+}
+
+/**
  * A tree of two stages, as start → a → b → end, with a gate on each stage
  * `gated` names, or, for `a-when`, the gates WHEN_GATES gives on a. The
  * foreman runs both, or with `child` set, the planner runs a, as a child run.
+ * With `back` set, b has the gate review first, whose answer changes sends the
+ * run back to `back`, followed by its own gate when `gated` names b.
  */
-function tree(gated: ("a" | "b" | "a-when")[], child = false): string {
+function tree(gated: ("a" | "b" | "a-when")[], child = false, back?: "a" | "b"): string {
   const gate = (stage: "a" | "b") =>
     stage === "a" && gated.includes("a-when") ? WHEN_GATES : gated.includes(stage) ? GATES[stage] : "";
   return `schemaVersion: "0.1"
@@ -65,8 +82,7 @@ ${gate("a")}      to: b
     b:
       worker: foreman
       prompt: Make the change.
-${gate("b")}      to: end
-`;
+${back === undefined ? `${gate("b")}      to: end\n` : review(back, gated.includes("b") ? GATES.b.replace("      gates:\n", "") : "")}`;
 }
 
 interface Setup {
@@ -80,16 +96,17 @@ interface Setup {
 /**
  * A home with a clone set for the tree's repository, the fake claude, and the
  * two-stage tree with the gates `gated` names, whose a the planner runs with
- * `child` set. `calls` holds the block of each call of the fake, or the blocks
- * it gives in turn, while hive refuses them. The fake exits after each
- * hand-off, as a session that ends its turn does, unless `wait` is set, when
- * it waits to be stopped.
+ * `child` set, and whose b's answer changes sends the run back to `back`.
+ * `calls` holds the block of each call of the fake, or the blocks it gives in
+ * turn, while hive refuses them. The fake exits after each hand-off, as a
+ * session that ends its turn does, unless `wait` is set, when it waits to be
+ * stopped.
  */
 function setup(
   t: TestContext,
   calls: (string | string[])[],
   gated: ("a" | "b" | "a-when")[],
-  { wait = false, child = false } = {},
+  { wait = false, child = false, back = undefined as "a" | "b" | undefined } = {},
 ): Setup {
   const home = tempHome(t);
   const record = tempDir(t);
@@ -109,7 +126,7 @@ function setup(
   const set = runCli(["repo", "set", "johngaynor/hive-ai", gitClone(t).path], { env });
   assert.equal(set.code, 0, set.stderr);
   const dir = writeTree(t, {
-    "factory.yaml": tree(gated, child),
+    "factory.yaml": tree(gated, child, back),
     "workers/foreman/worker.md": WORKER,
     "workers/planner/worker.md": child ? PLANNER : undefined,
   });
@@ -192,6 +209,7 @@ test("hive answer, from another process once hive run has exited, records the an
   const session = argvOf(s, 1).find((arg) => arg.startsWith("--session-id="))!.slice("--session-id=".length);
   assert.ok(argvOf(s, 2).includes(`--resume=${session}`), argvOf(s, 2).join(" "));
   assert.ok(argvOf(s, 2).at(-1)!.startsWith("# The stage b\n"), argvOf(s, 2).at(-1));
+  assert.match(argvOf(s, 2).at(-1)!, /answered the gate plan-review of the stage a: approve, which took the run to this stage\. They said: Looks good\./);
   assert.deepEqual(kinds(s, id).slice(4), ["gate", "answer", "resumed", "stage b", "session resumed", "handoff", "end"]);
   const logged = loggedEvents(s.home, id);
   assert.deepEqual(
@@ -324,6 +342,102 @@ for (const row of whenRows) {
 
     const log = runCli(["log", id], { env: s.env });
     assert.match(log.stdout, new RegExp(`handoff  done at a, next b, gates ${row.asked.includes("billing") ? "billing" : "none"}: Planned the change\\.`));
+  });
+}
+
+
+const sentBack: {
+  name: string;
+  back: "a" | "b";
+  child?: boolean;
+  /** The gates the tree has beside review: with b, b's gate ship, declared after review. */
+  gated?: "b"[];
+  /** The blocks of the fake's calls once it is sent back, after a's and b's. */
+  again: string[];
+  /** The run's events from its entry on the answer. */
+  entered: string[];
+}[] = [
+  {
+    name: "an earlier stage",
+    back: "a",
+    again: [A_DONE, B_DONE],
+    entered: ["stage a", "session resumed", "handoff", "stage b", "session resumed", "handoff", "gate"],
+  },
+  { name: "the gated stage itself", back: "b", again: [B_DONE], entered: ["stage b", "session resumed", "handoff", "gate"] },
+  // The answer ends the asking: ship, the gate declared after review, is not asked before the run goes back.
+  {
+    name: "the gated stage itself, leaving the stage's next gate unasked",
+    back: "b",
+    gated: ["b"],
+    again: [B_DONE],
+    entered: ["stage b", "session resumed", "handoff", "gate"],
+  },
+  {
+    name: "an earlier stage a child run runs",
+    back: "a",
+    child: true,
+    again: [A_DONE, B_DONE],
+    entered: ["stage a", "session started", "handoff", "stage b", "session resumed", "handoff", "gate"],
+  },
+];
+
+for (const row of sentBack) {
+  test(`an answer an edge takes sends the run back to ${row.name}, whose session is given what the human said, and hive answer exits 3 when the run waits again`, (t) => {
+    const s = setup(t, [A_DONE, B_DONE, ...row.again], row.gated ?? [], { back: row.back, child: row.child });
+    const run = hiveRun(s);
+    const id = onlyRun(s);
+    assert.equal(run.code, 3, run.stderr);
+    assertWaits(run.stderr, id, "b", "review", "Ship the change?", "approve or changes");
+    // b's session is told that only the answer takes the edge back, which its next may not name.
+    assert.match(argvOf(s, 2).at(-1)!, new RegExp(`so next may not name them:\n  - ${row.back}: on the answer changes to the gate review,`));
+
+    const answered = runCli(["answer", id, "review", "changes", "Keep", "the", "old", "footer."], { env: s.env });
+    assert.equal(answered.code, 3, answered.stderr);
+    assertWaits(answered.stderr, id, "b", "review", "Ship the change?", "approve or changes");
+    assert.equal(calls(s), 2 + row.again.length);
+    assert.deepEqual(kinds(s, id).slice(7), ["gate", "answer", "resumed", ...row.entered]);
+    const message = argvOf(s, 3).at(-1)!;
+    assert.ok(message.startsWith(`# The stage ${row.back}\n`), message);
+    assert.match(message, /answered the gate review of the stage b: changes, which took the run to this stage\. They said: Keep the old footer\./);
+    // b is entered once more, which counts against its cap, and its gate is open again.
+    assert.equal(foldRun(id, readEvents(s.home, id))!.entries.b, 2);
+  });
+}
+
+const passes: {
+  name: string;
+  /** The gates the tree has beside review: with b, b's gate ship, declared after review. */
+  gated: "b"[];
+  /** The gates the run waits at after review, each answered with its first answer. */
+  then: { gate: string; prompt: string; answers: string }[];
+}[] = [
+  { name: "the hand-off's next", gated: [], then: [] },
+  {
+    name: "the next gate the hand-off opened, then the hand-off's next",
+    gated: ["b"],
+    then: [{ gate: "ship", prompt: "Ship it?", answers: "ship" }],
+  },
+];
+
+for (const row of passes) {
+  test(`an answer that no edge takes passes the gate, and the run goes to ${row.name}`, (t) => {
+    const s = setup(t, [A_DONE, B_DONE], row.gated, { back: "a" });
+    const run = hiveRun(s);
+    const id = onlyRun(s);
+    assert.equal(run.code, 3, run.stderr);
+    let answered = runCli(["answer", id, "review", "approve", "Ship", "it."], { env: s.env });
+    for (const next of row.then) {
+      assert.equal(answered.code, 3, answered.stderr);
+      assertWaits(answered.stderr, id, "b", next.gate, next.prompt, next.answers);
+      answered = runCli(["answer", id, next.gate, next.answers.split(" ")[0]!], { env: s.env });
+    }
+    assert.equal(answered.code, 0, answered.stderr);
+    assert.match(answered.stderr, new RegExp(`run ${id} done: Made the change\\.`));
+    assert.equal(calls(s), 2);
+    assert.deepEqual(kinds(s, id).slice(7), [
+      "gate", "answer", "resumed", ...row.then.flatMap(() => ["gate", "answer", "resumed"]), "end",
+    ]);
+    assert.equal(loggedEvents(s.home, id).at(-1)!.outcome, "done");
   });
 }
 

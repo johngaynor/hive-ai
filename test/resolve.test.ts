@@ -228,7 +228,7 @@ blueprint:
       to:
         - stage: build
           when: the human said no
-          x-hive: { answer: no }
+          x-hive: { answer: { approve: no } }
         - stage: end
           when: the human said yes
 `,
@@ -277,7 +277,7 @@ blueprint:
           scope: null,
           gates: { approve: { when: null, prompt: "Approve the change?", outputs: "yes or no", answers: ["yes", "no"] } },
           to: [
-            { stage: "build", when: "the human said no", answer: "no" },
+            { stage: "build", when: "the human said no", answer: { gate: "approve", answer: "no" } },
             { stage: "end", when: "the human said yes", answer: null },
           ],
           maxEntries: 5,
