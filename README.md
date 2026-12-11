@@ -98,10 +98,11 @@ repository that is not `deferred`, and each one the foreman's `requiredRepos`
 names.
 
 Then it makes the run's folder, `HIVE_HOME/runs/<run>/`, and logs the run's
-start in its `log.jsonl`. It makes a detached git worktree of each repository
-at `work/<owner>/<name>`, at the commit its clone's `HEAD` is at, and starts
-the foreman in `work/` as a headless Claude Code session, with no one typing
-in it:
+start in its `log.jsonl`. It makes a git worktree of each repository at
+`work/<owner>/<name>`, on a new branch named for the run, `hive/<run>`, which
+starts at its `origin`'s default branch, as [below](#a-runs-branch) says, and
+starts the foreman in `work/` as a headless Claude Code session, with no one
+typing in it:
 
 ```sh
 claude --append-system-prompt=<the foreman's prompt and how to hand off> --model=<its model> --permission-mode acceptEdits --allowedTools='Bash(hive handoff:*),Bash(<each of its commands>:*)' -p -- <ask>
@@ -134,7 +135,39 @@ has not exited 5 seconds later. Then it logs the run's end, as done or failed
 as the hand-off says, and exits 0 for done and 1 for failed. Only `hive run`
 logs an end: a session never moves a run on its own say. When the session
 exits without a hand-off, `hive run` ends the run as failed, and exits 1. The
-worktrees are kept.
+worktrees are kept, and so are their branches.
+
+## A run's branch
+
+Each repository a run prepares gets its worktree on a branch of the run's
+own, `hive/<run>`, so that the run's work can be pushed. The branch starts at
+the repository's default branch as its `origin` has it now, whatever branch
+the clone itself is on, so that the clone's own commits stay out of the run.
+Before it logs the run's start, `hive run` asks `origin` which branch is its
+default, with `git ls-remote --symref origin HEAD`, and fetches that branch
+into `origin/<branch>`. The fetch changes only the clone's remote-tracking
+ref: hive never changes the clone's own branches or files, and clones
+nothing.
+
+When the clone has no `origin`, or `origin` can't be reached or fetched, the
+branch starts at the clone's `HEAD`, and `hive run` warns on stderr, naming
+the repository and why:
+
+```
+hive: warning: acme/shop starts its branch hive/20261211T055237Z-a1b2 at its clone's HEAD, since it has no origin
+```
+
+git is never left to ask for a password, so an `origin` that needs one counts
+as one that can't be reached. The run's start, which `hive log` prints, names
+each repository's branch, the commit it started at, and whether that came
+from `origin/<branch>` or `HEAD`:
+
+```
+2026-12-11T05:52:37.000Z  start    foreman foreman on "Add a footer", in acme/shop on hive/20261211T055237Z-a1b2 from origin/main@1a2b3c4
+```
+
+A run that an earlier hive started logged no branch, and `hive resume` makes
+its worktrees detached at the commit it logged, as that hive did.
 
 ## Run a blueprint of several stages
 
@@ -604,7 +637,8 @@ hive log 20261211T055237Z-a1b2
 ```
 
 `hive log <run>` prints each event of the run in the order it was logged, one
-line each: its time, its kind and what happened: the run's start, each stage
+line each: its time, its kind and what happened: the run's start, with each
+repository's branch and the commit it started at, each stage
 of its blueprint it entered, the session started or resumed there, with its
 worker, the foreman or a child run's, and its id, each hand-off with its status and summary, and in
 a stage, the stage, the next stage, the gates it named and the outputs, a refused hand-off with

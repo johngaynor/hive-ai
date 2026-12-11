@@ -157,6 +157,38 @@ export function gitClone(t: TestContext): Clone {
   return { path: dir, head: git("rev-parse", "HEAD") };
 }
 
+export interface GithubClone extends Clone {
+  /** The bare repository its `origin` reaches, whose `HEAD` is `main`. */
+  origin: string;
+  /** The URL its `origin` is set to, which `insteadOf` maps onto `origin`. */
+  url: string;
+}
+
+/**
+ * A new git clone with one commit on `main`, pushed to a bare repository as
+ * its `origin`. Its `origin` reads `https://github.com/johngaynor/<name>`,
+ * which the clone's `url.<bare>.insteadOf` maps onto the bare repository, so
+ * that git reaches no network. Both are removed once the test ends.
+ */
+export function githubClone(t: TestContext, name: string): GithubClone {
+  const origin = realpathSync(tempDir(t));
+  git(origin, "init", "-q", "--bare", "-b", "main");
+  const dir = realpathSync(tempDir(t));
+  const url = `https://github.com/johngaynor/${name}`;
+  // As gitClone, with no hooks or signing of the machine's.
+  const plain = (...args: string[]) =>
+    git(dir, "-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+      "-c", "core.hooksPath=/dev/null", ...args);
+  git(dir, "init", "-q", "-b", "main");
+  writeFileSync(path.join(dir, "README.md"), `The ${name} repository.\n`);
+  git(dir, "add", "README.md");
+  plain("commit", "-q", "-m", "first commit");
+  git(dir, "remote", "add", "origin", url);
+  git(dir, "config", `url.${origin}.insteadOf`, url);
+  plain("push", "-q", "origin", "main");
+  return { path: dir, head: git(dir, "rev-parse", "HEAD"), origin, url };
+}
+
 /** Runs git in a folder and gives its output, trimmed. */
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();

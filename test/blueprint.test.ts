@@ -181,7 +181,7 @@ test("hive run runs the one-stage blueprint's stage on the ask in the foreman's 
   assert.equal(log.code, 0, log.stderr);
   const lines = log.stdout.trimEnd().split("\n");
   assert.equal(lines.length, 5);
-  assert.match(lines[0]!, /^\S+Z {2}start {4}foreman foreman on "Add a footer", in johngaynor\/hive-ai@[0-9a-f]{7}$/);
+  assert.match(lines[0]!, /^\S+Z {2}start {4}foreman foreman on "Add a footer", in johngaynor\/hive-ai on hive\/\S+ from HEAD@[0-9a-f]{7}$/);
   assert.match(lines[1]!, /^\S+Z {2}stage {4}change$/);
   assert.match(lines[2]!, /^\S+Z {2}session {2}foreman started [0-9a-f-]{36}$/);
   assert.match(lines[3]!, /^\S+Z {2}handoff {2}done at change, next end: Added the footer\. Outputs: Added footer\.html, and opened it\.$/);
