@@ -4,7 +4,7 @@
 // moved, or replayed, by its folder alone.
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { ResolvedFactory } from "../model.ts";
 
@@ -212,6 +212,18 @@ export function runsDir(home: string): string {
 
 export function runDir(home: string, id: string): string {
   return path.join(runsDir(home), id);
+}
+
+/** The id of every run in the home's runs folder, in order, or none when the folder does not exist. */
+export function listRuns(home: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(runsDir(home));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return names.filter((name) => RUN_ID.test(name)).sort();
 }
 
 function logFile(dir: string): string {

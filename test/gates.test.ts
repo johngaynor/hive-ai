@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -330,13 +330,73 @@ const ANSWERED: RunEvent[] = [...WAITING, { kind: "answer", at, stage: "a", gate
 /** A run of the gated tree in a new home, logged as `after` says, after a start whose hive is no longer running. */
 function loggedRun(t: TestContext, after: RunEvent[], calls: string[] = []): { s: Setup; id: string } {
   const s = setup(t, calls, ["a"]);
+  return { s, id: logRun(s, after) };
+}
+
+/** Logs a run of the setup's tree in its home, as loggedRun does, with its id from `now`, and gives its id. */
+function logRun(s: Setup, after: RunEvent[], now: Date = new Date()): string {
   const resolved = resolve(readTree(s.tree));
   assert.ok(resolved.ok);
-  const run = makeRun(s.home);
+  const run = makeRun(s.home, now);
   appendEvent(run.dir, { kind: "start", at, tree: s.tree, ask: ASK, factory: resolved.factory, repositories: [], pid: deadPid() });
   for (const event of after) appendEvent(run.dir, event);
-  return { s, id: run.id };
+  return run.id;
 }
+
+/** A run that handed off a with `outputs`, and waits at its gate since `since`. */
+function waitingSince(since: string, outputs: string): RunEvent[] {
+  return [
+    ...ENTERED,
+    { kind: "handoff", at, status: "done", stage: "a", next: "b", outputs, summary: "Planned the change." },
+    { kind: "gate", at: since, stage: "a", gate: "plan-review", prompt: "Approve the plan?", answers: ["approve", "reject"] },
+  ];
+}
+
+test("hive waiting lists each run that waits at a gate, oldest first, with what it asks, what its stage returned and the answers it takes, and skips a run whose log can't be read", (t) => {
+  const s = setup(t, [], ["a"]);
+  // The run started first waits since later, so that the list goes by its gate, not by its start.
+  const later = logRun(s, waitingSince("2026-12-11T10:05:00.000Z", "Change footer.html."), new Date("2026-12-11T09:00:00Z"));
+  const older = logRun(s, waitingSince("2026-12-11T10:02:00.000Z", ""), new Date("2026-12-11T09:30:00Z"));
+  logRun(s, [
+    ...ANSWERED,
+    { kind: "stage", at, stage: "b" },
+    { kind: "handoff", at, status: "done", stage: "b", next: "end", outputs: "", summary: "Made the change." },
+    { kind: "end", at, outcome: "done", reason: "handoff", exitCode: 0, signal: null },
+  ]);
+  const entry = (id: string, since: string, returned: string) => [
+    `${id}  waits at the gate plan-review of the stage a, since ${since}`,
+    "  asks:      Approve the plan?",
+    `  returned:  ${returned}`,
+    "  answers:   approve or reject",
+    `  answer it: hive answer ${id} plan-review <answer> [<words>]`,
+  ];
+  const expected = [
+    ...entry(older, "2026-12-11T10:02:00.000Z", "no outputs"),
+    "",
+    ...entry(later, "2026-12-11T10:05:00.000Z", "Change footer.html."),
+    "",
+  ].join("\n");
+
+  const listed = runCli(["waiting"], { env: s.env });
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.equal(listed.stdout, expected);
+  assert.equal(listed.stderr, "");
+
+  const bad = path.join(s.home, "runs", "20261211T080000Z-ffff");
+  mkdirSync(bad);
+  writeFileSync(path.join(bad, "log.jsonl"), "not an event\n");
+  const skipped = runCli(["waiting"], { env: s.env });
+  assert.equal(skipped.code, 1, skipped.stderr);
+  assert.equal(skipped.stdout, expected);
+  assert.match(skipped.stderr, /^hive: run 20261211T080000Z-ffff was skipped, since its log can't be read: .*log\.jsonl:1: not an event hive can read$/m);
+});
+
+test("hive waiting says that no run waits, in a home with no runs, and exits 0", (t) => {
+  const listed = runCli(["waiting"], { env: { HIVE_HOME: tempHome(t) } });
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.equal(listed.stdout, "No run waits at a gate.\n");
+  assert.equal(listed.stderr, "");
+});
 
 const refusals: {
   name: string;

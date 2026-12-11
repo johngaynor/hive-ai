@@ -42,6 +42,7 @@ An area is one file, `test/<area>.test.ts`, run with
 | `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume` and `gates` |
 | `src/commands/resume.ts` | `resume` and `gates` |
 | `src/gates.ts`, `src/commands/answer.ts` | `gates`, `handoff`, `blueprint` and `resume` |
+| `src/commands/waiting.ts` | `gates` |
 | `test/<area>.test.ts` | that area |
 | `test/helpers.ts`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `schemas/**`, `.github/workflows/**` | the whole suite |
 | `README.md`, `CLAUDE.md`, `justfile`, `.gitignore` | nothing |

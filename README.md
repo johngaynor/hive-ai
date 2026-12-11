@@ -397,6 +397,25 @@ and a gate already answered. Of two `hive answer` at once, one claims the
 run's pickup, as `hive resume` does, before it records its answer, and the
 other is refused.
 
+`hive waiting` lists each run that waits at a gate, oldest first, by when its
+gate was logged, so that a human can see what waits on them without knowing
+the runs' ids:
+
+```
+$ hive waiting
+20261211T055237Z-a1b2  waits at the gate plan-review of the stage plan, since 2026-12-11T05:58:10.214Z
+  asks:      Approve the plan?
+  returned:  Change footer.html.
+  answers:   approve or reject
+  answer it: hive answer 20261211T055237Z-a1b2 plan-review <answer> [<words>]
+```
+
+Each run gives its stage and gate, what the gate asks, what the stage
+returned as its outputs, the answers the gate takes and the command that
+answers it. With no run waiting, it says `No run waits at a gate.` It reads
+the run store alone and changes nothing. A run whose log can't be read is
+named on stderr and skipped, the others are listed, and it exits 1.
+
 Only a human answers a gate. `hive answer` refuses when `HIVE_RUN` is set, as
 it is in every session hive starts, and each session is started with
 `--disallowedTools=Bash(hive answer:*)`, which Claude Code holds to over any
