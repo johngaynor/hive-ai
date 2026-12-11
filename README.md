@@ -6,7 +6,8 @@ tree: one versioned, declarative tree that says what a factory's workers,
 blueprint stages, gates and runners are. OFS leaves the running to a runtime,
 and hive is that runtime.
 
-This is its first piece: the `hive` command, which checks a tree.
+So far, the `hive` command checks a tree and prints the factory model it
+resolves to.
 
 ## Install
 
@@ -36,6 +37,27 @@ has them.
 
 `examples/minimal` is the smallest tree hive takes: a `factory.yaml` with one
 repository and a default model, and a foreman worker.
+
+## See the resolved model
+
+```sh
+hive resolve examples/minimal
+```
+
+`hive resolve <tree>` checks the tree as `hive validate` does, and refuses it
+with the same errors when it is not valid. Otherwise it prints, as JSON, the
+one factory model the rest of hive works from: the repositories, each worker
+with its prompt and its settings, and the blueprint, with each stage's prompt
+read in from its file.
+
+Each worker's settings are inherited from `workerDefaults` as section 4 of the
+spec says. An omitted field inherits. `null` inherits on `model`, `runner`,
+`networkPolicy` and `harness.type`, and clears `harness.reasoningLevel` and
+`harness.auth`. A worker's `secrets` or `mcpServers` replaces the inherited
+one, and `[]` or `{}` clears it. A worker's `networkPolicy` inherits from the
+top-level `networkPolicy` of `factory.yaml`. `model: <id>`, at any level,
+selects `<id>` on the `claude-code` harness, and keeps a `reasoningLevel` or
+`auth` set above it.
 
 ## Develop
 

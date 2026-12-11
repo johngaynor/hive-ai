@@ -148,7 +148,7 @@ function readWorkers(root: string, errors: TreeError[]): WorkerFile[] {
 }
 
 /** Reads a file of the tree as text with LF line endings, or records why it can't. */
-function readTreeFile(
+export function readTreeFile(
   root: string,
   file: string,
   errors: TreeError[],
