@@ -38,7 +38,8 @@ as `runners/` and `automations/`, are not checked yet: it says so when a tree
 has them.
 
 `examples/minimal` is the smallest tree hive takes: a `factory.yaml` with one
-repository and a default model, and a foreman worker.
+repository and an empty model on the `claude-code` harness, which leaves the
+model to Claude Code, and a foreman worker.
 
 ## See the resolved model
 
@@ -104,7 +105,8 @@ claude --append-system-prompt=<the foreman's prompt and how to hand off> --model
 ```
 
 `--model` is left out when the foreman's model is `""`, which leaves it to
-Claude Code. The ask comes after `--`, so an ask that starts with `-` is still
+Claude Code. Both examples do so, so that they run whatever models are
+current. The ask comes after `--`, so an ask that starts with `-` is still
 the ask. To give `hive run` one, put `--` before it too, as in `hive run
 <tree> -- "- Add a footer"`. `acceptEdits` lets the session edit files, but
 asks before it runs a command, which a session no one is watching can't
