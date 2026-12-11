@@ -24,6 +24,24 @@ for (const example of ["minimal", "one-stage", "sdlc"]) {
   });
 }
 
+test("hive resolve gives examples/sdlc's plan its approval gate, whose answer changes takes the edge back to plan", () => {
+  const run = runCli(["resolve", "examples/sdlc"]);
+  assert.equal(run.code, 0, run.stderr);
+  const plan = (JSON.parse(run.stdout) as ResolvedFactory).blueprint!.stages.plan!;
+  assert.deepEqual(plan.gates, {
+    approval: {
+      when: null,
+      prompt: "Read the Plan. Approve it to build it, or say what to change.",
+      outputs: "approve, or changes with what to change",
+      answers: ["approve", "changes"],
+    },
+  });
+  assert.deepEqual(plan.to, [
+    { stage: "plan", when: "The human asks for changes to the Plan.", answer: { gate: "approval", answer: "changes" } },
+    { stage: "build", when: "The human approves the Plan.", answer: null },
+  ]);
+});
+
 test("hive --help lists resolve", () => {
   const run = runCli(["--help"]);
   assert.equal(run.code, 0);

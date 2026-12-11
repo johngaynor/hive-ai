@@ -1,8 +1,9 @@
 schemaVersion: "0.1"
 name: SDLC factory
 description: >-
-  Ocnus's own flow as a blueprint: define what is wanted, plan how, build it,
-  and review it with fresh eyes, which may send the change back to build.
+  Ocnus's own flow as a blueprint: define what is wanted, plan how, have a
+  human approve the plan, build it, and review it with fresh eyes, which may
+  send the change back to build.
 repositories:
   - owner: johngaynor
     name: hive-ai
@@ -40,7 +41,21 @@ blueprint:
       outputs: >-
         The Plan: the approach, the files that change, and how each Done when
         item will be shown.
-      to: build
+      # A human approves the Plan before it is built, or says what to change,
+      # which sends the run back to plan with what they said.
+      gates:
+        approval:
+          prompt: >-
+            Read the Plan. Approve it to build it, or say what to change.
+          outputs: approve, or changes with what to change
+          x-hive:
+            answers: [approve, changes]
+      to:
+        - stage: plan
+          when: The human asks for changes to the Plan.
+          x-hive: { answer: { approval: changes } }
+        - stage: build
+          when: The human approves the Plan.
     build:
       displayName: Build
       description: Makes the change the Plan says, and checks it.

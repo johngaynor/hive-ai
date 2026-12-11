@@ -211,15 +211,19 @@ hive run examples/sdlc "Add a section on installing to the README"
 
 `examples/sdlc` declares, as an OFS blueprint, the flow of
 [ocnus](https://github.com/johngaynor/ocnus), the factory hive's own changes
-are built with: `start → define → plan → build → review`, where review may
-send the change back to build. Each stage's prompt, in `stages/`, is a short
+are built with: `start → define → plan → build → review`, where a human
+approves the plan before it is built, and review may send the change back to
+build. Each stage's prompt, in `stages/`, is a short
 version of the ocnus step of the same name, written for a run that has only
 the ask and the repositories:
 
 - **define** says what the ask wants, as a Specification: why, the Done when
   items that show it is done, and what is out of scope.
 - **plan** says how it will be built: the approach, the files that change,
-  and how each Done when item will be shown.
+  and how each Done when item will be shown. Its gate, `approval`, then waits
+  for a human, as [below](#wait-at-a-gate) says: `approve` goes on to build,
+  and `changes`, with what to change, sends the run back to plan, whose
+  session is told what the human said.
 - **build** makes the change, writes and runs its tests, and leaves it in the
   working tree, uncommitted.
 - **review** checks the change against the Specification, runs the tests,
@@ -240,8 +244,8 @@ enter build a sixth time. Both workers may run hive-ai's `npm ci`, `npm run type
 and `npm test`, as [below](#let-a-session-run-commands) says. `hive log <run>`
 shows each stage entered, each session started or resumed, with its worker,
 and each hand-off, so a send-back shows as build and review entered again.
-Ocnus's approvals between its steps, and its pr step, need gates and the
-delivery layer, which hive does not have yet.
+Ocnus's other approvals, and its pr step, need the delivery layer, which hive
+does not have yet.
 
 ## Resume a run
 
@@ -355,6 +359,10 @@ stages:
       - stage: change
         when: the plan is approved
 ```
+
+`examples/sdlc` is the worked example: its plan stage has the gate `approval`,
+whose answer `changes` sends the run back to plan, and whose `approve` goes on
+to build, as [Run ocnus's flow](#run-ocnuss-flow) says.
 
 `hive validate` checks a gate's `x-hive`: a mapping with only `answers`, a list
 of at least one word, each listed once. It checks an edge's `x-hive` too: a

@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { REPO, gitClone, runCli, startCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
+import { REPO, SDLC, exampleFiles, gitClone, runCli, startCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
 import type { Run, TreeFiles } from "./helpers.ts";
 import { foldRun, readEvents } from "../src/store/log.ts";
 
@@ -631,35 +631,17 @@ test("hive run runs a stage another worker runs as a child run, in a fresh sessi
   assert.match(lines[8]!, new RegExp(`^\\S+Z {2}session {2}foreman resumed ${foremanId}$`));
 });
 
-/** The files of the example tree `name`, by their paths in it. */
-function exampleFiles(name: string): TreeFiles {
-  const root = path.join(REPO, "examples", name);
-  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
-  return Object.fromEntries(
-    files.map((entry) => {
-      const file = path.join(entry.parentPath, entry.name);
-      return [path.relative(root, file), readFileSync(file, "utf8")];
-    }),
-  );
-}
-
-const SDLC = {
-  define: "stage: define\nstatus: done\nnext: plan\noutputs: Why: a footer. Done when: the page has a footer.\nsummary: Wrote the Specification.",
-  plan: "stage: plan\nstatus: done\nnext: build\noutputs: Approach: add footer.html. Tests: a page test.\nsummary: Wrote the Plan.",
-  build: "stage: build\nstatus: done\nnext: review\noutputs: Added footer.html and its test, and npm test passed.\nsummary: Built the footer.",
-  sendBack: "stage: review\nstatus: done\nnext: build\noutputs: Not met: the page test does not check the footer's text.\nsummary: Sent the footer back to build.",
-  rebuild: "stage: build\nstatus: done\nnext: review\noutputs: The page test checks the footer's text, and npm test passed.\nsummary: Fixed the page test.",
-  pass: "stage: review\nstatus: done\nnext: end\noutputs: Every Done when item is met, and no defect found.\nsummary: The footer passed review.",
-};
-
-test("hive run runs examples/sdlc to end through a send-back from review, run by the reviewer as a child run, to build", (t) => {
+test("hive run runs examples/sdlc to end, once its plan is approved, through a send-back from review, run by the reviewer as a child run, to build", (t) => {
   const s = setup(t, [[SDLC.define], [SDLC.plan], [SDLC.build], [SDLC.sendBack], [SDLC.rebuild], [SDLC.pass]], {
     files: exampleFiles("sdlc"),
   });
   const run = hiveRun(s);
   const id = onlyRun(s);
-  assert.equal(run.code, 0, run.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
-  assert.match(run.stderr, new RegExp(`run ${id} done: The footer passed review\\.`));
+  // The run waits at plan's gate until the human approves the plan.
+  assert.equal(run.code, 3, run.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
+  const answered = runCli(["answer", id, "approval", "approve"], { env: s.env });
+  assert.equal(answered.code, 0, answered.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
+  assert.match(answered.stderr, new RegExp(`run ${id} done: The footer passed review\\.`));
   assert.equal(readFileSync(path.join(s.record, "count"), "utf8").trim(), "6");
   assert.equal(events(s, id).at(-1)!.outcome, "done");
 
