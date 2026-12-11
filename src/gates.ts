@@ -23,7 +23,8 @@ export interface NamedGate {
  * makes sure.
  */
 export function stageGate(stage: BlueprintStage): NamedGate | null {
-  const found = Object.entries(stage.gates).find(([, gate]) => gate.when === null);
+  // A model a run's start logged may lack a field, which reads as `null`, as in checkBlueprint.
+  const found = Object.entries(stage.gates).find(([, gate]) => (gate.when ?? null) === null);
   return found === undefined ? null : { name: found[0], gate: found[1] };
 }
 

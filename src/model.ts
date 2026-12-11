@@ -120,7 +120,8 @@ export interface BlueprintEdge {
   when: string | null;
   /**
    * The answer to a gate the edge is taken on, from its `x-hive.answer`, as
-   * the tree gives it, or `null`. hive does not run such an edge yet.
+   * the tree gives it, or `null`. hive does not run such an edge yet. A model
+   * a hive before gates logged in a run's start has no such key.
    */
   answer: string | null;
 }
@@ -132,6 +133,7 @@ export interface BlueprintGate {
   /**
    * The answers a human may give the gate, from its `x-hive.answers`, each of
    * which passes it, or `null` when it lists none, which hive does not run.
+   * A model a hive before gates logged in a run's start has no such key.
    */
   answers: string[] | null;
 }

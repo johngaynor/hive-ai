@@ -70,7 +70,12 @@ export function checkBlueprint(blueprint: BlueprintScope, foreman: string): { ok
   return reasons.length > 0 ? { ok: false, reasons } : { ok: true, first: starts[0]! };
 }
 
-/** Why hive can't run a stage's gates yet: a gate with no answers, or a when, or more than one gate. */
+/**
+ * Why hive can't run a stage's gates yet: a gate with no answers, or a when,
+ * or more than one gate. hive resume and hive answer check the model a run's
+ * start logged, and one an earlier hive logged has no `answers` on its gates,
+ * so a field that is not there reads as `null`, as it does in the edges below.
+ */
 function gateReasons(stage: BlueprintStage): string[] {
   const reasons: string[] = [];
   const gates = Object.keys(stage.gates);
@@ -78,12 +83,12 @@ function gateReasons(stage: BlueprintStage): string[] {
     reasons.push(`the stage ${stage.name} has more than one gate, ${listed(gates)}, which hive does not run yet`);
   }
   for (const [name, gate] of Object.entries(stage.gates)) {
-    if (gate.answers === null) {
+    if ((gate.answers ?? null) === null) {
       reasons.push(
         `the gate ${name} of the stage ${stage.name} lists no answers under x-hive: answers, and hive passes a gate only on an answer it lists`,
       );
     }
-    if (gate.when !== null) reasons.push(`the gate ${name} of the stage ${stage.name} has a when, which hive does not run yet`);
+    if ((gate.when ?? null) !== null) reasons.push(`the gate ${name} of the stage ${stage.name} has a when, which hive does not run yet`);
   }
   return reasons;
 }
@@ -91,7 +96,7 @@ function gateReasons(stage: BlueprintStage): string[] {
 /** Why hive can't run edges that are taken on an answer to a gate, which hive does not run yet. */
 function answerEdgeReasons(from: string, edges: readonly BlueprintEdge[]): string[] {
   return edges
-    .filter((edge) => edge.answer !== null)
+    .filter((edge) => (edge.answer ?? null) !== null)
     .map((edge) => `the edge from ${from} to ${edge.stage} names the answer ${edge.answer} under x-hive, and hive does not take an edge on an answer yet`);
 }
 
