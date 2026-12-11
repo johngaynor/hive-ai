@@ -18,6 +18,41 @@ test("hive resolve prints the minimal example's model as JSON", () => {
   assert.deepEqual(foreman.harness, { type: "claude-code", model: "claude-sonnet-4-5", reasoningLevel: null, auth: null });
 });
 
+test("hive resolve prints the ocnus example's model, with its two phases as nested scopes", () => {
+  const run = runCli(["resolve", "examples/ocnus"]);
+  assert.equal(run.stderr, "");
+  assert.equal(run.code, 0);
+  const model = JSON.parse(run.stdout) as ResolvedFactory;
+  assert.equal(model.foreman, "orchestrator");
+  assert.deepEqual(Object.keys(model.workers).sort(), ["ocnus-build", "ocnus-defects", "ocnus-write-up", "orchestrator"]);
+
+  // The defect pass clears the Linear server the other workers inherit.
+  assert.deepEqual(Object.keys(model.workers["ocnus-build"]!.mcpServers), ["linear-server"]);
+  assert.deepEqual(model.workers["ocnus-defects"]!.mcpServers, {});
+
+  const stages = model.blueprint!.stages;
+  assert.deepEqual(Object.keys(stages), ["write-up-phase", "build-phase"]);
+  const writeUp = stages["write-up-phase"]!.scope!;
+  assert.deepEqual(Object.keys(writeUp.stages), ["research", "quick", "define", "plan", "breakdown"]);
+  assert.deepEqual(
+    writeUp.start.map((edge) => edge.stage),
+    ["research", "quick", "define"],
+  );
+  const build = stages["build-phase"]!.scope!;
+  assert.deepEqual(Object.keys(build.stages), ["refresh", "build", "defect-pass", "review", "pr"]);
+
+  // Each leaf stage's prompt is read in from its file.
+  assert.equal(build.stages.build!.promptFile, "stages/build.md");
+  assert.match(build.stages.build!.prompt!, /^Build the card in its task/);
+  // The review step sends the work back to the build step, or on to the pr step.
+  assert.deepEqual(
+    build.stages.review!.to.map((edge) => edge.stage),
+    ["build", "pr"],
+  );
+  // The human's merge is a gate.
+  assert.deepEqual(Object.keys(build.stages.pr!.gates), ["merge"]);
+});
+
 test("hive --help lists resolve", () => {
   const run = runCli(["--help"]);
   assert.equal(run.code, 0);

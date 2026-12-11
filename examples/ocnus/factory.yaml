@@ -1,0 +1,131 @@
+schemaVersion: "0.1"
+name: ocnus
+description: Takes a Linear card from its title to a merged pull request.
+
+repositories:
+  - owner: johngaynor
+    name: ocnus-ai
+
+integrations:
+  - type: linear
+
+# What every worker gets unless its own worker.md says otherwise.
+workerDefaults:
+  model: opus
+  mcpServers:
+    linear-server:
+      url: https://mcp.linear.app/mcp
+
+blueprint:
+  # The foreman drives the top level.
+  worker: orchestrator
+  start:
+    to: write-up-phase
+  stages:
+
+    # One agent, one session: ocnus's write-up phase.
+    write-up-phase:
+      worker: ocnus-write-up
+      start:
+        to:
+          - stage: research
+            when: the card was started with research
+          - stage: quick
+            when: the card is a quick card
+          - stage: define
+            when: otherwise
+      stages:
+        research:
+          worker: ocnus-write-up
+          prompt: { file: stages/research.md }
+          gates:
+            choose:
+              prompt: Show the things worth doing that the research found, and ask which to do.
+              outputs: the things approved, or none
+          to:
+            - stage: define
+              when: the human approved at least one thing
+            - stage: end
+              when: the human approved none, or canceled the card
+        quick:
+          worker: ocnus-write-up
+          prompt: { file: stages/quick.md }
+          gates:
+            approve:
+              prompt: Show the short Specification and Plan, and ask for approval.
+              outputs: approved, or full write-up
+          to:
+            - stage: end
+              when: approved
+            - stage: define
+              when: the card gets the full write-up instead
+        define:
+          worker: ocnus-write-up
+          prompt: { file: stages/define.md }
+          outputs: The card's type and its Specification.
+          to: plan
+        plan:
+          worker: ocnus-write-up
+          prompt: { file: stages/plan.md }
+          outputs: The card's Plan.
+          to: breakdown
+        breakdown:
+          worker: ocnus-write-up
+          prompt: { file: stages/breakdown.md }
+          gates:
+            approve:
+              when: the breakdown approval is on, or breakdown has a doubt about the card
+              prompt: Show whether the card is one piece or several slices, and ask for approval.
+              outputs: approved, closed as done, or canceled
+          to: end
+      to:
+        - stage: build-phase
+          when: the card was approved
+        - stage: end
+          when: the card was closed as done, or canceled
+
+    # A second agent, in the card's own worktree: ocnus's build phase.
+    build-phase:
+      worker: ocnus-build
+      start:
+        to: refresh
+      stages:
+        refresh:
+          worker: ocnus-build
+          prompt: { file: stages/refresh.md }
+          gates:
+            done-when:
+              when: a Done when item would have to change
+              prompt: Show what has merged since the Plan was written and which Done when item it changes.
+              outputs: the Done when to build against
+          to: build
+        build:
+          worker: ocnus-build
+          prompt: { file: stages/build.md }
+          outputs: Commits on the card's branch, with nothing pushed.
+          to: defect-pass
+        # Another worker's stage, so a child run, which starts with none of
+        # the build session.
+        defect-pass:
+          worker: ocnus-defects
+          prompt: { file: stages/defect-pass.md }
+          outputs: Each defect found, graded Critical, Important or Minor.
+          to: review
+        review:
+          worker: ocnus-build
+          prompt: { file: stages/review.md }
+          outputs: The Review on the card.
+          to:
+            - stage: build
+              when: a Done when item is not met, or a finding is Critical or Important
+            - stage: pr
+              when: otherwise
+        pr:
+          worker: ocnus-build
+          prompt: { file: stages/pr.md }
+          gates:
+            merge:
+              prompt: The pull requests are open and the card is In Review. Merge them.
+              outputs: merged
+          to: end
+      to: end
