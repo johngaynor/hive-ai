@@ -1,6 +1,7 @@
 // Shared by the tests: temp folders, writing a tree, a hive home, a git
-// clone, running the CLI, or starting it to signal it, and waiting on what a
-// run logs.
+// clone, running the CLI, or starting it to signal it, waiting on what a run
+// logs, and an example tree's files with the hand-offs a run of examples/sdlc
+// takes.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
@@ -160,3 +161,25 @@ export function gitClone(t: TestContext): Clone {
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
+
+/** The files of the example tree `name`, by their paths in it. */
+export function exampleFiles(name: string): TreeFiles {
+  const root = path.join(REPO, "examples", name);
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  return Object.fromEntries(
+    files.map((entry) => {
+      const file = path.join(entry.parentPath, entry.name);
+      return [path.relative(root, file), readFileSync(file, "utf8")];
+    }),
+  );
+}
+
+/** The hand-off a session gives at each stage of examples/sdlc, as a run of it in the tests takes them. */
+export const SDLC = {
+  define: "stage: define\nstatus: done\nnext: plan\noutputs: Why: a footer. Done when: the page has a footer.\nsummary: Wrote the Specification.",
+  plan: "stage: plan\nstatus: done\nnext: build\noutputs: Approach: add footer.html. Tests: a page test.\nsummary: Wrote the Plan.",
+  build: "stage: build\nstatus: done\nnext: review\noutputs: Added footer.html and its test, and npm test passed.\nsummary: Built the footer.",
+  sendBack: "stage: review\nstatus: done\nnext: build\noutputs: Not met: the page test does not check the footer's text.\nsummary: Sent the footer back to build.",
+  rebuild: "stage: build\nstatus: done\nnext: review\noutputs: The page test checks the footer's text, and npm test passed.\nsummary: Fixed the page test.",
+  pass: "stage: review\nstatus: done\nnext: end\noutputs: Every Done when item is met, and no defect found.\nsummary: The footer passed review.",
+};

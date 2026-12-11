@@ -211,15 +211,19 @@ hive run examples/sdlc "Add a section on installing to the README"
 
 `examples/sdlc` declares, as an OFS blueprint, the flow of
 [ocnus](https://github.com/johngaynor/ocnus), the factory hive's own changes
-are built with: `start → define → plan → build → review`, where review may
-send the change back to build. Each stage's prompt, in `stages/`, is a short
+are built with: `start → define → plan → build → review`, where a human
+approves the plan before it is built, and review may send the change back to
+build. Each stage's prompt, in `stages/`, is a short
 version of the ocnus step of the same name, written for a run that has only
 the ask and the repositories:
 
 - **define** says what the ask wants, as a Specification: why, the Done when
   items that show it is done, and what is out of scope.
 - **plan** says how it will be built: the approach, the files that change,
-  and how each Done when item will be shown.
+  and how each Done when item will be shown. Its gate, `approval`, then waits
+  for a human, as [below](#wait-at-a-gate) says: `approve` goes on to build,
+  and `changes`, with what to change, sends the run back to plan, whose
+  session is told what the human said.
 - **build** makes the change, writes and runs its tests, and leaves it in the
   working tree, uncommitted.
 - **review** checks the change against the Specification, runs the tests,
@@ -240,8 +244,8 @@ enter build a sixth time. Both workers may run hive-ai's `npm ci`, `npm run type
 and `npm test`, as [below](#let-a-session-run-commands) says. `hive log <run>`
 shows each stage entered, each session started or resumed, with its worker,
 and each hand-off, so a send-back shows as build and review entered again.
-Ocnus's approvals between its steps, and its pr step, need gates and the
-delivery layer, which hive does not have yet.
+Ocnus's other approvals, and its pr step, need the delivery layer, which hive
+does not have yet.
 
 ## Resume a run
 
@@ -382,6 +386,10 @@ on its hand-off, not in the middle of its work.
           answers: [approve, reject]
 ```
 
+`examples/sdlc` is the worked example: its plan stage has the gate `approval`,
+whose answer `changes` sends the run back to plan, and whose `approve` goes on
+to build, as [Run ocnus's flow](#run-ocnuss-flow) says.
+
 `hive validate` checks a gate's `x-hive`: a mapping with only `answers`, a list
 of at least one word, each listed once. It checks an edge's `x-hive` too: a
 mapping with only `answer`, which names one gate of the edge's own stage and
@@ -426,6 +434,25 @@ not list, a run that does not exist, has ended or does not wait at that gate,
 and a gate already answered. Of two `hive answer` at once, one claims the
 run's pickup, as `hive resume` does, before it records its answer, and the
 other is refused.
+
+`hive waiting` lists each run that waits at a gate, oldest first, by when its
+gate was logged, so that a human can see what waits on them without knowing
+the runs' ids:
+
+```
+$ hive waiting
+20261211T055237Z-a1b2  waits at the gate plan-review of the stage plan, since 2026-12-11T05:58:10.214Z
+  asks:      Approve the plan?
+  returned:  Change footer.html.
+  answers:   approve or reject
+  answer it: hive answer 20261211T055237Z-a1b2 plan-review <answer> [<words>]
+```
+
+Each run gives its stage and gate, what the gate asks, what the stage
+returned as its outputs, the answers the gate takes and the command that
+answers it. With no run waiting, it says `No run waits at a gate.` It reads
+the run store alone and changes nothing. A run whose log can't be read is
+named on stderr and skipped, the others are listed, and it exits 1.
 
 Only a human answers a gate. `hive answer` refuses when `HIVE_RUN` is set, as
 it is in every session hive starts, and each session is started with

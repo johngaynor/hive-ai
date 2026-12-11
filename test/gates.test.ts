@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { REPO, gitClone, loggedEvents, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
-import type { Run } from "./helpers.ts";
+import { REPO, SDLC, exampleFiles, gitClone, loggedEvents, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
+import type { Run, TreeFiles } from "./helpers.ts";
 import { isAlive } from "../src/commands/resume.ts";
 import { readTree } from "../src/loader/read.ts";
 import { resolve } from "../src/loader/resolve.ts";
@@ -96,17 +96,17 @@ interface Setup {
 /**
  * A home with a clone set for the tree's repository, the fake claude, and the
  * two-stage tree with the gates `gated` names, whose a the planner runs with
- * `child` set, and whose b's answer changes sends the run back to `back`.
- * `calls` holds the block of each call of the fake, or the blocks it gives in
- * turn, while hive refuses them. The fake exits after each hand-off, as a
- * session that ends its turn does, unless `wait` is set, when it waits to be
- * stopped.
+ * `child` set, and whose b's answer changes sends the run back to `back`, or
+ * the tree `files` in its place. `calls` holds the block of each call of the
+ * fake, or the blocks it gives in turn, while hive refuses them. The fake
+ * exits after each hand-off, as a session that ends its turn does, unless
+ * `wait` is set, when it waits to be stopped.
  */
 function setup(
   t: TestContext,
   calls: (string | string[])[],
   gated: ("a" | "b" | "a-when")[],
-  { wait = false, child = false, back = undefined as "a" | "b" | undefined } = {},
+  { wait = false, child = false, back = undefined as "a" | "b" | undefined, files = undefined as TreeFiles | undefined } = {},
 ): Setup {
   const home = tempHome(t);
   const record = tempDir(t);
@@ -125,11 +125,14 @@ function setup(
   );
   const set = runCli(["repo", "set", "johngaynor/hive-ai", gitClone(t).path], { env });
   assert.equal(set.code, 0, set.stderr);
-  const dir = writeTree(t, {
-    "factory.yaml": tree(gated, child, back),
-    "workers/foreman/worker.md": WORKER,
-    "workers/planner/worker.md": child ? PLANNER : undefined,
-  });
+  const dir = writeTree(
+    t,
+    files ?? {
+      "factory.yaml": tree(gated, child, back),
+      "workers/foreman/worker.md": WORKER,
+      "workers/planner/worker.md": child ? PLANNER : undefined,
+    },
+  );
   return { home, tree: dir, record, env };
 }
 
@@ -450,6 +453,60 @@ for (const row of passes) {
   });
 }
 
+test("examples/sdlc waits after plan, until an answer of changes sends it back to plan with what the human said and an approval takes it through build and review to end", (t) => {
+  const s = setup(t, [SDLC.define, SDLC.plan, SDLC.plan, SDLC.build, SDLC.pass], [], { files: exampleFiles("sdlc") });
+  const prompt = "Read the Plan. Approve it to build it, or say what to change.";
+  const run = hiveRun(s);
+  const id = onlyRun(s);
+  assert.equal(run.code, 3, run.stderr);
+  assertWaits(run.stderr, id, "plan", "approval", prompt, "approve or changes");
+  assert.equal(calls(s), 2);
+  // plan's session is told that only the human's answer takes the edge back to plan.
+  assert.match(argvOf(s, 2).at(-1)!, /so next may not name them:\n  - plan: on the answer changes to the gate approval,/);
+
+  const changes = runCli(["answer", id, "approval", "changes", "Keep", "the", "old", "footer."], { env: s.env });
+  assert.equal(changes.code, 3, changes.stderr);
+  assertWaits(changes.stderr, id, "plan", "approval", prompt, "approve or changes");
+  assert.equal(calls(s), 3);
+  // plan is entered again in the foreman's session, resumed, with what the human said.
+  const session = argvOf(s, 1).find((arg) => arg.startsWith("--session-id="))!.slice("--session-id=".length);
+  assert.ok(argvOf(s, 3).includes(`--resume=${session}`), argvOf(s, 3).join(" "));
+  const message = argvOf(s, 3).at(-1)!;
+  assert.ok(message.startsWith("# The stage plan\n"), message);
+  assert.match(message, /answered the gate approval of the stage plan: changes, which took the run to this stage\. They said: Keep the old footer\./);
+
+  const approved = runCli(["answer", id, "approval", "approve"], { env: s.env });
+  assert.equal(approved.code, 0, approved.stderr);
+  assert.match(approved.stderr, new RegExp(`run ${id} done: The footer passed review\\.`));
+  assert.equal(calls(s), 5);
+  assert.deepEqual(kinds(s, id), [
+    "start",
+    "stage define",
+    "session started",
+    "handoff",
+    "stage plan",
+    "session resumed",
+    "handoff",
+    "gate",
+    "answer",
+    "resumed",
+    "stage plan",
+    "session resumed",
+    "handoff",
+    "gate",
+    "answer",
+    "resumed",
+    "stage build",
+    "session resumed",
+    "handoff",
+    "stage review",
+    "session started",
+    "handoff",
+    "end",
+  ]);
+  assert.equal(loggedEvents(s.home, id).at(-1)!.outcome, "done");
+});
+
 /** A pid no process has: that of a process that has run and exited. */
 function deadPid(): number {
   return spawnSync("true").pid!;
@@ -474,13 +531,73 @@ const ANSWERED: RunEvent[] = [...WAITING, { kind: "answer", at, stage: "a", gate
 /** A run of the gated tree in a new home, logged as `after` says, after a start whose hive is no longer running. */
 function loggedRun(t: TestContext, after: RunEvent[], calls: string[] = []): { s: Setup; id: string } {
   const s = setup(t, calls, ["a"]);
+  return { s, id: logRun(s, after) };
+}
+
+/** Logs a run of the setup's tree in its home, as loggedRun does, with its id from `now`, and gives its id. */
+function logRun(s: Setup, after: RunEvent[], now: Date = new Date()): string {
   const resolved = resolve(readTree(s.tree));
   assert.ok(resolved.ok);
-  const run = makeRun(s.home);
+  const run = makeRun(s.home, now);
   appendEvent(run.dir, { kind: "start", at, tree: s.tree, ask: ASK, factory: resolved.factory, repositories: [], pid: deadPid() });
   for (const event of after) appendEvent(run.dir, event);
-  return { s, id: run.id };
+  return run.id;
 }
+
+/** A run that handed off a with `outputs`, and waits at its gate since `since`. */
+function waitingSince(since: string, outputs: string): RunEvent[] {
+  return [
+    ...ENTERED,
+    { kind: "handoff", at, status: "done", stage: "a", next: "b", outputs, summary: "Planned the change." },
+    { kind: "gate", at: since, stage: "a", gate: "plan-review", prompt: "Approve the plan?", answers: ["approve", "reject"] },
+  ];
+}
+
+test("hive waiting lists each run that waits at a gate, oldest first, with what it asks, what its stage returned and the answers it takes, and skips a run whose log can't be read", (t) => {
+  const s = setup(t, [], ["a"]);
+  // The run started first waits since later, so that the list goes by its gate, not by its start.
+  const later = logRun(s, waitingSince("2026-12-11T10:05:00.000Z", "Change footer.html."), new Date("2026-12-11T09:00:00Z"));
+  const older = logRun(s, waitingSince("2026-12-11T10:02:00.000Z", ""), new Date("2026-12-11T09:30:00Z"));
+  logRun(s, [
+    ...ANSWERED,
+    { kind: "stage", at, stage: "b" },
+    { kind: "handoff", at, status: "done", stage: "b", next: "end", outputs: "", summary: "Made the change." },
+    { kind: "end", at, outcome: "done", reason: "handoff", exitCode: 0, signal: null },
+  ]);
+  const entry = (id: string, since: string, returned: string) => [
+    `${id}  waits at the gate plan-review of the stage a, since ${since}`,
+    "  asks:      Approve the plan?",
+    `  returned:  ${returned}`,
+    "  answers:   approve or reject",
+    `  answer it: hive answer ${id} plan-review <answer> [<words>]`,
+  ];
+  const expected = [
+    ...entry(older, "2026-12-11T10:02:00.000Z", "no outputs"),
+    "",
+    ...entry(later, "2026-12-11T10:05:00.000Z", "Change footer.html."),
+    "",
+  ].join("\n");
+
+  const listed = runCli(["waiting"], { env: s.env });
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.equal(listed.stdout, expected);
+  assert.equal(listed.stderr, "");
+
+  const bad = path.join(s.home, "runs", "20261211T080000Z-ffff");
+  mkdirSync(bad);
+  writeFileSync(path.join(bad, "log.jsonl"), "not an event\n");
+  const skipped = runCli(["waiting"], { env: s.env });
+  assert.equal(skipped.code, 1, skipped.stderr);
+  assert.equal(skipped.stdout, expected);
+  assert.match(skipped.stderr, /^hive: run 20261211T080000Z-ffff was skipped, since its log can't be read: .*log\.jsonl:1: not an event hive can read$/m);
+});
+
+test("hive waiting says that no run waits, in a home with no runs, and exits 0", (t) => {
+  const listed = runCli(["waiting"], { env: { HIVE_HOME: tempHome(t) } });
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.equal(listed.stdout, "No run waits at a gate.\n");
+  assert.equal(listed.stderr, "");
+});
 
 const refusals: {
   name: string;
