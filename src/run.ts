@@ -3,7 +3,8 @@
 // anything, so that a run it refuses leaves nothing behind. A tree with no
 // blueprint runs the foreman on the ask. A tree with one is run by the
 // blueprint interpreter (blueprint.ts), which checks first that it can run it.
-// Then it logs the run's start, makes the worktrees, and runs the session, or
+// Then it logs the run's start, makes the worktrees, each on the run's own
+// branch cut from its origin's default branch, and runs the session, or
 // the blueprint's stages, watching the log for each hand-off. It logs the
 // run's end from the last hand-off: only hive run, or hive resume, logs an
 // end, so that a session never moves a run on its own say. A session that
@@ -25,7 +26,7 @@ import type { Output } from "./commands/validate.ts";
 import { readTree } from "./loader/read.ts";
 import { DEFAULT_HARNESS, resolve } from "./loader/resolve.ts";
 import type { Repository, ResolvedFactory } from "./model.ts";
-import { addWorktree } from "./runner/worktree.ts";
+import { addWorktree, startPoint } from "./runner/worktree.ts";
 import { appendEvent, foldRun, makeRun, readEvents } from "./store/log.ts";
 import type { HandoffEvent, RunRepository } from "./store/log.ts";
 
@@ -84,7 +85,8 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
       `the foreman ${foreman.name} runs on the ${foreman.harness.type} harness, and hive runs only ${DEFAULT_HARNESS} so far`,
     );
   }
-  const repositories: RunRepository[] = [];
+  // Each one's branch is named once the run has its id.
+  const found: (Omit<RunRepository, "branch"> & { warning: string | null })[] = [];
   const seen = new Set<string>();
   const repos = readRepos(home);
   for (const repo of preparedRepositories(factory)) {
@@ -114,7 +116,13 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
       problems.push(`the clone set for ${key}, ${check.path}, has no commit`);
       continue;
     }
-    repositories.push({ owner: repo.owner, name: repo.name, clone: check.path, commit });
+    // The branch starts from origin's default branch, so that a clone on another branch keeps its commits out of the run.
+    const start = startPoint(check.path);
+    found.push(
+      start.ok
+        ? { owner: repo.owner, name: repo.name, clone: check.path, commit: start.commit, base: start.base, from: "origin", warning: null }
+        : { owner: repo.owner, name: repo.name, clone: check.path, commit, base: null, from: "head", warning: start.reason },
+    );
   }
   if (problems.length > 0) {
     for (const problem of problems) output.err(`hive: ${problem}`);
@@ -123,6 +131,13 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
   }
 
   const run = makeRun(home);
+  const branch = runBranch(run.id);
+  const repositories: RunRepository[] = found.map(({ warning, ...repo }) => {
+    if (warning !== null) {
+      output.err(`hive: warning: ${repo.owner}/${repo.name} starts its branch ${branch} at its clone's HEAD, since ${warning}`);
+    }
+    return { ...repo, branch };
+  });
   appendEvent(run.dir, { kind: "start", at: at(), tree: path.resolve(treePath), ask, factory, repositories, pid: process.pid });
 
   // Once the start is logged, the run ends with an end, or in a blueprint stops, whatever goes wrong.
@@ -155,6 +170,11 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
 
 const at = () => new Date().toISOString();
 
+/** The branch a run's worktrees are made on, in each repository it prepares. */
+export function runBranch(id: string): string {
+  return `hive/${id}`;
+}
+
 /** A run, by its id and its folder. */
 export interface RunFolder {
   id: string;
@@ -182,9 +202,10 @@ export function workerSpec(factory: ResolvedFactory, name: string, run: RunFolde
 }
 
 /**
- * Makes a detached worktree of each repository at work/<owner>/<name> in the
- * run's folder, at the commit the run found, and leaves one that is there
- * already as it is. Gives why one could not be made, or `null`.
+ * Makes a worktree of each repository at work/<owner>/<name> in the run's
+ * folder, on the run's branch, which starts at the commit the run found, or
+ * detached at it for a start an earlier hive logged with no branch. Leaves one
+ * that is there already as it is. Gives why one could not be made, or `null`.
  */
 export function makeWorktrees(run: RunFolder, repositories: RunRepository[]): string | null {
   const workDir = path.join(run.dir, "work");
@@ -193,7 +214,7 @@ export function makeWorktrees(run: RunFolder, repositories: RunRepository[]): st
     const dest = path.join(workDir, repo.owner, repo.name);
     if (existsSync(dest)) continue;
     mkdirSync(path.dirname(dest), { recursive: true });
-    const added = addWorktree(repo.clone, repo.commit, dest);
+    const added = addWorktree(repo.clone, repo.commit, dest, repo.branch ?? null);
     if (!added.ok) return added.message;
   }
   return null;

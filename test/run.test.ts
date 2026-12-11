@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { REPO, git, gitClone, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
+import { REPO, git, gitClone, githubClone, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
 import type { Clone, Run, TreeFiles } from "./helpers.ts";
 
 const FAKE_CLAUDE = path.join(REPO, "test", "fixtures", "fake-claude");
@@ -55,15 +55,25 @@ interface Setup {
   tree: string;
   /** The folder the fake claude records into. */
   record: string;
-  clones: Record<"shop" | "docs" | "wiki", Clone>;
+  clones: Record<"shop" | "docs" | "wiki", TestClone>;
   env: Record<string, string | undefined>;
 }
 
-/** A home with a clone set for each repository but those a row leaves out, a tree, and the fake claude. */
-function setup(t: TestContext, files: TreeFiles = {}, unset: string[] = []): Setup {
+/** A clone, with the bare repository its origin reaches when it has one. */
+type TestClone = Clone & { origin?: string };
+
+/** Makes the clone of the repository `name`. */
+type MakeClone = (t: TestContext, name: string) => TestClone;
+
+/**
+ * A home with a clone set for each repository but those a row leaves out, each
+ * made by `make`, a git clone with no origin unless a row gives another, a
+ * tree, and the fake claude.
+ */
+function setup(t: TestContext, files: TreeFiles = {}, unset: string[] = [], make: MakeClone = (t) => gitClone(t)): Setup {
   const home = tempHome(t);
   const record = tempDir(t);
-  const clones = { shop: gitClone(t), docs: gitClone(t), wiki: gitClone(t) };
+  const clones = { shop: make(t, "shop"), docs: make(t, "docs"), wiki: make(t, "wiki") };
   // None of the CLAUDE variables of the shell the tests run in, so that only the test's own reach the fake.
   const inherited = Object.keys(process.env).filter((name) => name.startsWith("CLAUDE"));
   const env: Record<string, string | undefined> = {
@@ -115,24 +125,126 @@ function onlyRun(s: Setup): string {
   return runs[0]!;
 }
 
-const asks: { name: string; args: string[]; ask: string }[] = [
-  { name: "an ask", args: ["Add a footer"], ask: "Add a footer" },
+/** Commits a new file in a git folder, with no hooks or signing of the machine's. */
+function commitFile(dir: string, file: string, message: string): void {
+  writeFileSync(path.join(dir, file), `${message}.\n`);
+  git(dir, "add", file);
+  git(dir, "-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+    "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", message);
+}
+
+/**
+ * A clone whose own HEAD is on the branch side, one commit past its main,
+ * while origin's main has moved on a commit since the clone last fetched,
+ * from another clone, so that only a fetch as the run starts reaches it.
+ */
+const onSide: MakeClone = (t, name) => {
+  const clone = githubClone(t, name);
+  git(clone.path, "checkout", "-q", "-b", "side");
+  commitFile(clone.path, "side.md", "Not on main");
+  const other = path.join(tempDir(t), name);
+  git(clone.origin, "clone", "-q", clone.origin, other);
+  commitFile(other, "later.md", "Pushed to main after the clone fetched");
+  git(other, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "main");
+  assert.notEqual(git(clone.path, "rev-parse", "origin/main"), git(clone.origin, "rev-parse", "main"));
+  return { path: clone.path, head: git(clone.path, "rev-parse", "HEAD"), origin: clone.origin };
+};
+
+/**
+ * A clone whose origin is an ssh URL, reached through GIT_SSH_COMMAND, which
+ * a row sets to fakeSsh: hive must run it in batch mode, so that ssh never
+ * asks for a passphrase or a host key.
+ */
+const sshOrigin: MakeClone = (t) => {
+  const clone = gitClone(t);
+  git(clone.path, "remote", "add", "origin", "ssh://git@example.invalid/acme/shop.git");
+  return clone;
+};
+
+/** A fake ssh that records its arguments, one to a line, into the file FAKE_SSH_RECORD names, then fails as ssh does. */
+function fakeSsh(t: TestContext): string {
+  const file = path.join(tempDir(t), "ssh");
+  writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$@" >> "$FAKE_SSH_RECORD"\necho "ssh: Could not resolve hostname" >&2\nexit 255\n`, { mode: 0o755 });
+  return file;
+}
+
+/** A clone with no remote whose origin is set to a folder that does not exist. */
+const lostOrigin: MakeClone = (t) => {
+  const clone = gitClone(t);
+  git(clone.path, "remote", "add", "origin", path.join(tempDir(t), "gone"));
+  return clone;
+};
+
+const asks: {
+  name: string;
+  args: string[];
+  ask: string;
+  make?: MakeClone;
+  /** Sets up what the row's run needs beside its clones, and gives what to add to its environment. */
+  env?: (t: TestContext) => Record<string, string>;
+  /** The commit each worktree starts at, from its clone, when it is not the clone's HEAD. */
+  start?: (clone: TestClone) => string;
+  /** What stderr says, after the repository, of why it starts at its HEAD, or `null` when it starts from its remote. */
+  warning: RegExp | null;
+}[] = [
+  { name: "an ask", args: ["Add a footer"], ask: "Add a footer", warning: /it has no origin/ },
   // An ask that looks like an option is still the ask, to hive and to claude.
-  { name: "an ask that starts with --", args: ["--", "--dangerously-skip-permissions"], ask: "--dangerously-skip-permissions" },
+  {
+    name: "an ask that starts with --",
+    args: ["--", "--dangerously-skip-permissions"],
+    ask: "--dangerously-skip-permissions",
+    warning: /it has no origin/,
+  },
+  // The clone's own branch, and its commit, stay out of the run.
+  {
+    name: "a clone on another branch than its remote's default",
+    args: ["Add a footer"],
+    ask: "Add a footer",
+    make: onSide,
+    start: (clone) => git(clone.origin!, "rev-parse", "main"),
+    warning: null,
+  },
+  {
+    name: "a clone whose origin can't be reached",
+    args: ["Add a footer"],
+    ask: "Add a footer",
+    make: lostOrigin,
+    warning: /git ls-remote origin failed: .+/,
+  },
+  {
+    name: "a clone whose origin is reached over ssh",
+    args: ["Add a footer"],
+    ask: "Add a footer",
+    make: sshOrigin,
+    env: (t) => ({ GIT_SSH_COMMAND: fakeSsh(t), FAKE_SSH_RECORD: path.join(tempDir(t), "ssh-args") }),
+    warning: /git ls-remote origin failed: ssh: Could not resolve hostname/,
+  },
 ];
 
 for (const row of asks) {
-  test(`hive run makes a worktree of each repository it prepares and starts the foreman's session there on ${row.name}`, (t) => {
-    const s = setup(t);
+  test(`hive run makes a worktree of each repository it prepares, on the run's branch, and starts the foreman's session there on ${row.name}`, (t) => {
+    const s = setup(t, {}, [], row.make);
+    const env = row.env?.(t) ?? {};
+    Object.assign(s.env, env);
     const run = hiveRun(s, row.args);
     assert.equal(run.code, 1, run.stderr);
     const id = onlyRun(s);
     const work = path.join(s.home, "runs", id, "work");
+    // The user's own ssh command is kept, and run so that it can't ask anything.
+    if (env.FAKE_SSH_RECORD !== undefined) {
+      const runs = readFileSync(env.FAKE_SSH_RECORD, "utf8").split("example.invalid\n").slice(0, -1);
+      assert.equal(runs.length, 2, "ssh is run once for each prepared repository");
+      for (const args of runs) assert.match(args, /^-o\nBatchMode=yes\n/m);
+    }
 
     for (const name of ["shop", "docs"] as const) {
       const worktree = path.join(work, "acme", name);
-      assert.equal(git(worktree, "rev-parse", "HEAD"), s.clones[name].head);
-      assert.equal(git(worktree, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD", `${name}'s worktree is detached`);
+      const clone = s.clones[name];
+      assert.equal(git(worktree, "rev-parse", "HEAD"), row.start?.(clone) ?? clone.head);
+      assert.equal(git(worktree, "branch", "--show-current"), `hive/${id}`, `${name}'s worktree is on the run's branch`);
+      const warning = new RegExp(`^hive: warning: acme/${name} starts its branch hive/${id} at its clone's HEAD, since ${row.warning?.source}$`, "m");
+      if (row.warning === null) assert.doesNotMatch(run.stderr, /warning/);
+      else assert.match(run.stderr, warning);
     }
     assert.equal(existsSync(path.join(work, "acme", "wiki")), false);
 
@@ -343,43 +455,74 @@ for (const row of refusals) {
   });
 }
 
-test("hive run logs the run's start and its failed end, and hive log prints them in order", (t) => {
-  const s = setup(t);
-  const run = hiveRun(s);
-  assert.equal(run.code, 1);
-  const id = onlyRun(s);
-  assert.match(run.stderr, new RegExp(`run ${id} failed: the session exited without a hand-off \\(exit code 3\\)`));
+const starts: {
+  name: string;
+  make?: MakeClone;
+  /** The commit a repository starts at, from its clone. */
+  start: (clone: TestClone) => string;
+  base: string | null;
+  from: "origin" | "head";
+  /** Where hive log says each one starts, before its commit. */
+  logged: string;
+}[] = [
+  { name: "clones with no origin", start: (clone) => clone.head, base: null, from: "head", logged: "HEAD" },
+  {
+    name: "clones with a remote",
+    make: onSide,
+    start: (clone) => git(clone.origin!, "rev-parse", "main"),
+    base: "main",
+    from: "origin",
+    logged: "origin/main",
+  },
+];
 
-  const events = readFileSync(path.join(s.home, "runs", id, "log.jsonl"), "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  assert.deepEqual(
-    events.map((event) => event.kind),
-    ["start", "end"],
-  );
-  assert.equal(events[0].ask, "Add a footer");
-  assert.deepEqual(
-    events[0].repositories.map((repo: { owner: string; name: string; commit: string }) => [repo.name, repo.commit]),
-    [
-      ["shop", s.clones.shop.head],
-      ["docs", s.clones.docs.head],
-    ],
-  );
-  assert.equal(events[0].factory.foreman, "foreman");
-  assert.deepEqual(
-    { outcome: events[1].outcome, reason: events[1].reason, exitCode: events[1].exitCode },
-    { outcome: "failed", reason: "the session exited without a hand-off", exitCode: 3 },
-  );
+for (const row of starts) {
+  test(`hive run logs the run's start and its failed end, and hive log prints them in order, on ${row.name}`, (t) => {
+    const s = setup(t, {}, [], row.make);
+    const run = hiveRun(s);
+    assert.equal(run.code, 1);
+    const id = onlyRun(s);
+    assert.match(run.stderr, new RegExp(`run ${id} failed: the session exited without a hand-off \\(exit code 3\\)`));
 
-  const log = runCli(["log", id], { env: s.env });
-  assert.equal(log.stderr, "");
-  assert.equal(log.code, 0);
-  const lines = log.stdout.trimEnd().split("\n");
-  assert.equal(lines.length, 2);
-  assert.match(lines[0]!, /^\S+Z {2}start {4}foreman foreman on "Add a footer", in acme\/shop@[0-9a-f]{7} acme\/docs@[0-9a-f]{7}$/);
-  assert.match(lines[1]!, /^\S+Z {2}end {6}failed: the session exited without a hand-off \(exit code 3\)$/);
-});
+    const events = readFileSync(path.join(s.home, "runs", id, "log.jsonl"), "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(
+      events.map((event) => event.kind),
+      ["start", "end"],
+    );
+    assert.equal(events[0].ask, "Add a footer");
+    assert.deepEqual(
+      events[0].repositories.map(({ name, commit, branch, base, from }: Record<string, string>) => ({ name, commit, branch, base, from })),
+      (["shop", "docs"] as const).map((name) => ({
+        name,
+        commit: row.start(s.clones[name]),
+        branch: `hive/${id}`,
+        base: row.base,
+        from: row.from,
+      })),
+    );
+    assert.equal(events[0].factory.foreman, "foreman");
+    assert.deepEqual(
+      { outcome: events[1].outcome, reason: events[1].reason, exitCode: events[1].exitCode },
+      { outcome: "failed", reason: "the session exited without a hand-off", exitCode: 3 },
+    );
+
+    const log = runCli(["log", id], { env: s.env });
+    assert.equal(log.stderr, "");
+    assert.equal(log.code, 0);
+    const lines = log.stdout.trimEnd().split("\n");
+    assert.equal(lines.length, 2);
+    const short = (name: "shop" | "docs") => row.start(s.clones[name]).slice(0, 7);
+    assert.equal(
+      lines[0]!.replace(/^\S+Z {2}/, ""),
+      `start    foreman foreman on "Add a footer", in acme/shop on hive/${id} from ${row.logged}@${short("shop")} acme/docs on hive/${id} from ${row.logged}@${short("docs")}`,
+    );
+    assert.match(lines[0]!, /^\S+Z {2}start/);
+    assert.match(lines[1]!, /^\S+Z {2}end {6}failed: the session exited without a hand-off \(exit code 3\)$/);
+  });
+}
 
 const handoffs: { name: string; status: "done" | "failed"; code: number; after: "wait" | "exit" }[] = [
   { name: "a hand-off of done stops the session", status: "done", code: 0, after: "wait" },

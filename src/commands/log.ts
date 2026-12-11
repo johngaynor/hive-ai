@@ -26,7 +26,13 @@ export function formatEvent(event: RunEvent): string {
   const line = (what: string) => `${event.at}  ${event.kind.padEnd(7)}  ${what}`;
   switch (event.kind) {
     case "start": {
-      const repos = event.repositories.map((repo) => `${repo.owner}/${repo.name}@${repo.commit.slice(0, 7)}`);
+      const repos = event.repositories.map((repo) => {
+        const commit = repo.commit.slice(0, 7);
+        // A start an earlier hive logged names no branch.
+        if (repo.branch === undefined) return `${repo.owner}/${repo.name}@${commit}`;
+        const from = repo.from === "origin" ? `origin/${repo.base}` : "HEAD";
+        return `${repo.owner}/${repo.name} on ${repo.branch} from ${from}@${commit}`;
+      });
       return line(`foreman ${event.factory.foreman} on ${JSON.stringify(event.ask)}, in ${repos.join(" ") || "no repository"}`);
     }
     case "stage":
