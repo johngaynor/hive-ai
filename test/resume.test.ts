@@ -234,6 +234,8 @@ const refusals: {
   after?: RunEvent[];
   start?: Partial<StartEvent>;
   unknown?: boolean;
+  /** The pid that has claimed the run's first pickup, as a hive resume does before it logs it. */
+  claimed?: number;
   reason: (id: string) => RegExp;
 }[] = [
   { name: "a run that does not exist", unknown: true, reason: (id) => new RegExp(`^hive: no run ${id} in `, "m") },
@@ -261,6 +263,18 @@ const refusals: {
     after: [{ kind: "stage", at, stage: "a" }, session("started", process.pid)],
     reason: (id) => new RegExp(`^hive: run ${id} is still running: its foreman's session, pid ${process.pid}, runs\\.`, "m"),
   },
+  {
+    name: "a run another hive resume is picking up",
+    claimed: process.pid,
+    after: [{ kind: "stage", at, stage: "a" }],
+    reason: (id) => new RegExp(`^hive: run ${id} is being picked up by another hive resume, pid ${process.pid}$`, "m"),
+  },
+  {
+    name: "a run whose pickup was claimed by a hive resume that died before logging it",
+    claimed: deadPid(),
+    after: [{ kind: "stage", at, stage: "a" }],
+    reason: (id) => new RegExp(`^hive: run ${id} was claimed by hive resume, pid \\d+, which ended before it logged its pickup: remove .*pickup\\.1 to pick it up$`, "m"),
+  },
 ];
 
 for (const row of refusals) {
@@ -268,6 +282,7 @@ for (const row of refusals) {
     const { s, id } = row.unknown
       ? { s: setup(t, []), id: "20261211T100000Z-abcd" }
       : loggedRun(t, row.blueprint ?? true, () => row.after ?? [], row.start);
+    if (row.claimed !== undefined) writeFileSync(path.join(s.home, "runs", id, "pickup.1"), `${row.claimed}\n`);
     const file = path.join(s.home, "runs", id, "log.jsonl");
     const before = existsSync(file) ? readFileSync(file, "utf8") : null;
     const resumed = runCli(["resume", id], { env: s.env });
@@ -278,3 +293,25 @@ for (const row of refusals) {
     assert.equal(calls(s), 0);
   });
 }
+
+test("of two hive resume started at once on one run, one picks it up and the other is refused", async (t) => {
+  const { s, id } = loggedRun(t, true, () => [
+    { kind: "stage", at, stage: "a" },
+    session("started"),
+    { kind: "stopped", at, signal: "SIGINT", stage: "a" },
+  ]);
+  // The one that picks the run up waits in a, so that it is still running when the other is refused.
+  s.env.FAKE_CLAUDE_1_WAIT = "1";
+  const both = [startCli(["resume", id], { env: s.env }), startCli(["resume", id], { env: s.env })];
+  const refused = await Promise.race(both.map((started) => started.done.then((run) => ({ started, run }))));
+  const other = both.find((started) => started !== refused.started)!;
+  assert.equal(refused.run.code, 1, refused.run.stderr);
+  assert.match(refused.run.stderr, new RegExp(`^hive: run ${id} (is being picked up by another hive resume|is still running)`, "m"));
+  await waitFor(() => existsSync(path.join(s.record, "pid.1")), "the session of the one that picked the run up");
+  assert.equal(calls(s), 1);
+  assert.deepEqual(kinds(s, id).slice(4), ["resumed", "session resumed"]);
+  other.child.kill("SIGTERM");
+  const stopped = await other.done;
+  assert.equal(stopped.code, 1, stopped.stderr);
+  assert.deepEqual(kinds(s, id).slice(4), ["resumed", "session resumed", "stopped"]);
+});

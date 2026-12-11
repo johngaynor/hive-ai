@@ -213,8 +213,14 @@ exist, that has ended, that has no blueprint, or that is still running. `hive
 run` logs its pid in the run's start, and each session's pid as it starts it,
 and a run is still running while the pid of the hive carrying it on, or of
 its last session, is: one a signal reaches. A pid another process has taken
-since reads as running too, which `hive resume` can't tell apart. It exits 0
-when the run ends done, and 1 when it ends failed or stops again.
+since reads as running too, which `hive resume` can't tell apart. So that two
+`hive resume` started at once can't both pick a run up, each claims its
+pickup before it logs it, with an exclusive create of `pickup.<n>` in the
+run's folder, holding its pid, where `<n>` is one more than the pickups the
+log holds. Only one gets it, and the other is refused, as one that comes after
+it is. A claim whose `hive resume` ended before it logged its pickup is named,
+for you to remove. It exits 0 when the run ends done, and 1 when it ends
+failed or stops again.
 
 A hand-off whose `next` names a stage the run has entered before, or the
 stage it is in, enters that stage again, in the same session, as any move

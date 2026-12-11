@@ -5,10 +5,18 @@
 // session the fold gives, so a tree changed since the run started does not
 // change it. It refuses, and changes nothing, a run that does not exist, has
 // ended, has no blueprint, or is still running.
+// Two hive resume started at once could each find the run not running, so a
+// pickup is claimed before it is logged: each claims pickup.<n> in the run's
+// folder, where <n> is one more than the pickups its log holds, with an
+// exclusive create. Two that read the same log claim the same file, and only
+// one gets it; one that reads the log after a claim finds the claimant's pid
+// running, or, once it is logged, its pickup.
 
 import { checkBlueprint, runStages } from "../blueprint.ts";
 import { describeEnd, failRun, finishRun, foremanSpec, makeWorktrees } from "../run.ts";
 import type { Ending } from "../run.ts";
+import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
+import path from "node:path";
 import { UnknownRunError, appendEvent, foldRun, readEvents, runDir } from "../store/log.ts";
 import type { RunEvent, RunState } from "../store/log.ts";
 import { thisHive } from "./run.ts";
@@ -47,6 +55,32 @@ export function refusal(state: RunState): string | null {
   return null;
 }
 
+/**
+ * Claims the run's pickup `n` for this process, with an exclusive create of
+ * pickup.<n> in its folder, which holds the claimant's pid. Gives `null` when
+ * it is claimed, or why it can't be.
+ */
+export function claimPickup(dir: string, id: string, n: number): string | null {
+  const file = path.join(dir, `pickup.${n}`);
+  let fd: number;
+  try {
+    fd = openSync(file, "wx");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const pid = Number.parseInt(readFileSync(file, "utf8"), 10);
+    if (Number.isInteger(pid) && !isAlive(pid)) {
+      return `run ${id} was claimed by hive resume, pid ${pid}, which ended before it logged its pickup: remove ${file} to pick it up`;
+    }
+    return `run ${id} is being picked up by another hive resume${Number.isInteger(pid) ? `, pid ${pid}` : ""}`;
+  }
+  try {
+    writeSync(fd, `${process.pid}\n`);
+  } finally {
+    closeSync(fd);
+  }
+  return null;
+}
+
 /** Picks the run up and carries it on, and gives hive's exit code: 0 for done, else 1. */
 export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv, output: Output): Promise<number> {
   let events: RunEvent[];
@@ -74,6 +108,12 @@ export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv
   }
 
   const run = { id, dir: runDir(home, id) };
+  const claimed = claimPickup(run.dir, id, events.filter((event) => event.kind === "resumed").length + 1);
+  if (claimed !== null) {
+    output.err(`hive: ${claimed}`);
+    output.err(`hive: run ${id} was not picked up`);
+    return 1;
+  }
   appendEvent(run.dir, { kind: "resumed", at: new Date().toISOString(), pid: process.pid });
   output.err(
     state.stage === null
