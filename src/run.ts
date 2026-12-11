@@ -37,9 +37,14 @@ export interface RunOptions {
 /** How often the log is read for a hand-off while the session runs. */
 export const POLL_MS = 200;
 
-/** The repositories a run prepares, as SPEC §5.1 says: every one not deferred, and each the foreman requires. */
+/**
+ * The repositories a run prepares, as SPEC §5.1 says: every one not deferred,
+ * and each that the foreman, or a worker that runs a stage of the blueprint,
+ * requires.
+ */
 export function preparedRepositories(factory: ResolvedFactory): Repository[] {
-  const required = factory.workers[factory.foreman]!.requiredRepos;
+  const workers = new Set([factory.foreman, ...Object.values(factory.blueprint?.stages ?? {}).map((stage) => stage.worker)]);
+  const required = [...workers].flatMap((worker) => factory.workers[worker]?.requiredRepos ?? []);
   return factory.repositories.filter(
     (repo) =>
       !repo.deferred ||
@@ -64,7 +69,7 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
   const problems: string[] = [];
   let first: string | null = null;
   if (factory.blueprint !== null) {
-    const checked = checkBlueprint(factory.blueprint, factory.foreman);
+    const checked = checkBlueprint(factory.blueprint, factory.foreman, factory.workers);
     if (checked.ok) first = checked.first;
     else problems.push(...checked.reasons.map((reason) => `${treePath}: ${reason}`));
   }
@@ -119,9 +124,18 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
   try {
     const made = makeWorktrees(run, repositories);
     if (made !== null) return failRun(run, output, made);
-    const spec = foremanSpec(factory, run, home, hive);
+    const spec = workerSpec(factory, foreman.name, run, home, hive);
     if (factory.blueprint !== null && first !== null) {
-      ending = await runStages({ run, blueprint: factory.blueprint, first, ask, foreman: foreman.name, spec, env, output });
+      ending = await runStages({
+        run,
+        blueprint: factory.blueprint,
+        first,
+        ask,
+        foreman: foreman.name,
+        spec: (worker) => workerSpec(factory, worker, run, home, hive),
+        env,
+        output,
+      });
     } else {
       output.err(`hive: run ${run.id}: the foreman ${foreman.name} is at work in ${spec.cwd}`);
       const session = startSession({ ...spec, message: ask, stages: false, session: null }, env);
@@ -141,13 +155,18 @@ export interface RunFolder {
   dir: string;
 }
 
-/** What every launch of the foreman's session in the run shares: its folder is the run's work/. */
-export function foremanSpec(factory: ResolvedFactory, run: RunFolder, home: string, hive: string[]) {
-  const foreman = factory.workers[factory.foreman]!;
+/**
+ * What every launch of a worker's session in the run shares, the foreman's or
+ * a child run's: its prompt and model are the worker's, and its folder is the
+ * run's work/.
+ */
+export function workerSpec(factory: ResolvedFactory, name: string, run: RunFolder, home: string, hive: string[]) {
+  const worker = factory.workers[name];
+  if (worker === undefined) throw new Error(`the factory has no worker ${name}`);
   return {
-    prompt: foreman.prompt,
-    model: foreman.harness.model,
-    commands: foreman.commands,
+    prompt: worker.prompt,
+    model: worker.harness.model,
+    commands: worker.commands,
     cwd: path.join(run.dir, "work"),
     run: run.id,
     home,

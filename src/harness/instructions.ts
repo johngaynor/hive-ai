@@ -6,9 +6,15 @@
 // the run can go from it and the outputs it declares, with the block to give.
 // When the worker lists commands under x-hive, the system prompt names them
 // too, as the session may run them.
+// A stage another worker runs is a child run, a fresh session of that worker,
+// given the same general rules, and a message with the stage's part, its
+// inputs, the ask and what the run's stages have handed off. When the run
+// comes back to the foreman, its session is told first what those children
+// handed off.
 
 import { declaresOutputs, stageTargets } from "../handoff.ts";
 import type { BlueprintStage } from "../model.ts";
+import type { HandoffEvent } from "../store/log.ts";
 
 /** The command, as the session's Bash tool may run it. */
 export const HANDOFF_TOOL = "Bash(hive handoff:*)";
@@ -73,8 +79,8 @@ EOF
 hive handoff checks the block and says why when it refuses one: fix what it
 names and run it again. Once it has recorded the stage's hand-off, end your
 turn: hive checks the hand-off against the blueprint, then ends the run, or
-comes back to this session with the message of the stage the run goes to
-next. ${
+moves it to the stage its next names, and comes back to this session with
+that stage's message when this session runs it. ${
     commands.length === 0
       ? `It is the one command you can run, and you can't run it again in a
 stage once it has been recorded.
@@ -136,6 +142,53 @@ ${outputs}
 - summary: what you did, and for failed, why it can't be done.
 
 Give these lines, each once, and no others.`;
+}
+
+/** The ask, as the first message a session gets in a run gives it. */
+export function askPart(ask: string): string {
+  return `The ask:\n\n${ask}`;
+}
+
+/** Each hand-off as a list item: its stage, status and next, its summary, and its outputs when it gives any. */
+function handoffList(handoffs: HandoffEvent[]): string {
+  return handoffs
+    .map((handoff) => {
+      const next = handoff.next ? `, next ${handoff.next}` : "";
+      const outputs = handoff.outputs ? `\n  Outputs: ${handoff.outputs}` : "";
+      return `- The stage ${handoff.stage}, ${handoff.status}${next}: ${handoff.summary}${outputs}`;
+    })
+    .join("\n");
+}
+
+/**
+ * A child run's message: the stage's part, the inputs the stage declares, the
+ * ask, and each hand-off the run has logged before it, with its stage, its
+ * outputs and its summary.
+ */
+export function childMessage(run: string, stage: BlueprintStage, ask: string, handoffs: HandoffEvent[]): string {
+  const parts = [stagePart(run, stage)];
+  const inputs = (stage.inputs ?? "").trim();
+  if (inputs !== "") parts.push(`## The stage's inputs\n\nThe stage ${stage.name} declares its inputs as: ${inputs}`);
+  parts.push(askPart(ask));
+  parts.push(
+    handoffs.length === 0
+      ? "## What the run's stages handed off\n\nNo stage of the run has handed off yet."
+      : `## What the run's stages handed off\n\nThe stages before this one handed off, in order:\n\n${handoffList(handoffs)}`,
+  );
+  return parts.join("\n\n");
+}
+
+/**
+ * What the foreman's session is told first when the run comes back to it: what
+ * the stages other workers ran handed off since it last ran.
+ */
+export function catchUpPart(handoffs: HandoffEvent[]): string {
+  return `# Handed off since this session last ran
+
+While this session waited, other workers ran stages of the run as child runs,
+and handed them off, in order:
+
+${handoffList(handoffs)}`;
 }
 
 /** The worker's prompt, followed by the instructions. */

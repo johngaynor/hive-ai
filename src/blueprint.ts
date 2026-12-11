@@ -1,41 +1,52 @@
 // The blueprint interpreter: a state machine over a blueprint's stages. It
 // works from the resolved model alone. Before anything is made, it checks that
-// it can run the blueprint: stages the foreman runs, with no gates and no
-// nested scope, entered from one stage. Then it enters each stage in turn: it
-// logs the entry, runs the stage in the foreman's session, and reads the
-// stage's hand-off from the log, which hive handoff has checked against the
-// stage's `to` edges and `outputs`. Only then does it log the next stage, from
-// the hand-off's `next`, or end the run: a session never moves a run on its own
-// say. The next stage may be one the run has entered before, or the same one,
-// as when a review sends a change back to its build: the run enters it again,
-// unless it has entered it as many times as the stage's maxEntries, its cap,
-// when the run ends failed instead. As SPEC §5.3 runs a stage whose worker is
-// its scope's inline in that worker's session, the foreman's stages are one
-// Claude Code session, started in the first stage and resumed, with its
-// context, in each after it. A run that hive resume picks up goes on from its
-// log alone: from the move its last hand-off says, or in the foreman's session
-// resumed in the stage it was in.
+// it can run the blueprint: leaf stages, with no gates, entered from one
+// stage, each run by a worker on the claude-code harness. Then it enters each
+// stage in turn: it logs the entry, runs the stage in a session of its worker,
+// and reads the stage's hand-off from the log, which hive handoff has checked
+// against the stage's `to` edges and `outputs`. Only then does it log the next
+// stage, from the hand-off's `next`, or end the run: a session never moves a
+// run on its own say. The next stage may be one the run has entered before, or
+// the same one, as when a review sends a change back to its build: the run
+// enters it again, unless it has entered it as many times as the stage's
+// maxEntries, its cap, when the run ends failed instead. As SPEC §5.3 runs a
+// stage whose worker is its scope's inline in that worker's session, the
+// foreman's stages are one Claude Code session, started in the first stage it
+// runs and resumed, with its context, in each after it. A stage another worker
+// runs is a child run: a fresh session of that worker, given the stage's
+// inputs, the ask and what the run's stages have handed off, whose hand-off
+// moves the run on as any stage's does. The foreman's session, when the run
+// comes back to it, is told first what the children handed off since it last
+// ran. A run that hive resume picks up goes on from its log alone: from the
+// move its last hand-off says, in the foreman's session resumed in the stage
+// it was in, or in a fresh session of the worker whose stage it was in.
 
 import { randomUUID } from "node:crypto";
 import { listed } from "./handoff.ts";
 import { startSession } from "./harness/claude-code.ts";
-import type { SessionExit, SessionSpec } from "./harness/claude-code.ts";
-import { stagePart } from "./harness/instructions.ts";
-import type { BlueprintScope } from "./model.ts";
+import type { SessionExit, SessionId, SessionSpec } from "./harness/claude-code.ts";
+import { askPart, catchUpPart, childMessage, stagePart } from "./harness/instructions.ts";
+import { DEFAULT_HARNESS } from "./loader/resolve.ts";
+import type { BlueprintScope, ResolvedWorker } from "./model.ts";
 import { watchSession } from "./run.ts";
 import type { Ending } from "./run.ts";
 import type { Output } from "./commands/validate.ts";
 import { appendEvent, foldRun, readEvents } from "./store/log.ts";
-import type { RunState } from "./store/log.ts";
+import type { HandoffEvent, RunEvent, RunState } from "./store/log.ts";
 
 /** Where the next stage of a hand-off of `done` is `end`, the run ends. */
 const END = "end";
 
 /**
  * The stage a blueprint's run enters first, or why hive can't run the
- * blueprint yet. Every reason it finds is given.
+ * blueprint yet. Every reason it finds is given. The foreman's own harness is
+ * checked by hive run, which runs it with or without a blueprint.
  */
-export function checkBlueprint(blueprint: BlueprintScope, foreman: string): { ok: true; first: string } | { ok: false; reasons: string[] } {
+export function checkBlueprint(
+  blueprint: BlueprintScope,
+  foreman: string,
+  workers: Record<string, ResolvedWorker>,
+): { ok: true; first: string } | { ok: false; reasons: string[] } {
   const reasons: string[] = [];
   const starts = [...new Set(blueprint.start.map((edge) => edge.stage))];
   if (starts.length > 1) {
@@ -48,9 +59,10 @@ export function checkBlueprint(blueprint: BlueprintScope, foreman: string): { ok
 
   for (const stage of Object.values(blueprint.stages)) {
     if (stage.scope !== null) reasons.push(`the stage ${stage.name} is a nested scope, which hive does not run yet`);
-    if (stage.worker !== foreman) {
+    const harness = workers[stage.worker]?.harness.type;
+    if (stage.worker !== foreman && harness !== DEFAULT_HARNESS) {
       reasons.push(
-        `the stage ${stage.name} is run by ${stage.worker}, not the foreman ${foreman}, and hive does not run a stage as a child run yet`,
+        `the stage ${stage.name} is run by ${stage.worker}, which runs on the ${harness} harness, and hive runs only ${DEFAULT_HARNESS} so far`,
       );
     }
     const gates = Object.keys(stage.gates);
@@ -68,8 +80,8 @@ export interface StagesRun {
   ask: string;
   /** The foreman's name. */
   foreman: string;
-  /** What every launch of the foreman's session shares. */
-  spec: Omit<SessionSpec, "message" | "stages" | "session">;
+  /** What every launch of a worker's session shares, by the worker's name: its prompt and model, and the run's folder. */
+  spec: (worker: string) => Omit<SessionSpec, "message" | "stages" | "session">;
   env: NodeJS.ProcessEnv;
   output: Output;
   /**
@@ -87,18 +99,21 @@ export const PICKED_UP =
 const NO_SESSION: SessionExit = { code: null, signal: null, error: null, passed: null };
 
 /**
- * Runs the blueprint's stages in the foreman's one session, from the first
- * stage, or for a run picked up, from where its log says it is, until a
- * hand-off ends the run, and gives how the last stage's session ended: on a
- * hand-off of `done` with `end` next, on one of `failed`, or with none, or,
- * when the hand-off's next stage has reached its cap, with why the run ends
- * there, or, when hive was sent an interrupt, a terminate or a hangup that it
- * passed on to the session, with that signal as `stopped`, unless the
- * hand-off ended the run. Neither the run's end nor its stop is logged here.
+ * Runs the blueprint's stages, the foreman's in its one session and each
+ * other worker's in a fresh session of that worker, from the first stage, or
+ * for a run picked up, from where its log says it is, until a hand-off ends
+ * the run, and gives how the last stage's session ended: on a hand-off of
+ * `done` with `end` next, on one of `failed`, or with none, or, when the
+ * hand-off's next stage has reached its cap, with why the run ends there, or,
+ * when hive was sent an interrupt, a terminate or a hangup that it passed on
+ * to the session, with that signal as `stopped`, unless the hand-off ended the
+ * run. Neither the run's end nor its stop is logged here.
  */
 export async function runStages(r: StagesRun): Promise<Ending> {
   const at = () => new Date().toISOString();
   const from = r.from;
+  const home = r.spec(r.foreman).home;
+  const events = () => readEvents(home, r.run.id);
   // The foreman's one session: started with its id in the first stage it runs, and resumed by it after.
   const session = from?.session ?? randomUUID();
   let started = from !== undefined && from.session !== null;
@@ -121,29 +136,48 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     const stage = r.blueprint.stages[name];
     if (stage === undefined) throw new Error(`the blueprint has no stage ${name}`);
     if (!pickedUp) appendEvent(r.run.dir, { kind: "stage", at: at(), stage: name });
-    r.output.err(`hive: run ${r.run.id}: the foreman ${r.foreman} is at work on the stage ${name} in ${r.spec.cwd}`);
-    const part = stagePart(r.run.id, stage);
-    // A session that has not started yet is given the ask, and one picked up partway through a stage is told so.
-    const message = !started ? `${part}\n\nThe ask:\n\n${r.ask}` : pickedUp ? `${PICKED_UP}\n\n${part}` : part;
-    const running = startSession(
-      { ...r.spec, message, stages: true, session: { id: session, resume: started } },
-      r.env,
-    );
+    const child = stage.worker !== r.foreman;
+    const spec = r.spec(stage.worker);
+    let message: string;
+    let id: SessionId;
+    if (child) {
+      // A child run is a fresh session, whether the run enters its stage or is picked up in it: one cut off
+      // partway has nothing worth carrying on for another worker's fresh context.
+      r.output.err(`hive: run ${r.run.id}: the worker ${stage.worker} is at work on the stage ${name}, as a child run, in ${spec.cwd}`);
+      message = childMessage(r.run.id, stage, r.ask, handoffs(events()));
+      id = { id: randomUUID(), resume: false };
+    } else {
+      r.output.err(`hive: run ${r.run.id}: the foreman ${r.foreman} is at work on the stage ${name} in ${spec.cwd}`);
+      // What the children handed off since the foreman's session last ran, which it is told first.
+      const caughtUp = childHandoffs(r, events());
+      const parts = [
+        // A session picked up partway through a stage is told so.
+        ...(pickedUp && started ? [PICKED_UP] : []),
+        ...(caughtUp.length > 0 ? [catchUpPart(caughtUp)] : []),
+        stagePart(r.run.id, stage),
+        // A session that has not started yet is given the ask.
+        ...(started ? [] : [askPart(r.ask)]),
+      ];
+      message = parts.join("\n\n");
+      id = { id: session, resume: started };
+    }
+    const running = startSession({ ...spec, message, stages: true, session: id }, r.env);
     appendEvent(r.run.dir, {
       kind: "session",
       at: at(),
-      worker: r.foreman,
-      session,
-      mode: started ? "resumed" : "started",
+      worker: stage.worker,
+      session: id.id,
+      mode: id.resume ? "resumed" : "started",
       pid: running.pid,
     });
-    started = true;
+    if (!child) started = true;
     pickedUp = false;
     const ending = await watchSession(
       running,
-      () => foldRun(r.run.id, readEvents(r.spec.home, r.run.id))?.handoff ?? null,
-      // A session that goes on to another stage is let end its turn, so that its transcript is whole for the resume.
-      (handoff) => moves(handoff.status, handoff.next),
+      () => foldRun(r.run.id, events())?.handoff ?? null,
+      // The foreman's session, when it goes on to another stage, is let end its turn, so that its transcript is
+      // whole for the resume. A child's is resumed by nothing, so it is stopped on its hand-off.
+      (handoff) => !child && moves(handoff.status, handoff.next),
     );
     const { handoff, exit } = ending;
     // A signal hive passed on stopped the session: the run stops with it, unless its hand-off ended the run.
@@ -163,9 +197,24 @@ export async function runStages(r: StagesRun): Promise<Ending> {
  */
 function capReached(r: StagesRun, name: string): string | null {
   const cap = r.blueprint.stages[name]?.maxEntries;
-  const entered = foldRun(r.run.id, readEvents(r.spec.home, r.run.id))?.entries[name] ?? 0;
+  const entered = foldRun(r.run.id, readEvents(r.spec(r.foreman).home, r.run.id))?.entries[name] ?? 0;
   if (cap === undefined || entered < cap) return null;
   return `the stage ${name} has been entered ${entered} ${entered === 1 ? "time" : "times"}, its cap, so the run did not enter it again`;
+}
+
+/** The accepted hand-offs of the run's stages, in the order they were logged. */
+function handoffs(events: RunEvent[]): HandoffEvent[] {
+  return events.filter((event): event is HandoffEvent => event.kind === "handoff" && event.stage !== undefined);
+}
+
+/**
+ * The hand-offs of stages other workers ran, logged since the foreman's
+ * session last started or was resumed, or since the run's start when it has
+ * not run yet.
+ */
+function childHandoffs(r: StagesRun, events: RunEvent[]): HandoffEvent[] {
+  const last = events.findLastIndex((event) => event.kind === "session" && event.worker === r.foreman);
+  return handoffs(events.slice(last + 1)).filter((handoff) => r.blueprint.stages[handoff.stage!]?.worker !== r.foreman);
 }
 
 /** Whether a hand-off moves the run to another stage, rather than ending it. */
