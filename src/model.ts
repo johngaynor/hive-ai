@@ -1,0 +1,117 @@
+// The resolved factory model: one OFS tree as hive works from it, with each
+// worker's settings inherited from workerDefaults as SPEC §4 says. The loader
+// makes it, and everything after the loader reads it, never the tree's files.
+
+export interface ResolvedFactory {
+  name: string;
+  /** `null` when factory.yaml has none. */
+  description: string | null;
+  repositories: Repository[];
+  /** The name of the one worker whose workerRole is foreman. */
+  foreman: string;
+  /** Every worker in workers/, by its name. */
+  workers: Record<string, ResolvedWorker>;
+  /** `null` when factory.yaml declares no blueprint. */
+  blueprint: BlueprintScope | null;
+}
+
+export interface Repository {
+  owner: string;
+  name: string;
+  /** Its own codeForge, or the factory's only one, or `null` when codeForges lists none. */
+  codeForge: string | null;
+  deferred: boolean;
+}
+
+/** A repository a worker needs prepared for every run, as one factory.yaml declares. */
+export interface RequiredRepo {
+  owner: string;
+  name: string;
+  codeForge: string | null;
+}
+
+export interface ResolvedWorker {
+  /** Its folder's name in workers/. */
+  name: string;
+  description: string | null;
+  /** Its workerRole, which is `custom` when it is omitted or `null`. */
+  role: string;
+  /** The body of its worker.md, after the frontmatter. */
+  prompt: string;
+  harness: Harness;
+  /** The runner's name in runners/, or `null` when none is set at any level. */
+  runner: string | null;
+  /** `null` when no policy applies, which allows egress; `{}` denies all non-platform egress. */
+  networkPolicy: NetworkPolicy | null;
+  /** The secret names exposed to its runs; `[]` when none are. */
+  secrets: string[];
+  /** The MCP servers exposed to its runs, by name; `{}` when none are. */
+  mcpServers: Record<string, McpServer>;
+  requiredRepos: RequiredRepo[];
+}
+
+export interface Harness {
+  /** Such as `claude-code`, which `model: <id>` selects. */
+  type: string;
+  /** `""` defers to the harness's own default model. */
+  model: string;
+  reasoningLevel: string | null;
+  auth: HarnessAuth | null;
+}
+
+export type HarnessAuth = { source: "secret"; secretName: string } | { source: "environment" };
+
+export interface NetworkPolicy {
+  allowedHosts?: string[];
+  deniedHosts?: string[];
+}
+
+export interface McpServer {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+}
+
+/** The blueprint's root scope, or a nested scope inside a stage. */
+export interface BlueprintScope {
+  /** The worker that drives the scope. */
+  worker: string;
+  /** The scope's entry edges, in order. */
+  start: BlueprintEdge[];
+  /** The scope's stages by name, in workflow order. */
+  stages: Record<string, BlueprintStage>;
+}
+
+export interface BlueprintStage {
+  name: string;
+  displayName: string | null;
+  description: string | null;
+  worker: string;
+  inputs: string | null;
+  outputs: string | null;
+  /** A leaf stage's prompt, read in from its file when it names one; `null` for a nested scope. */
+  prompt: string | null;
+  /** The file the prompt was read from, from the tree's root, or `null` when it is inline or there is none. */
+  promptFile: string | null;
+  /** A nested scope's start and stages; `null` for a leaf stage. */
+  scope: Omit<BlueprintScope, "worker"> | null;
+  /** The stage's human gates by name, in order. */
+  gates: Record<string, BlueprintGate>;
+  /** The stage's outgoing edges, in order. */
+  to: BlueprintEdge[];
+}
+
+export interface BlueprintEdge {
+  /** A sibling stage's name, or `end`. */
+  stage: string;
+  /** `null` for an unconditional edge, a `to: <stage>`. */
+  when: string | null;
+}
+
+export interface BlueprintGate {
+  when: string | null;
+  prompt: string;
+  outputs: string;
+}
