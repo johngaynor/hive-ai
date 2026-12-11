@@ -42,6 +42,8 @@ export interface Run {
 export interface CliOptions {
   /** Variables set on top of the test's environment; one set to `undefined` is removed. */
   env?: Record<string, string | undefined>;
+  /** What the CLI reads on its stdin; it reads an empty stdin when this is not given. */
+  input?: string;
 }
 
 /** Runs `node src/cli.ts <args>` from the repo's root. */
@@ -54,7 +56,7 @@ export function runCli(args: string[], options: CliOptions = {}): Run {
   const result = spawnSync(
     process.execPath,
     ["--disable-warning=ExperimentalWarning", path.join(REPO, "src", "cli.ts"), ...args],
-    { cwd: REPO, encoding: "utf8", env },
+    { cwd: REPO, encoding: "utf8", env, input: options.input ?? "" },
   );
   return { stdout: result.stdout, stderr: result.stderr, code: result.status };
 }

@@ -1,27 +1,36 @@
 // A run of the foreman on an ask: the first interpreter. It works from the
 // resolved model alone, never the tree's files, and checks everything it can
 // before it makes anything, so that a run it refuses leaves nothing behind.
-// Then it logs the run's start, makes the worktrees, runs the session, and
-// logs the run's end. Until hand-offs come, every run ends as failed.
+// Then it logs the run's start, makes the worktrees, and runs the session,
+// watching the log for its hand-off. It stops the session on the hand-off, and
+// logs the run's end from it: only hive run logs an end, so that a session
+// never moves a run on its own say. A session that exits without a hand-off
+// ends the run as failed.
 
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { checkClone, cloneOf, headCommit, readRepos, repoKey } from "./home.ts";
-import { runSession } from "./harness/claude-code.ts";
+import { startSession } from "./harness/claude-code.ts";
+import type { Session, SessionExit } from "./harness/claude-code.ts";
 import { formatError } from "./commands/validate.ts";
 import type { Output } from "./commands/validate.ts";
 import { readTree } from "./loader/read.ts";
 import { DEFAULT_HARNESS, resolve } from "./loader/resolve.ts";
 import type { Repository, ResolvedFactory } from "./model.ts";
 import { addWorktree } from "./runner/worktree.ts";
-import { appendEvent, makeRun } from "./store/log.ts";
-import type { RunRepository } from "./store/log.ts";
+import { appendEvent, foldRun, makeRun, readEvents } from "./store/log.ts";
+import type { HandoffEvent, RunRepository } from "./store/log.ts";
 
 export interface RunOptions {
   home: string;
   env: NodeJS.ProcessEnv;
   output: Output;
+  /** The command that runs this hive, which the session's `hive` runs: node, its options and the CLI's file. */
+  hive: string[];
 }
+
+/** How often the log is read for a hand-off while the session runs. */
+export const POLL_MS = 200;
 
 /** The repositories a run prepares, as SPEC §5.1 says: every one not deferred, and each the foreman requires. */
 export function preparedRepositories(factory: ResolvedFactory): Repository[] {
@@ -37,7 +46,7 @@ export function preparedRepositories(factory: ResolvedFactory): Repository[] {
 
 /** Runs the tree's foreman on the ask, and gives hive run's exit code. */
 export async function runForeman(treePath: string, ask: string, options: RunOptions): Promise<number> {
-  const { home, env, output } = options;
+  const { home, env, output, hive } = options;
   const result = resolve(readTree(treePath));
   if (!result.ok) {
     for (const error of result.errors) output.err(formatError(error));
@@ -104,7 +113,7 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
   };
 
   // Once the start is logged, the run ends with an end, whatever goes wrong.
-  let exit;
+  let ending: Ending;
   const workDir = path.join(run.dir, "work");
   try {
     mkdirSync(workDir);
@@ -115,12 +124,92 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
       if (!added.ok) return fail(added.message);
     }
     output.err(`hive: run ${run.id}: the foreman ${foreman.name} is at work in ${workDir}`);
-    exit = await runSession({ ask, prompt: foreman.prompt, model: foreman.harness.model, cwd: workDir }, env);
+    const session = startSession(
+      {
+        ask,
+        prompt: foreman.prompt,
+        model: foreman.harness.model,
+        cwd: workDir,
+        run: run.id,
+        home,
+        bin: path.join(run.dir, "bin"),
+        hive,
+      },
+      env,
+    );
+    ending = await watchSession(session, () => foldRun(run.id, readEvents(home, run.id))?.handoff ?? null);
   } catch (error) {
     return fail(`hive could not run the session: ${(error as Error).message}`);
   }
-  if (exit.error !== null) return fail(`the session could not start: ${exit.error}`);
-  return fail("the session exited without a hand-off", exit.code, exit.signal);
+  const { handoff, exit } = ending;
+  if (handoff === null) {
+    if (exit.error !== null) return fail(`the session could not start: ${exit.error}`);
+    return fail("the session exited without a hand-off", exit.code, exit.signal);
+  }
+  appendEvent(run.dir, {
+    kind: "end",
+    at: at(),
+    outcome: handoff.status,
+    reason: `the session handed off ${handoff.status}`,
+    exitCode: null,
+    signal: null,
+  });
+  output.err(`hive: run ${run.id} ${handoff.status}: ${handoff.summary}`);
+  return handoff.status === "done" ? 0 : 1;
+}
+
+/** How a session ended: on the hand-off it gave, or `null` when it gave none, and how it exited. */
+export interface Ending {
+  handoff: HandoffEvent | null;
+  exit: SessionExit;
+}
+
+/**
+ * Reads the run's hand-off every POLL_MS while the session runs, and stops the
+ * session on the first, then waits for it to exit. A session that exits by
+ * itself is checked once more, since it may have handed off just before it
+ * exited, as a session does when its last act is the hand-off.
+ */
+export function watchSession(session: Session, readHandoff: () => HandoffEvent | null): Promise<Ending> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (handoff: HandoffEvent | null, exit: SessionExit) => {
+      settled = true;
+      clearInterval(timer);
+      resolve({ handoff, exit });
+    };
+    const fault = (error: unknown) => {
+      settled = true;
+      clearInterval(timer);
+      session.stop();
+      session.exited.then(() => reject(error), () => reject(error));
+    };
+    const timer = setInterval(() => {
+      if (settled) return;
+      let handoff;
+      try {
+        handoff = readHandoff();
+      } catch (error) {
+        fault(error);
+        return;
+      }
+      if (handoff === null) return;
+      settled = true;
+      clearInterval(timer);
+      session.stop();
+      session.exited.then((exit) => finish(handoff, exit));
+    }, POLL_MS);
+    session.exited.then((exit) => {
+      if (settled) return;
+      try {
+        finish(readHandoff(), exit);
+      } catch (error) {
+        settled = true;
+        clearInterval(timer);
+        reject(error);
+      }
+    });
+  });
 }
 
 /** An end's reason, with how the session ended. */

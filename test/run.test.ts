@@ -89,6 +89,16 @@ function hiveRun(s: Setup, args: string[] = ["Add a footer"]): Run {
   return runCli(["run", s.tree, ...args], { env: s.env });
 }
 
+/** The foreman's prompt, followed by how to hand off: the block's lines and the exact command. */
+function assertHandoffPrompt(arg: string, id: string): void {
+  const option = "--append-system-prompt=";
+  assert.ok(arg.startsWith(`${option}${BODY}\n`), arg);
+  const instructions = arg.slice(option.length + BODY.length);
+  assert.ok(instructions.includes(`hive handoff ${id} <<'EOF'`), instructions);
+  assert.match(instructions, /^status: done$/m);
+  assert.match(instructions, /^summary: /m);
+}
+
 /** The one run in the home's runs folder. */
 function onlyRun(s: Setup): string {
   const runs = readdirSync(path.join(s.home, "runs"));
@@ -118,15 +128,22 @@ for (const row of asks) {
     assert.equal(existsSync(path.join(work, "acme", "wiki")), false);
 
     const argv = readFileSync(path.join(s.record, "argv"), "utf8").split("\0").slice(0, -1);
-    assert.deepEqual(argv, [
-      `--append-system-prompt=${BODY}`,
+    assertHandoffPrompt(argv[0]!, id);
+    assert.deepEqual(argv.slice(1), [
       "--model=claude-test-model",
       "--permission-mode",
       "acceptEdits",
+      "--allowedTools=Bash(hive handoff:*)",
       "-p",
       "--",
       row.ask,
     ]);
+    const vars = readFileSync(path.join(s.record, "env"), "utf8").split("\n");
+    assert.ok(vars.includes(`HIVE_RUN=${id}`));
+    assert.ok(vars.includes(`HIVE_HOME=${s.home}`));
+    // The run's own hive comes first on the session's PATH.
+    const pathVar = vars.find((line) => line.startsWith("PATH="))!.slice("PATH=".length);
+    assert.equal(pathVar.split(":")[0], path.join(s.home, "runs", id, "bin"));
     assert.equal(readFileSync(path.join(s.record, "cwd"), "utf8").trim(), realpathSync(work));
     const claudeVars = readFileSync(path.join(s.record, "env"), "utf8")
       .split("\n")
@@ -210,8 +227,75 @@ test("hive run logs the run's start and its failed end, and hive log prints them
   assert.equal(log.code, 0);
   const lines = log.stdout.trimEnd().split("\n");
   assert.equal(lines.length, 2);
-  assert.match(lines[0]!, /^\S+Z {2}start {2}foreman foreman on "Add a footer", in acme\/shop@[0-9a-f]{7} acme\/docs@[0-9a-f]{7}$/);
-  assert.match(lines[1]!, /^\S+Z {2}end {4}failed: the session exited without a hand-off \(exit code 3\)$/);
+  assert.match(lines[0]!, /^\S+Z {2}start {4}foreman foreman on "Add a footer", in acme\/shop@[0-9a-f]{7} acme\/docs@[0-9a-f]{7}$/);
+  assert.match(lines[1]!, /^\S+Z {2}end {6}failed: the session exited without a hand-off \(exit code 3\)$/);
+});
+
+const handoffs: { name: string; status: "done" | "failed"; code: number; after: "wait" | "exit" }[] = [
+  { name: "a hand-off of done stops the session", status: "done", code: 0, after: "wait" },
+  { name: "a hand-off of failed stops the session", status: "failed", code: 1, after: "wait" },
+  // A session whose last act is its hand-off exits before hive run reads the log again.
+  { name: "a hand-off just before the session exits counts", status: "done", code: 0, after: "exit" },
+];
+
+for (const row of handoffs) {
+  test(`${row.name}, and hive run ends the run as ${row.status}`, (t) => {
+    const s = setup(t);
+    s.env.FAKE_CLAUDE_BLOCK = `status: ${row.status}\nsummary: Added the footer.`;
+    s.env.FAKE_CLAUDE_AFTER_HANDOFF = row.after;
+    const run = hiveRun(s);
+    const id = onlyRun(s);
+    assert.equal(run.code, row.code, run.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
+    assert.match(readFileSync(path.join(s.record, "handoff"), "utf8"), /recorded the hand-off/);
+    if (row.after === "wait") {
+      // hive run stopped the session, which was still waiting.
+      assert.equal(readFileSync(path.join(s.record, "stopped"), "utf8").trim(), "TERM");
+    }
+    assert.match(run.stderr, new RegExp(`run ${id} ${row.status}: Added the footer\\.`));
+
+    const argv = readFileSync(path.join(s.record, "argv"), "utf8").split("\0").slice(0, -1);
+    assertHandoffPrompt(argv[0]!, id);
+    assert.ok(argv.includes("--allowedTools=Bash(hive handoff:*)"));
+
+    const text = readFileSync(path.join(s.home, "runs", id, "log.jsonl"), "utf8");
+    const events = text.trimEnd().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(
+      events.map((event) => event.kind),
+      ["start", "handoff", "end"],
+    );
+    assert.deepEqual(
+      { status: events[1].status, summary: events[1].summary },
+      { status: row.status, summary: "Added the footer." },
+    );
+    assert.equal(events[2].outcome, row.status);
+    // What was logged before the hand-off is still there, byte for byte: later events are only appended.
+    const before = readFileSync(path.join(s.record, "log-before"), "utf8");
+    assert.notEqual(before, "");
+    assert.ok(text.startsWith(before));
+
+    const log = runCli(["log", id], { env: s.env });
+    assert.equal(log.code, 0, log.stderr);
+    const lines = log.stdout.trimEnd().split("\n");
+    assert.equal(lines.length, 3);
+    assert.match(lines[0]!, /^\S+Z {2}start {4}foreman foreman on "Add a footer"/);
+    assert.match(lines[1]!, new RegExp(`^\\S+Z {2}handoff {2}${row.status}: Added the footer\\.$`));
+    assert.match(lines[2]!, new RegExp(`^\\S+Z {2}end {6}${row.status}: the session handed off ${row.status}$`));
+  });
+}
+
+test("hive log prints a refused hand-off with its reasons", (t) => {
+  const s = setup(t);
+  s.env.FAKE_CLAUDE_BLOCK = "status: finished\nsummary: Added the footer.";
+  const run = hiveRun(s);
+  // The fake stops at the refusal, so the session exits without a hand-off.
+  assert.equal(run.code, 1);
+  const id = onlyRun(s);
+  assert.match(readFileSync(path.join(s.record, "handoff"), "utf8"), /the hand-off was not recorded/);
+  const log = runCli(["log", id], { env: s.env });
+  const lines = log.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 3);
+  assert.match(lines[1]!, /^\S+Z {2}refused {2}status is finished, and must be done or failed$/);
+  assert.match(lines[2]!, /^\S+Z {2}end {6}failed: the session exited without a hand-off \(exit code 1\)$/);
 });
 
 for (const id of ["20990101T000000Z-abcd", "../runs"]) {

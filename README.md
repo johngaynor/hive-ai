@@ -7,7 +7,8 @@ blueprint stages, gates and runners are. OFS leaves the running to a runtime,
 and hive is that runtime.
 
 So far, the `hive` command checks a tree, prints the factory model it
-resolves to, and runs the tree's foreman on an ask, on this machine.
+resolves to, and runs the tree's foreman on an ask, on this machine, until
+the foreman hands off how its work ended.
 
 ## Install
 
@@ -97,7 +98,7 @@ the foreman in `work/` as a headless Claude Code session, with no one typing
 in it:
 
 ```sh
-claude --append-system-prompt=<the foreman's prompt> --model=<its model> --permission-mode acceptEdits -p -- <ask>
+claude --append-system-prompt=<the foreman's prompt and how to hand off> --model=<its model> --permission-mode acceptEdits --allowedTools='Bash(hive handoff:*)' -p -- <ask>
 ```
 
 `--model` is left out when the foreman's model is `""`, which leaves it to
@@ -105,17 +106,47 @@ Claude Code. The ask comes after `--`, so an ask that starts with `-` is still
 the ask. To give `hive run` one, put `--` before it too, as in `hive run
 <tree> -- "- Add a footer"`. `acceptEdits` lets the session edit files, but
 asks before it runs a command, which a session no one is watching can't
-answer. The session runs without the variables a Claude Code session sets on
+answer, but for `hive handoff`, the one command `--allowedTools` lets it run.
+The session runs without the variables a Claude Code session sets on
 the commands it runs, such as `CLAUDECODE` and `CLAUDE_CODE_CHILD_SESSION`, so
 that a run started from inside Claude Code is a session of its own, and not
 taken for that session's child. Every other variable stays, Claude Code's own
 settings among them, such as `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`
 and `CLAUDE_CODE_USE_BEDROCK`. `HIVE_CLAUDE` names the command, which is
-`claude` unless it is set.
+`claude` unless it is set. The session also has `HIVE_RUN`, the run's id,
+and `HIVE_HOME`, as an absolute path, and the run's `bin/` comes first on its
+`PATH`, with a `hive` there that runs this same hive.
 
-When the session exits, `hive run` logs the run's end. A session can't hand
-off its outcome yet, so every run ends as failed, and `hive run` exits 1. The
+The foreman's prompt is followed by how to hand off, with `hive handoff`, as
+below. `hive run` reads the run's log while the session runs, and on the
+session's hand-off it stops the session, with `SIGTERM`, then `SIGKILL` if it
+has not exited 5 seconds later. Then it logs the run's end, as done or failed
+as the hand-off says, and exits 0 for done and 1 for failed. Only `hive run`
+logs an end: a session never moves a run on its own say. When the session
+exits without a hand-off, `hive run` ends the run as failed, and exits 1. The
 worktrees are kept.
+
+## Hand off a run's outcome
+
+```sh
+hive handoff 20261211T055237Z-a1b2 <<'EOF'
+status: done
+summary: Added a section on installing to the README.
+EOF
+```
+
+`hive handoff <run>` records how the run's session says its work ended, from
+the block of `key: value` lines on its stdin, one value on each line. Its
+lines are:
+
+- `status`: `done` when the ask is done, or `failed` when it can't be.
+- `summary`: what the session did.
+
+Both are needed, each once, and no other line is. `hive handoff` refuses a
+block that is not so, and a run that does not exist, has ended or has handed
+off already. It says why, logs the refusal in the run's log when there is
+one, and exits 1, and the refusal is no outcome of the run's. It exits 0 when
+it has recorded the hand-off.
 
 ## Read what a run did
 
@@ -124,8 +155,9 @@ hive log 20261211T055237Z-a1b2
 ```
 
 `hive log <run>` prints each event of the run in the order it was logged, one
-line each: its time, its kind and what happened. The log is append-only, and
-a run's state is folded from it.
+line each: its time, its kind and what happened: the run's start, its
+hand-off with its status and summary, a refused hand-off with its reasons,
+and its end. The log is append-only, and a run's state is folded from it.
 
 ## Develop
 

@@ -18,8 +18,9 @@ the `hive` command as its entry point (`src/cli.ts`).
   `prepare`.
 - **Run without installing:** `node src/cli.ts validate examples/minimal`, or
   `node src/cli.ts resolve examples/minimal`. Commands that keep state, such
-  as `hive repo set` and `hive run`, keep it in `HIVE_HOME`: set it to a temp
-  folder to try them without touching `~/.hive`.
+  as `hive repo set`, `hive run` and `hive handoff`, keep it in
+  `HIVE_HOME`: set it to a temp folder to try them without touching
+  `~/.hive`.
 
 The pull request check is the `tests` job of `.github/workflows/tests.yml`,
 which runs `npm ci`, the type check and the whole suite on Node 24.
@@ -34,9 +35,10 @@ An area is one file, `test/<area>.test.ts`, run with
 | `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate`, `resolve` and `run` |
 | `src/model.ts` | `resolve` and `run` |
 | `src/commands/resolve.ts` | `resolve` |
-| `src/cli.ts` | `validate`, `resolve`, `repo`, `run` and `install` |
+| `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `handoff` and `install` |
 | `src/home.ts`, `src/commands/repo.ts` | `repo` and `run` |
-| `src/run.ts`, `src/store/**`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run` |
+| `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff` and `run` |
+| `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run` |
 | `test/<area>.test.ts` | that area |
 | `test/helpers.ts`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `schemas/**`, `.github/workflows/**` | the whole suite |
 | `README.md`, `CLAUDE.md`, `justfile`, `.gitignore` | nothing |
