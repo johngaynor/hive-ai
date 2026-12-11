@@ -42,38 +42,40 @@ export function claudeArgs(spec: Omit<SessionSpec, "cwd">): string[] {
 }
 
 /**
- * Claude Code's own settings for how it signs in, which provider it uses and
- * where its folder is. They say nothing of the session that starts hive, so
- * they stay.
+ * The variables a Claude Code session sets on the commands it runs, which mark
+ * them as its own: by their whole name, or by a prefix for a family of them.
  */
-const KEPT_CLAUDE_VARIABLES = new Set([
-  "CLAUDE_CONFIG_DIR",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
-  "CLAUDE_CODE_USE_BEDROCK",
-  "CLAUDE_CODE_USE_VERTEX",
-  "CLAUDE_CODE_USE_FOUNDRY",
-  "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
-  "CLAUDE_CODE_SKIP_VERTEX_AUTH",
-  "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
-  "CLAUDE_CODE_CLIENT_CERT",
-  "CLAUDE_CODE_CLIENT_KEY",
-  "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+const SESSION_MARKERS = new Set([
+  "CLAUDECODE",
+  "CLAUDE_PID",
+  "CLAUDE_EFFORT",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_EXECPATH",
+  "CLAUDE_CODE_AGENT",
+  "CLAUDE_CODE_SSE_PORT",
 ]);
+const SESSION_MARKER_PREFIXES = [
+  "CLAUDE_CODE_SESSION_",
+  "CLAUDE_CODE_CHILD_",
+  "CLAUDE_CODE_MESSAGING_",
+  "CLAUDE_CODE_STARTER_",
+];
+
+export function isSessionMarker(name: string): boolean {
+  return SESSION_MARKERS.has(name) || SESSION_MARKER_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
 
 /**
- * The environment without the variables whose names start with CLAUDE, but
- * for Claude Code's sign-in, provider and folder settings, as ocnus's
- * without_claude_session keeps CLAUDE_CONFIG_DIR. A Claude Code session marks
- * the commands it runs with many such variables, as CLAUDECODE and
- * CLAUDE_CODE_CHILD_SESSION, and more come with new versions, so a session
- * started from inside one would take itself for that session's child. Every
- * CLAUDE variable goes but those kept, so that a marker added later goes too.
+ * The environment without the variables that mark a Claude Code session's
+ * commands, so that a session hive starts from inside one is a session of its
+ * own, not taken for that session's child. Every other variable stays,
+ * Claude Code's own settings among them, such as how it signs in
+ * (CLAUDE_CODE_OAUTH_TOKEN), its provider (CLAUDE_CODE_USE_BEDROCK) and its
+ * folder (CLAUDE_CONFIG_DIR): a run that lost them would fail wherever it was
+ * started, while a marker matters only to a run started from inside a session.
  */
 export function sessionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(
-    Object.entries(env).filter(([name]) => KEPT_CLAUDE_VARIABLES.has(name) || !name.startsWith("CLAUDE")),
-  );
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !isSessionMarker(name)));
 }
 
 /** The command to run: HIVE_CLAUDE, or `claude`. */

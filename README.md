@@ -102,16 +102,16 @@ claude --append-system-prompt=<the foreman's prompt> --model=<its model> --permi
 
 `--model` is left out when the foreman's model is `""`, which leaves it to
 Claude Code. The ask comes after `--`, so an ask that starts with `-` is still
-the ask. To give `hive run` one, put `--` before it too, as in
-`hive run <tree> -- "- Add a footer"`. `acceptEdits` lets the session edit files, but asks before it
-runs a command, which a session no one is watching can't answer. The session
-runs without the variables whose names start with `CLAUDE`, so that a run
-started from inside Claude Code is a session of its own, and not taken for
-that session's child. Claude Code's own settings for its folder, how it signs
-in and its provider stay: `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`,
-`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and the like, as
-`src/harness/claude-code.ts` lists them. `HIVE_CLAUDE` names the command, which is `claude` unless
-it is set.
+the ask. To give `hive run` one, put `--` before it too, as in `hive run
+<tree> -- "- Add a footer"`. `acceptEdits` lets the session edit files, but
+asks before it runs a command, which a session no one is watching can't
+answer. The session runs without the variables a Claude Code session sets on
+the commands it runs, such as `CLAUDECODE` and `CLAUDE_CODE_CHILD_SESSION`, so
+that a run started from inside Claude Code is a session of its own, and not
+taken for that session's child. Every other variable stays, Claude Code's own
+settings among them, such as `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`
+and `CLAUDE_CODE_USE_BEDROCK`. `HIVE_CLAUDE` names the command, which is
+`claude` unless it is set.
 
 When the session exits, `hive run` logs the run's end. A session can't hand
 off its outcome yet, so every run ends as failed, and `hive run` exits 1. The

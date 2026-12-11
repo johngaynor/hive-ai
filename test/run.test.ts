@@ -64,10 +64,13 @@ function setup(t: TestContext, files: TreeFiles = {}, unset: string[] = []): Set
     CLAUDECODE: "1",
     CLAUDE_CODE_ENTRYPOINT: "cli",
     CLAUDE_CODE_CHILD_SESSION: "1",
-    // Claude Code's own settings for its folder, how it signs in and its provider.
+    CLAUDE_CODE_SESSION_ID: "parent",
+    CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/parent.sock",
+    // Claude Code's own settings, such as its folder, how it signs in and its provider.
     CLAUDE_CONFIG_DIR: "/claude/config",
-    CLAUDE_CODE_OAUTH_TOKEN: "token",
-    CLAUDE_CODE_USE_BEDROCK: "1",
+    CLAUDE_CODE_OAUTH_TOKEN_FILE: "/claude/token",
+    CLAUDE_CODE_USE_MANTLE: "1",
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS: "8000",
   };
   for (const [name, clone] of Object.entries(clones)) {
     if (unset.includes(name)) continue;
@@ -125,10 +128,11 @@ for (const row of asks) {
       .split("\n")
       .filter((line) => line.startsWith("CLAUDE"))
       .sort();
-    // The session's markers go; Claude Code's folder, sign-in and provider settings stay.
+    // The markers of the session that started hive go; Claude Code's own settings stay.
     assert.deepEqual(claudeVars, [
-      "CLAUDE_CODE_OAUTH_TOKEN=token",
-      "CLAUDE_CODE_USE_BEDROCK=1",
+      "CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000",
+      "CLAUDE_CODE_OAUTH_TOKEN_FILE=/claude/token",
+      "CLAUDE_CODE_USE_MANTLE=1",
       "CLAUDE_CONFIG_DIR=/claude/config",
     ]);
   });
