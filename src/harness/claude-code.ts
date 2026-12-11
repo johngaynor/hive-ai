@@ -1,16 +1,27 @@
 // The Claude Code harness: runs a worker as a headless `claude -p` session,
-// with no one typing in it, and waits for it to exit.
+// with no one typing in it, tells it how to hand off, and stops it.
 
 import { spawn } from "node:child_process";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { HANDOFF_TOOL, withHandoffInstructions } from "./instructions.ts";
 
 export interface SessionSpec {
   ask: string;
-  /** The worker's prompt, added to Claude Code's own system prompt. */
+  /** The worker's prompt, added to Claude Code's own system prompt, with how to hand off after it. */
   prompt: string;
   /** `""` leaves the model to Claude Code. */
   model: string;
   /** The folder the session works in. */
   cwd: string;
+  /** The run's id, which the session hands off to. */
+  run: string;
+  /** Hive's home, as an absolute path. */
+  home: string;
+  /** The folder the `hive` shim is written to, put first on the session's PATH. */
+  bin: string;
+  /** The command that runs this hive, as the shim runs it: node, its options and the CLI's file. */
+  hive: string[];
 }
 
 export interface SessionExit {
@@ -27,14 +38,15 @@ export interface SessionExit {
  * ask holds is read as an option, as an ask such as `--help` would be.
  * acceptEdits lets the session edit files without asking, but not run any
  * command: bypassPermissions would let a session nobody watches run anything
- * on this machine.
+ * on this machine. The one command it may run is hive handoff.
  */
-export function claudeArgs(spec: Omit<SessionSpec, "cwd">): string[] {
+export function claudeArgs(spec: Pick<SessionSpec, "ask" | "prompt" | "model" | "run">): string[] {
   return [
-    `--append-system-prompt=${spec.prompt}`,
+    `--append-system-prompt=${withHandoffInstructions(spec.prompt, spec.run)}`,
     ...(spec.model === "" ? [] : [`--model=${spec.model}`]),
     "--permission-mode",
     "acceptEdits",
+    `--allowedTools=${HANDOFF_TOOL}`,
     "-p",
     "--",
     spec.ask,
@@ -82,30 +94,76 @@ export function sessionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !isSessionMarker(name)));
 }
 
+/**
+ * The session's environment: `env` without a session's markers, with the run
+ * and hive's home set, and the shim's folder first on PATH. HIVE_HOME is set
+ * as an absolute path, since the session works in another folder, where a
+ * relative one would name another home.
+ */
+export function sessionEnvFor(spec: Pick<SessionSpec, "run" | "home" | "bin">, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const vars = sessionEnv(env);
+  const pathVar = vars.PATH;
+  return {
+    ...vars,
+    HIVE_RUN: spec.run,
+    HIVE_HOME: spec.home,
+    PATH: pathVar === undefined || pathVar === "" ? spec.bin : `${spec.bin}${path.delimiter}${pathVar}`,
+  };
+}
+
+/** A word the shell reads as it is, whatever it holds. */
+function shellQuote(word: string): string {
+  return `'${word.replaceAll("'", `'\\''`)}'`;
+}
+
+/** Writes `<bin>/hive`, which runs this same hive, whichever hive is on PATH. */
+export function writeShim(bin: string, hive: string[]): void {
+  mkdirSync(bin, { recursive: true });
+  const file = path.join(bin, "hive");
+  writeFileSync(file, `#!/bin/sh\nexec ${hive.map(shellQuote).join(" ")} "$@"\n`);
+  chmodSync(file, 0o755);
+}
+
 /** The command to run: HIVE_CLAUDE, or `claude`. */
 export function claudeCommand(env: NodeJS.ProcessEnv): string {
   const set = env.HIVE_CLAUDE;
   return set === undefined || set === "" ? "claude" : set;
 }
 
+/** How long a session has to exit on SIGTERM before it is sent SIGKILL. */
+export const STOP_GRACE_MS = 5000;
+
+export interface Session {
+  /** Resolves when the session has exited, or could not start. */
+  exited: Promise<SessionExit>;
+  /** Stops the session: SIGTERM, then SIGKILL if it has not exited STOP_GRACE_MS later. */
+  stop(): void;
+}
+
 /**
- * Runs the session with hive's own stdin, stdout and stderr, and resolves when
- * it exits. While it runs, an interrupt or a terminate is passed on to it
- * rather than ending hive, so that hive is still there to log the run's end.
+ * Starts the session with hive's own stdin, stdout and stderr. While it runs,
+ * an interrupt or a terminate is passed on to it rather than ending hive, so
+ * that hive is still there to log the run's end.
  */
-export function runSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Promise<SessionExit> {
-  return new Promise((resolve) => {
-    const child = spawn(claudeCommand(env), claudeArgs(spec), {
-      cwd: spec.cwd,
-      env: sessionEnv(env),
-      stdio: "inherit",
-    });
+export function startSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Session {
+  writeShim(spec.bin, spec.hive);
+  const child = spawn(claudeCommand(env), claudeArgs(spec), {
+    cwd: spec.cwd,
+    env: sessionEnvFor(spec, env),
+    stdio: "inherit",
+  });
+  let ended = false;
+  let killTimer: NodeJS.Timeout | undefined;
+  const exited = new Promise<SessionExit>((resolve) => {
     const pass = (signal: NodeJS.Signals) => () => child.kill(signal);
     const onInt = pass("SIGINT");
     const onTerm = pass("SIGTERM");
     process.on("SIGINT", onInt);
     process.on("SIGTERM", onTerm);
     const done = (exit: SessionExit) => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(killTimer);
       process.off("SIGINT", onInt);
       process.off("SIGTERM", onTerm);
       resolve(exit);
@@ -113,4 +171,12 @@ export function runSession(spec: SessionSpec, env: NodeJS.ProcessEnv): Promise<S
     child.on("error", (error) => done({ code: null, signal: null, error: error.message }));
     child.on("exit", (code, signal) => done({ code, signal, error: null }));
   });
+  const stop = () => {
+    if (ended || killTimer !== undefined) return;
+    child.kill("SIGTERM");
+    killTimer = setTimeout(() => {
+      if (!ended) child.kill("SIGKILL");
+    }, STOP_GRACE_MS);
+  };
+  return { exited, stop };
 }

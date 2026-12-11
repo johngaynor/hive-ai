@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // The hive command.
 
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { runHandoff } from "./commands/handoff.ts";
 import { runLog } from "./commands/log.ts";
 import { runRepoSet } from "./commands/repo.ts";
 import { runResolve } from "./commands/resolve.ts";
@@ -19,6 +21,7 @@ Commands:
   repo set <owner/name> <path>
                     Record the local clone a repository's worktrees are made from
   run <tree> <ask>  Run the tree's foreman on the ask, in worktrees, as a headless Claude Code session
+  handoff <run>     Record how a run's session says its work ended, from a block on stdin
   log <run>         Print what a run did, in order
 
 Hive keeps what belongs to this machine in HIVE_HOME, or ~/.hive.
@@ -74,8 +77,30 @@ prepares are each one not deferred, and each the foreman's requiredRepos
 names. Put -- before an ask that starts with -, as in
 hive run <tree> -- "- Add a footer".
 
-When the session exits, it logs the run's end. The session can't hand off
-yet, so the end is failed, and hive run exits 1. It exits 2 on a usage error.
+The session is told how to hand off with hive handoff, the one command it
+may run. On its hand-off, hive run stops the session and logs the run's end,
+as done or failed as the hand-off says, and exits 0 for done and 1 for
+failed. A session that exits without a hand-off ends the run as failed, and
+hive run exits 1. It exits 2 on a usage error.
+`;
+
+const HANDOFF_HELP = `Usage: hive handoff <run> <<'EOF'
+status: done
+summary: <what the session did>
+EOF
+
+Records how the session of the run <run> in HIVE_HOME/runs/ says its work
+ended, from the block of key: value lines on its stdin, one value on each
+line. status is done or failed, and summary says what the session did. Both
+are needed, each once, and no other line is.
+
+It refuses a block that is not so, and a run that does not exist, has ended
+or has handed off already, and says why. A refusal is logged in the run's
+log, when there is one, and is no outcome of the run's. hive run, not hive
+handoff, ends the run once it sees the hand-off.
+
+Exits 0 when the hand-off is recorded, 1 when it is refused, and 2 on a usage
+error.
 `;
 
 const LOG_HELP = `Usage: hive log <run>
@@ -146,6 +171,13 @@ async function main(argv: string[]): Promise<number> {
       if (rest.length !== 2) return usage("run takes one tree and one ask", RUN_HELP);
       if (rest[1]!.trim() === "") return usage("the ask is empty", RUN_HELP);
       return runRun(rest[0]!, rest[1]!, hiveHome(), process.env, { out, err });
+    case "handoff":
+      if (help) {
+        process.stdout.write(HANDOFF_HELP);
+        return 0;
+      }
+      if (rest.length !== 1) return usage("handoff takes one run, and the block on stdin", HANDOFF_HELP);
+      return runHandoff(rest[0]!, readFileSync(0, "utf8"), hiveHome(), { out, err });
     case "log":
       if (help) {
         process.stdout.write(LOG_HELP);

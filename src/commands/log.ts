@@ -20,14 +20,19 @@ export function runLog(id: string, home: string, output: Output): number {
   return 0;
 }
 
-/** `<time>  <kind>  <what happened>`. */
+/** `<time>  <kind>  <what happened>`, with the kinds padded to one width. */
 export function formatEvent(event: RunEvent): string {
+  const line = (what: string) => `${event.at}  ${event.kind.padEnd(7)}  ${what}`;
   switch (event.kind) {
     case "start": {
       const repos = event.repositories.map((repo) => `${repo.owner}/${repo.name}@${repo.commit.slice(0, 7)}`);
-      return `${event.at}  start  foreman ${event.factory.foreman} on ${JSON.stringify(event.ask)}, in ${repos.join(" ") || "no repository"}`;
+      return line(`foreman ${event.factory.foreman} on ${JSON.stringify(event.ask)}, in ${repos.join(" ") || "no repository"}`);
     }
+    case "handoff":
+      return line(`${event.status}: ${event.summary}`);
+    case "refused":
+      return line(event.reasons.join("; "));
     case "end":
-      return `${event.at}  end    ${event.outcome}: ${describeEnd(event.reason, event.exitCode, event.signal)}`;
+      return line(`${event.outcome}: ${describeEnd(event.reason, event.exitCode, event.signal)}`);
   }
 }
