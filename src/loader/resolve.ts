@@ -33,7 +33,9 @@ import type {
   BlueprintGate,
   BlueprintScope,
   BlueprintStage,
+  Deliver,
   EdgeAnswer,
+  ForgeEvent,
   Harness,
   HarnessAuth,
   McpServer,
@@ -172,6 +174,8 @@ interface RawFactory {
 /** Hive's own keys on a blueprint or a stage, which validation has checked. */
 interface RawHive {
   maxEntries?: number;
+  /** On a stage alone. */
+  deliver?: Deliver;
 }
 
 interface RawScope {
@@ -297,6 +301,7 @@ function scopeOf(root: string, scope: RawScope, maxEntries: number, errors: Tree
       gates: Object.fromEntries(gates),
       to: edgesOf(stage.to),
       maxEntries: stage["x-hive"]?.maxEntries ?? maxEntries,
+      deliver: stage["x-hive"]?.deliver ?? null,
     };
     stages.push([name, resolved]);
   }
@@ -304,8 +309,19 @@ function scopeOf(root: string, scope: RawScope, maxEntries: number, errors: Tree
 }
 
 function edgesOf(to: RawEdges): BlueprintEdge[] {
-  if (typeof to === "string") return [{ stage: to, when: null, answer: null }];
-  return to.map((edge) => ({ stage: edge.stage, when: edge.when, answer: answerOf(edge["x-hive"]) }));
+  if (typeof to === "string") return [{ stage: to, when: null, answer: null, forge: null }];
+  return to.map((edge) => ({ stage: edge.stage, when: edge.when, answer: answerOf(edge["x-hive"]), forge: forgeOf(edge["x-hive"]) }));
+}
+
+/**
+ * An edge's `x-hive.forge`, the forge's events that take it, or `null` when
+ * its x-hive gives none. Validation has checked that it is a list of distinct
+ * events.
+ */
+function forgeOf(hive: unknown): ForgeEvent[] | null {
+  if (typeof hive !== "object" || hive === null || !Object.hasOwn(hive, "forge")) return null;
+  const forge = (hive as { forge: unknown }).forge;
+  return Array.isArray(forge) ? forge.map((event) => String(event) as ForgeEvent) : null;
 }
 
 /**

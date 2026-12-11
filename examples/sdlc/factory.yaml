@@ -2,8 +2,10 @@ schemaVersion: "0.1"
 name: SDLC factory
 description: >-
   Ocnus's own flow as a blueprint: define what is wanted, plan how, have a
-  human approve the plan, build it, and review it with fresh eyes, which may
-  send the change back to build.
+  human approve the plan, build it, review it with fresh eyes, which may
+  send the change back to build, and put it up as a pull request.
+# The pull request goes up on GitHub, where each repository is.
+codeForges: [github]
 repositories:
   - owner: johngaynor
     name: hive-ai
@@ -83,5 +85,46 @@ blueprint:
       to:
         - stage: build
           when: A Done when item is not met, or a defect must be fixed before the change can pass.
-        - stage: end
+        - stage: deliver
           when: Every Done when item is met, and no defect must be fixed.
+    deliver:
+      displayName: Deliver
+      description: >-
+        Puts the change up as a pull request into each changed repository's
+        default branch, and waits for its checks and its merge.
+      worker: foreman
+      # Hive runs this stage itself, with no session: it commits the change,
+      # pushes the run's branch and opens the pull request. The worker and the
+      # prompt are there because OFS asks every leaf stage for them.
+      prompt: >-
+        Put the run's change up for a human to merge: commit it on the run's
+        branch in each repository that changed, push the branch, and open a
+        pull request into the repository's default branch that names the ask
+        and says what each stage handed off.
+      outputs: The pull request opened in each repository that changed.
+      x-hive:
+        deliver: pull-request
+      # The gate's answers say what became of the pull requests. Changes, a
+      # human's ask for more work, sends the change back to build with what
+      # they said.
+      gates:
+        merge:
+          prompt: >-
+            Read the pull requests. Merge them, close them, or say what to
+            change.
+          outputs: merged, closed, or changes with what to change
+          x-hive:
+            answers: [merged, closed, changes]
+      to:
+        - stage: build
+          when: A check failed on a pull request, or it conflicts with its default branch.
+          x-hive: { forge: [check-failed, conflict] }
+        - stage: build
+          when: The human asks for changes to the pull requests.
+          x-hive: { answer: { merge: changes } }
+        - stage: end
+          when: The pull requests are merged.
+          x-hive: { answer: { merge: merged } }
+        - stage: end
+          when: The pull requests are closed without merging.
+          x-hive: { answer: { merge: closed } }

@@ -103,6 +103,9 @@ function doing(state: RunState): string {
     const where = state.stage === null ? "before its first stage" : `at the stage ${state.stage}`;
     return `it stopped ${where}, for hive resume to pick up`;
   }
+  if (state.checking !== null) {
+    return `it waits at the stage ${state.checking.stage} for the checks of its pull requests, ${listed(state.checking.pulls.map((pull) => pull.url))}`;
+  }
   if (state.stage === null) return "it has not entered a stage of a blueprint";
   if (state.answer !== null) return `its answer to the gate ${state.answer.gate} is logged, and it goes on from the stage ${state.stage}`;
   return `it is at work on the stage ${state.stage}`;

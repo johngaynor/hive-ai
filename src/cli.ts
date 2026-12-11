@@ -152,6 +152,27 @@ at which stage and gate, what the gate asks and how to answer it, and exits
 carries it on: an answer an edge names takes that edge, and no other gate of
 the stage is asked; any other answer passes its gate, to the next open gate,
 or once each is answered, to the stage the hand-off named.
+
+A stage marked x-hive: { deliver: pull-request } is a delivery stage, which
+hive runs itself, with no session. In each repository whose worktree
+changed, it commits the change on the run's branch, pushes the branch to the
+clone's origin, never forced, and opens a pull request into the default
+branch the run's branch was cut from, with gh, which HIVE_GH names, and
+which is gh unless it is set. A repository with no change gets none, and a
+run with no change anywhere ends failed. hive run then says that the run
+waits for the checks of its pull requests, naming each, and exits 3, with
+nothing of the run left running. The stage has one gate, with no when,
+whose x-hive answers list merged and closed, an edge for each answer, with
+merged's to end, and an edge to a stage for each of check-failed and
+conflict, named under the edge's x-hive: forge. It has no other edge. A run
+whose blueprint has a delivery stage starts nothing, and names the
+repository, when a repository it prepares is not on github, when its clone's
+origin does not name it as github.com/<owner>/<name>, and when gh is not
+signed in.
+
+Exits 0 when the run ends done, 1 when it ends failed or stops, 3 when it
+waits at a gate or for the checks of its pull requests, and 2 on a usage
+error.
 `;
 
 const RESUME_HELP = `Usage: hive resume <run>
@@ -176,7 +197,8 @@ logged, it puts at the gate, and exits 3, and one whose answer was logged
 but which did not go on, as when hive answer was killed, it carries on.
 
 It refuses, says why, and changes nothing, for a run that does not exist,
-has ended, has no blueprint, waits at a gate for hive answer, or is still
+has ended, has no blueprint, waits at a gate for hive answer, waits for the
+checks of its delivery stage's pull requests, or is still
 running: one whose hive, or whose last session, the foreman's or a child
 run's, has a pid that is still
 running. A pid another process
@@ -220,9 +242,11 @@ its next gate, and 2 on a usage error.
 const WAITING_HELP = `Usage: hive waiting
 
 Lists each run in HIVE_HOME/runs/ that waits at a gate for a human's
-answer, oldest first, by when its gate was logged: the run, its stage and
-gate, what the gate asks, what the stage returned as its outputs, the
-answers the gate takes, and the hive answer command that answers it. Says
+answer, or for the checks of its delivery stage's pull requests, oldest
+first, by when its gate or its pull requests were logged. For a gate: the
+run, its stage and gate, what the gate asks, what the stage returned as its
+outputs, the answers the gate takes, and the hive answer command that
+answers it. For the checks: the run, its stage and each pull request. Says
 so when no run waits. It changes nothing.
 
 A run whose log can't be read is named on stderr and skipped, and the
@@ -241,8 +265,9 @@ ended, from the block of key: value lines on its stdin, one value on each
 line. status is done or failed, and summary says what the session did. Both
 are needed, each once, and no other line is.
 
-It refuses a block that is not so, and a run that does not exist, has ended
-or has handed off already, and says why. A refusal is logged in the run's
+It refuses a block that is not so, and a run that does not exist, has ended,
+has handed off already, or is at a delivery stage, which hive runs itself,
+and says why. A refusal is logged in the run's
 log, when there is one, and is no outcome of the run's. hive run, not hive
 handoff, ends the run once it sees the hand-off.
 

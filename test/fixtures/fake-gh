@@ -1,0 +1,51 @@
+#!/bin/sh
+# Stands in for gh in the tests, through HIVE_GH. It counts its calls in the
+# folder FAKE_GH_RECORD, in count, and records each call's arguments, each
+# ending in a NUL, as argv.<n>, and its folder as cwd.<n>, for its call <n>,
+# from 1. For a call with --body-file, it copies the file to body.<n>.
+#
+# - auth status exits 1, as gh does when it is not signed in, with
+#   FAKE_GH_AUTH set to fail, and 0 otherwise.
+# - pr list prints the record folder's open.json, or [] when there is none,
+#   as gh does for a branch with no pull request open.
+# - pr create prints the link of a new pull request of the --repo given,
+#   numbered in turn from 1, as gh does.
+# - pr edit <n> prints the link of the pull request <n> of the --repo given.
+set -e
+record=$FAKE_GH_RECORD
+call=$(( $(cat "$record/count" 2> /dev/null || echo 0) + 1 ))
+echo "$call" > "$record/count"
+printf '%s\0' "$@" > "$record/argv.$call"
+pwd -P > "$record/cwd.$call"
+repo=
+body=
+previous=
+for arg in "$@"; do
+  case $previous in
+    --repo) repo=$arg ;;
+    --body-file) body=$arg ;;
+  esac
+  previous=$arg
+done
+if [ -n "$body" ]; then
+  cp "$body" "$record/body.$call"
+fi
+case "$1 $2" in
+  "auth status")
+    if [ "${FAKE_GH_AUTH:-}" = fail ]; then
+      echo "You are not logged into any GitHub hosts. To log in, run: gh auth login" >&2
+      exit 1
+    fi
+    echo "github.com: Logged in to github.com account hive-test" ;;
+  "pr list")
+    if [ -f "$record/open.json" ]; then cat "$record/open.json"; else echo "[]"; fi ;;
+  "pr create")
+    n=$(( $(cat "$record/pulls" 2> /dev/null || echo 0) + 1 ))
+    echo "$n" > "$record/pulls"
+    echo "https://github.com/$repo/pull/$n" ;;
+  "pr edit")
+    echo "https://github.com/$repo/pull/$3" ;;
+  *)
+    echo "fake gh: no such command: $*" >&2
+    exit 1 ;;
+esac

@@ -4,8 +4,8 @@
 // the ask its start logged, and the stage, the hand-off and the foreman's
 // session the fold gives, so a tree changed since the run started does not
 // change it. It refuses, and changes nothing, a run that does not exist, has
-// ended, has no blueprint, waits at a gate for a human's answer, or is still
-// running. A run whose gate was answered, but which did not go on, as when hive
+// ended, has no blueprint, waits at a gate for a human's answer, waits for the
+// checks of a delivery stage's pull requests, or is still running. A run whose gate was answered, but which did not go on, as when hive
 // answer was killed, it carries on from the answer; and one killed after a
 // gated stage handed off, before its gate was logged, it puts at the gate.
 // hive answer carries a run on by the same pickup, once it has claimed it and
@@ -24,6 +24,7 @@ import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { UnknownRunError, appendEvent, foldRun, readEvents, runDir } from "../store/log.ts";
 import type { RunEvent, RunState } from "../store/log.ts";
+import { listed } from "../handoff.ts";
 import { thisHive } from "./run.ts";
 import type { Output } from "./validate.ts";
 
@@ -57,6 +58,10 @@ export function refusal(state: RunState, worker: string | null): string | null {
   if (state.waiting !== null) {
     const { stage, gate } = state.waiting;
     return `run ${id} waits at the gate ${gate} of the stage ${stage} for a human's answer: answer it with hive answer ${id} ${gate} <answer>`;
+  }
+  if (state.checking !== null) {
+    const { stage, pulls } = state.checking;
+    return `run ${id} waits at the stage ${stage} for the checks of its pull requests, ${listed(pulls.map((pull) => pull.url))}, and there is nothing to pick up`;
   }
   const reused = "A pid another process has taken since reads as running too, which hive can't tell apart";
   if (state.pid !== null && isAlive(state.pid)) {

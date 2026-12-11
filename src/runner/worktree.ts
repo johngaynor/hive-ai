@@ -1,5 +1,7 @@
 // The local runner: a run's sessions work in git worktrees on this machine,
-// made from the clones `hive repo set` records, each on the run's branch.
+// made from the clones `hive repo set` records, each on the run's branch. A
+// delivery stage commits each worktree's change there, and pushes the branch
+// to the clone's origin, never forced.
 
 import { spawnSync } from "node:child_process";
 
@@ -86,4 +88,51 @@ function noninteractive(clone: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEn
 /** The first line of git's message, which says what went wrong, as a warning gives it. */
 function oneLine(text: string): string {
   return text.trim().split("\n")[0]!.trim();
+}
+
+/** The URL of the clone's `origin`, as `git config --get remote.origin.url` gives it, or `null` when it has none. */
+export function originUrl(clone: string): string | null {
+  const got = spawnSync("git", ["-C", clone, "config", "--get", "remote.origin.url"], { encoding: "utf8" });
+  return got.status === 0 && got.stdout.trim() !== "" ? got.stdout.trim() : null;
+}
+
+/** A git step a delivery stage takes in a worktree: its output, or why it failed, with the command and what git printed. */
+export type GitStep<T> = ({ ok: true } & T) | { ok: false; message: string };
+
+/** Runs git in the worktree, with nothing that can ask, and gives its output or why it failed. */
+function gitIn(worktree: string, args: string[]): GitStep<{ stdout: string }> {
+  const result = spawnSync("git", ["-C", worktree, ...args], { encoding: "utf8", env: noninteractive(worktree, process.env) });
+  const shown = `git ${args.join(" ")}`;
+  if (result.error !== undefined) return { ok: false, message: `could not run ${shown} in ${worktree}: ${result.error.message}` };
+  if (result.status !== 0) {
+    const said = result.stderr.trim() || result.stdout.trim() || `exit code ${result.status}`;
+    return { ok: false, message: `${shown} failed in ${worktree}: ${said}` };
+  }
+  return { ok: true, stdout: result.stdout };
+}
+
+/** Whether the worktree has a change git would commit: a file changed, added or removed, and not ignored. */
+export function changed(worktree: string): GitStep<{ changed: boolean }> {
+  const status = gitIn(worktree, ["status", "--porcelain", "--untracked-files=all"]);
+  return status.ok ? { ok: true, changed: status.stdout.trim() !== "" } : status;
+}
+
+/** Commits every change in the worktree, `git add -A`, on the branch it is on, with the message given. */
+export function commit(worktree: string, message: string): GitStep<object> {
+  const added = gitIn(worktree, ["add", "-A"]);
+  if (!added.ok) return added;
+  const made = gitIn(worktree, ["commit", "--quiet", "-m", message]);
+  return made.ok ? { ok: true } : made;
+}
+
+/** How many commits the worktree's HEAD has that `base`, the commit its branch started at, does not. */
+export function ahead(worktree: string, base: string): GitStep<{ ahead: number }> {
+  const counted = gitIn(worktree, ["rev-list", "--count", `${base}..HEAD`]);
+  return counted.ok ? { ok: true, ahead: Number(counted.stdout.trim()) } : counted;
+}
+
+/** Pushes the branch to the same branch on the worktree's `origin`, never forced, with nothing that can ask. */
+export function push(worktree: string, branch: string): GitStep<object> {
+  const pushed = gitIn(worktree, ["push", "--quiet", "origin", `refs/heads/${branch}:refs/heads/${branch}`]);
+  return pushed.ok ? { ok: true } : pushed;
 }

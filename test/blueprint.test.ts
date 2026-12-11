@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { REPO, SDLC, exampleFiles, gitClone, runCli, startCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
+import { REPO, SDLC, deliveryEnv, exampleFiles, gitClone, githubClone, runCli, startCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
 import type { Run, TreeFiles } from "./helpers.ts";
 import { foldRun, readEvents } from "../src/store/log.ts";
 
@@ -76,9 +76,15 @@ interface Setup {
  * `edit`, or the tree `files`. `calls` holds the blocks of each call of the
  * fake, which gives a call's blocks in turn, until hive records one. With more
  * than one call, the fake exits after each hand-off, as a session that ends
- * its turn does.
+ * its turn does. With `github` set, the clone's origin is on GitHub, as a
+ * tree that delivers needs, with the fake gh and the record it keeps in
+ * `gh`.
  */
-function setup(t: TestContext, calls: string[][], tree: { edit?: (factory: string) => string; files?: TreeFiles } = {}): Setup {
+function setup(
+  t: TestContext,
+  calls: string[][],
+  tree: { edit?: (factory: string) => string; files?: TreeFiles; github?: boolean } = {},
+): Setup & { gh: string } {
   const home = tempHome(t);
   const record = tempDir(t);
   // None of the CLAUDE variables of the shell the tests run in, so that only the test's own reach the fake.
@@ -89,13 +95,16 @@ function setup(t: TestContext, calls: string[][], tree: { edit?: (factory: strin
     HIVE_CLAUDE: FAKE_CLAUDE,
     FAKE_CLAUDE_RECORD: record,
   };
+  const gh = tempDir(t);
+  if (tree.github) Object.assign(env, deliveryEnv(gh));
   calls.forEach((blocks, call) => {
     blocks.forEach((block, i) => {
       env[i === 0 ? `FAKE_CLAUDE_${call + 1}_BLOCK` : `FAKE_CLAUDE_${call + 1}_BLOCK_${i + 1}`] = block;
     });
   });
   if (calls.length > 1) env.FAKE_CLAUDE_AFTER_HANDOFF = "exit";
-  const set = runCli(["repo", "set", "johngaynor/hive-ai", gitClone(t).path], { env });
+  const clone = tree.github ? githubClone(t, "hive-ai") : gitClone(t);
+  const set = runCli(["repo", "set", "johngaynor/hive-ai", clone.path], { env });
   assert.equal(set.code, 0, set.stderr);
   let dir = EXAMPLE;
   if (tree.files !== undefined) dir = writeTree(t, tree.files);
@@ -105,7 +114,7 @@ function setup(t: TestContext, calls: string[][], tree: { edit?: (factory: strin
     assert.notEqual(factory, files["factory.yaml"], "the edit changes the example's factory.yaml");
     dir = writeTree(t, { ...files, "factory.yaml": factory });
   }
-  return { home, tree: dir, record, env };
+  return { home, tree: dir, record, env, gh };
 }
 
 /** The arguments of the fake's call `call`, or of its last call. */
@@ -631,19 +640,24 @@ test("hive run runs a stage another worker runs as a child run, in a fresh sessi
   assert.match(lines[8]!, new RegExp(`^\\S+Z {2}session {2}foreman resumed ${foremanId}$`));
 });
 
-test("hive run runs examples/sdlc to end, once its plan is approved, through a send-back from review, run by the reviewer as a child run, to build", (t) => {
+test("hive run runs examples/sdlc to its pull request, once its plan is approved, through a send-back from review, run by the reviewer as a child run, to build", (t) => {
   const s = setup(t, [[SDLC.define], [SDLC.plan], [SDLC.build], [SDLC.sendBack], [SDLC.rebuild], [SDLC.pass]], {
     files: exampleFiles("sdlc"),
+    github: true,
   });
+  // build writes the footer, which deliver puts up.
+  s.env.FAKE_CLAUDE_3_WRITE = "johngaynor/hive-ai/footer.html";
   const run = hiveRun(s);
   const id = onlyRun(s);
   // The run waits at plan's gate until the human approves the plan.
   assert.equal(run.code, 3, run.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
   const answered = runCli(["answer", id, "approval", "approve"], { env: s.env });
-  assert.equal(answered.code, 0, answered.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
-  assert.match(answered.stderr, new RegExp(`run ${id} done: The footer passed review\\.`));
+  // Once review passes it, deliver puts the change up, and the run waits for the checks.
+  const url = "https://github.com/johngaynor/hive-ai/pull/1";
+  assert.equal(answered.code, 3, answered.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
+  assert.match(answered.stderr, new RegExp(`run ${id} waits at the stage deliver for the checks of its pull requests: ${url}$`, "m"));
   assert.equal(readFileSync(path.join(s.record, "count"), "utf8").trim(), "6");
-  assert.equal(events(s, id).at(-1)!.outcome, "done");
+  assert.equal(events(s, id).at(-1)!.kind, "pulls");
 
   // hive log shows build and review each entered twice, and each entry of review in a fresh session of the reviewer.
   const log = runCli(["log", id], { env: s.env });
@@ -667,6 +681,7 @@ test("hive run runs examples/sdlc to end, once its plan is approved, through a s
     "session foreman resumed",
     "stage review",
     "session reviewer started",
+    "stage deliver",
   ]);
   const reviews = [argvOf(s, 4), argvOf(s, 6)].map((argv) => argv.find((arg) => arg.startsWith("--session-id="))!);
   assert.notEqual(reviews[0], reviews[1]);

@@ -339,6 +339,22 @@ const refusals: {
       new RegExp(`^hive: run ${id} waits at the gate plan-review of the stage a for a human's answer: answer it with hive answer ${id} plan-review <answer>$`, "m"),
   },
   {
+    name: "a run that waits for the checks of its pull requests",
+    after: [
+      { kind: "stage", at, stage: "a" },
+      handoff("a", "b", "Planned the change."),
+      { kind: "stage", at, stage: "b" },
+      {
+        kind: "pulls",
+        at,
+        stage: "b",
+        pulls: [{ owner: "johngaynor", name: "hive-ai", url: "https://github.com/johngaynor/hive-ai/pull/3", number: 3, head: "hive/x" }],
+      },
+    ],
+    reason: (id) =>
+      new RegExp(`^hive: run ${id} waits at the stage b for the checks of its pull requests, https://github\\.com/johngaynor/hive-ai/pull/3, and there is nothing to pick up$`, "m"),
+  },
+  {
     name: "a run whose hive runs",
     start: { pid: process.pid },
     after: [{ kind: "stage", at, stage: "a" }],

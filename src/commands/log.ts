@@ -56,6 +56,8 @@ export function formatEvent(event: RunEvent): string {
       return line(`${event.gate} at ${event.stage}: ${event.prompt} Answers: ${listed(event.answers, "or")}`);
     case "answer":
       return line(`${event.answer} to ${event.gate} at ${event.stage}${event.words === "" ? "" : `: ${event.words}`}`);
+    case "pulls":
+      return line(`at ${event.stage}: ${event.pulls.map((pull) => `${pull.owner}/${pull.name}#${pull.number} ${pull.url}`).join(", ")}`);
     case "end":
       return line(`${event.outcome}: ${describeEnd(event.reason, event.exitCode, event.signal)}`);
   }

@@ -32,17 +32,18 @@ An area is one file, `test/<area>.test.ts`, run with
 
 | A change to | Needs |
 |---|---|
-| `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate`, `resolve`, `run`, `blueprint`, `resume` and `gates` |
-| `src/model.ts` | `resolve`, `run`, `blueprint`, `resume` and `gates` |
+| `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate`, `resolve`, `run`, `blueprint`, `resume`, `gates` and `deliver` |
+| `src/model.ts` | `resolve`, `run`, `blueprint`, `resume`, `gates` and `deliver` |
 | `src/commands/resolve.ts` | `resolve` |
-| `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `blueprint`, `resume`, `gates`, `handoff` and `install` |
+| `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `blueprint`, `resume`, `gates`, `handoff`, `install` and `deliver` |
 | `src/home.ts`, `src/commands/repo.ts` | `repo`, `run`, `blueprint`, `resume` and `gates` |
-| `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff`, `run`, `blueprint`, `resume` and `gates` |
-| `src/blueprint.ts` | `run`, `blueprint`, `resume`, `gates` and `handoff` |
-| `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume` and `gates` |
-| `src/commands/resume.ts` | `resume` and `gates` |
-| `src/gates.ts`, `src/commands/answer.ts` | `gates`, `handoff`, `blueprint` and `resume` |
-| `src/commands/waiting.ts` | `gates` |
+| `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff`, `run`, `blueprint`, `resume`, `gates` and `deliver` |
+| `src/blueprint.ts` | `run`, `blueprint`, `resume`, `gates`, `handoff` and `deliver` |
+| `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume`, `gates` and `deliver` |
+| `src/deliver.ts`, `src/forge/**`, `test/fixtures/fake-gh` | `deliver`, `run`, `blueprint` and `gates` |
+| `src/commands/resume.ts` | `resume`, `gates` and `deliver` |
+| `src/gates.ts`, `src/commands/answer.ts` | `gates`, `handoff`, `blueprint`, `resume` and `deliver` |
+| `src/commands/waiting.ts` | `gates` and `deliver` |
 | `test/<area>.test.ts` | that area |
 | `test/helpers.ts`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `schemas/**`, `.github/workflows/**` | the whole suite |
 | `README.md`, `CLAUDE.md`, `justfile`, `.gitignore` | nothing |

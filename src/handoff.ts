@@ -3,7 +3,8 @@
 // before anything is recorded, and logs a refusal, with why, in place of a
 // block that fails. In a stage of a blueprint, it checks the block against
 // what the stage declares, too: the stage it names, the next stage it picks,
-// its outputs, and which of its gates with a `when` it says hold. Each entry into a stage takes one hand-off, checked against
+// its outputs, and which of its gates with a `when` it says hold. A delivery
+// stage, which hive runs itself, takes no hand-off. Each entry into a stage takes one hand-off, checked against
 // the stage the run is in then. A hand-off moves or ends nothing by itself:
 // hive run sees it in the log, and logs the next stage it enters or the run's
 // end.
@@ -202,6 +203,10 @@ export function recordHandoff(home: string, id: string, block: string, now: Date
         ? `run ${id} has handed off already, as ${state.handoff.status}`
         : `run ${id} has handed off the stage ${state.stage} already, as ${state.handoff.status}`,
     );
+  }
+  // A delivery stage is run by hive itself, with no session to hand it off.
+  else if (stage !== null && (stage.deliver ?? null) !== null) {
+    reasons.unshift(`run ${id} is at the stage ${stage.name}, which hive runs itself, with no session, so it takes no hand-off`);
   }
   else if (blueprint !== null && stage === null) {
     reasons.unshift(

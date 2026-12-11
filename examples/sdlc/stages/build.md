@@ -20,5 +20,11 @@ message. Build only what they name, on top of the change already there: fix
 each defect at every place its kind of mistake occurs, not only the line
 named, and run the tests again.
 
+When deliver has sent the change back, it is already up as a pull request:
+a check failed on it, it conflicts with its default branch, or the human
+asked for changes, as above this stage's message says. Fix what that names
+on top of the change already there, and run the tests again. Deliver puts
+the new change up on the same pull request once review has passed it.
+
 Hand off what was changed, file by file, and how each Done when item was
 checked, with the commands you ran and their results.

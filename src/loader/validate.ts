@@ -523,7 +523,7 @@ function checkBlueprint(
       add(["blueprint", "worker"], `must name the foreman, ${foreman}, not ${blueprint.worker}`);
     }
   }
-  checkHive(blueprint["x-hive"], ["blueprint", "x-hive"], add);
+  checkHive(blueprint["x-hive"], ["blueprint", "x-hive"], BLUEPRINT_KEYS, add);
   if (!isRecord(blueprint.stages)) return;
 
   // Every stage's name, where it first appears, to find a name used twice.
@@ -561,7 +561,7 @@ function checkBlueprint(
       if (first) add(at, `the stage name ${name} is used at ${formatField(first)} too; each stage name is used once in a blueprint`);
       else firstSeen.set(name, at);
       if (!isRecord(stage)) continue;
-      checkHive(stage["x-hive"], [...at, "x-hive"], add);
+      checkHive(stage["x-hive"], [...at, "x-hive"], STAGE_KEYS, add);
       if (isRecord(stage.gates)) {
         for (const [gate, raw] of Object.entries(stage.gates)) {
           if (isRecord(raw)) checkGateHive(raw["x-hive"], [...at, "gates", gate, "x-hive"], add);
@@ -580,7 +580,8 @@ function checkBlueprint(
 
       // to names sibling stages, or end.
       const edges = edgesOf(stage.to, [...at, "to"]);
-      checkEdgesHive(stage.to, { name, gates: isRecord(stage.gates) ? stage.gates : {} }, [...at, "to"], add);
+      const marked = isRecord(stage["x-hive"]) && Object.hasOwn(stage["x-hive"], "deliver");
+      checkEdgesHive(stage.to, { name, gates: isRecord(stage.gates) ? stage.gates : {}, deliver: marked }, [...at, "to"], add);
       next.set(name, edges.map((edge) => edge.target));
       for (const edge of edges) {
         if (edge.target !== "end" && !names.has(edge.target)) {
@@ -613,23 +614,38 @@ function checkBlueprint(
   }
 }
 
-/** The keys hive reads under `x-hive` on a blueprint or a stage. */
-const HIVE_KEYS = ["maxEntries"];
+/** The keys hive reads under `x-hive` on a blueprint, and where each goes. */
+const BLUEPRINT_KEYS = { on: "a blueprint", keys: ["maxEntries"] };
+
+/** The keys hive reads under `x-hive` on a stage: a delivery stage's mark, beside its cap. */
+const STAGE_KEYS = { on: "a stage", keys: ["maxEntries", "deliver"] };
+
+/** The one value of a stage's `x-hive.deliver`. */
+const DELIVER = "pull-request";
 
 /**
- * Hive's own keys on a blueprint or a stage: a mapping with only `maxEntries`,
- * the times a run may enter a stage, a whole number of 1 or more. A key hive
- * does not read is an error, so that a typo is caught.
+ * Hive's own keys on a blueprint or a stage: a mapping with only the `keys`
+ * it reads there. `maxEntries`, the times a run may enter a stage, is a whole
+ * number of 1 or more. `deliver`, on a stage alone, is `pull-request`: hive
+ * runs the stage itself and puts the run's work up as pull requests. A key
+ * hive does not read is an error, so that a typo is caught.
  */
-function checkHive(hive: unknown, at: (string | number)[], add: (at: (string | number)[], message: string) => void): void {
+function checkHive(
+  hive: unknown,
+  at: (string | number)[],
+  where: { on: string; keys: string[] },
+  add: (at: (string | number)[], message: string) => void,
+): void {
   if (hive === undefined) return;
   if (!isRecord(hive)) {
     add(at, "must be a mapping, such as { maxEntries: 5 }");
     return;
   }
   for (const [key, value] of Object.entries(hive)) {
-    if (!HIVE_KEYS.includes(key)) {
-      add([...at, key], `is not a key hive reads; x-hive takes ${HIVE_KEYS.join(", ")}`);
+    if (!where.keys.includes(key)) {
+      add([...at, key], `is not a key hive reads on ${where.on}; ${where.on}'s x-hive takes ${where.keys.join(" and ")}`);
+    } else if (key === "deliver") {
+      if (value !== DELIVER) add([...at, key], `must be ${DELIVER}, the one way hive delivers a run's work so far`);
     } else if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
       add([...at, key], "must be a whole number of 1 or more");
     }
@@ -675,18 +691,24 @@ function checkGateHive(hive: unknown, at: (string | number)[], add: (at: (string
 }
 
 /** The keys hive reads under `x-hive` on an edge. */
-const EDGE_KEYS = ["answer"];
+const EDGE_KEYS = ["answer", "forge"];
+
+/** What the forge may say of a delivery stage's pull requests, which an edge's `x-hive.forge` lists. */
+const FORGE_EVENTS = ["check-failed", "conflict"];
 
 /**
- * Hive's own keys on each edge of a `to` list: a mapping with only `answer`,
- * the gate of the edge's stage and the one of its answers that takes the
- * edge, as `{ <gate>: <answer> }`. `from` is the stage the edges go from, with
- * its gates, or `null` for start, which has no gate, so no answer takes an
- * edge from it. A key hive does not read is an error, as on a gate.
+ * Hive's own keys on each edge of a `to` list: a mapping with `answer`, the
+ * gate of the edge's stage and the one of its answers that takes the edge, as
+ * `{ <gate>: <answer> }`, or `forge`, what the forge says of a delivery
+ * stage's pull requests that takes it, but not both. `from` is the stage the
+ * edges go from, with its gates and whether it is marked to deliver, or `null`
+ * for start, which has no gate and delivers nothing, so nothing takes an edge
+ * from it on an answer or the forge's word. A key hive does not read is an
+ * error, as on a gate.
  */
 function checkEdgesHive(
   to: unknown,
-  from: { name: string; gates: Record<string, unknown> } | null,
+  from: { name: string; gates: Record<string, unknown>; deliver: boolean } | null,
   at: (string | number)[],
   add: (at: (string | number)[], message: string) => void,
 ): void {
@@ -701,12 +723,53 @@ function checkEdgesHive(
     }
     for (const [key, value] of Object.entries(hive)) {
       if (!EDGE_KEYS.includes(key)) {
-        add([...here, key], `is not a key hive reads on an edge; an edge's x-hive takes ${EDGE_KEYS.join(", ")}`);
+        add([...here, key], `is not a key hive reads on an edge; an edge's x-hive takes ${EDGE_KEYS.join(" or ")}`);
+        continue;
+      }
+      if (key === "forge") {
+        checkEdgeForge(value, from, [...here, key], add);
+        if (Object.hasOwn(hive, "answer")) {
+          add([...here, key], "is beside answer; an edge is taken on a human's answer or on what the forge says, not both");
+        }
         continue;
       }
       const problem = edgeAnswerProblem(value, from);
       if (problem !== null) add([...here, key], problem);
     }
+  }
+}
+
+/**
+ * An edge's `x-hive.forge`: a list of distinct words of FORGE_EVENTS, on an
+ * edge of a stage marked `x-hive: { deliver: pull-request }`, whose pull
+ * requests the forge speaks of.
+ */
+function checkEdgeForge(
+  value: unknown,
+  from: { name: string; deliver: boolean } | null,
+  at: (string | number)[],
+  add: (at: (string | number)[], message: string) => void,
+): void {
+  if (from === null) {
+    add(at, "start delivers nothing, so nothing the forge says takes an edge from it");
+    return;
+  }
+  if (!from.deliver) {
+    add(at, `the stage ${from.name} has no x-hive: { deliver: ${DELIVER} }, so it opens no pull request the forge could speak of`);
+    return;
+  }
+  if (!Array.isArray(value) || value.length === 0) {
+    add(at, `must be a list of what the forge says that takes the edge, of ${FORGE_EVENTS.join(" and ")}, such as [${FORGE_EVENTS.join(", ")}]`);
+    return;
+  }
+  const seen = new Set<unknown>();
+  for (const [i, event] of value.entries()) {
+    if (typeof event !== "string" || !FORGE_EVENTS.includes(event)) {
+      add([...at, i], `${typeof event === "string" ? event : JSON.stringify(event)} is not what the forge says; forge takes ${FORGE_EVENTS.join(" and ")}`);
+    } else if (seen.has(event)) {
+      add([...at, i], `${event} is listed twice; each is listed once`);
+    }
+    seen.add(event);
   }
 }
 
