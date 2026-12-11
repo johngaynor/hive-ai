@@ -499,3 +499,115 @@ for (const row of stageHandoffs) {
     assert.equal(logged.at(-1)!.outcome, "done");
   });
 }
+
+/** A tree of three stages, as start → a → b → c → end, whose b the reviewer runs, with its own prompt, model and inputs. */
+function childStage(): TreeFiles {
+  return {
+    "factory.yaml": `schemaVersion: "0.1"
+name: Child-run factory
+repositories:
+  - owner: johngaynor
+    name: hive-ai
+  - owner: johngaynor
+    name: ocnus
+    deferred: true
+workerDefaults:
+  harness:
+    type: claude-code
+    model: ""
+blueprint:
+  worker: foreman
+  start:
+    to: a
+  stages:
+    a:
+      worker: foreman
+      prompt: Plan the change.
+      outputs: The plan.
+      to: b
+    b:
+      worker: reviewer
+      prompt: Review the change.
+      inputs: The plan a handed off.
+      outputs: What the review found.
+      to: c
+    c:
+      worker: foreman
+      prompt: Make the change.
+      to: end
+`,
+    "workers/foreman/worker.md": readFileSync(path.join(EXAMPLE, "workers/foreman/worker.md"), "utf8"),
+    "workers/reviewer/worker.md":
+      "---\nharness:\n  type: claude-code\n  model: claude-review-model\nrequiredRepos:\n  - owner: johngaynor\n    name: ocnus\n---\nYou review changes with fresh eyes.\n",
+  };
+}
+
+const B_REVIEWED = "stage: b\nstatus: done\nnext: c\noutputs: The plan holds.\nsummary: Reviewed the plan.";
+const C_DONE = "stage: c\nstatus: done\nnext: end\noutputs:\nsummary: Made the change.";
+
+test("hive run runs a stage another worker runs as a child run, in a fresh session of that worker, whose hand-off moves the run on", (t) => {
+  const s = setup(t, [[A_DONE], [B_REVIEWED], [C_DONE]], { files: childStage() });
+  // The reviewer requires the deferred johngaynor/ocnus, which the run prepares beside the foreman's.
+  const ocnus = gitClone(t);
+  const set = runCli(["repo", "set", "johngaynor/ocnus", ocnus.path], { env: s.env });
+  assert.equal(set.code, 0, set.stderr);
+  const run = hiveRun(s);
+  const id = onlyRun(s);
+  assert.equal(run.code, 0, run.stderr + readFileSync(path.join(s.record, "handoff"), "utf8"));
+  assert.match(run.stderr, new RegExp(`run ${id} done: Made the change\\.`));
+  assert.match(run.stderr, /the worker reviewer is at work on the stage b, as a child run, in /);
+  assert.equal(readFileSync(path.join(s.record, "count"), "utf8").trim(), "3");
+  assert.ok(existsSync(path.join(s.home, "runs", id, "work", "johngaynor", "ocnus", "README.md")));
+
+  const [first, second, third] = [argvOf(s, 1), argvOf(s, 2), argvOf(s, 3)];
+  const foremanId = first.find((arg) => arg.startsWith("--session-id="))!.slice("--session-id=".length);
+  // The child: the reviewer's prompt, with the general rules for handing off, its model, and a session of its own.
+  const childId = second.find((arg) => arg.startsWith("--session-id="))?.slice("--session-id=".length);
+  assert.match(childId ?? "", UUID, second.join(" "));
+  assert.notEqual(childId, foremanId);
+  assert.equal(second.some((arg) => arg.startsWith("--resume")), false);
+  assert.ok(second[0]!.startsWith("--append-system-prompt=You review changes with fresh eyes.\n"), second[0]);
+  assert.ok(second[0]!.includes(`hive handoff ${id} <<'EOF'`), second[0]);
+  assert.match(second[0]!, /This session runs stages of this factory's blueprint/);
+  assert.ok(second.includes("--model=claude-review-model"), second.join(" "));
+  assert.ok(second.includes("--allowedTools=Bash(hive handoff:*)"), second.join(" "));
+  assert.equal(readFileSync(path.join(s.record, "cwd.2"), "utf8"), readFileSync(path.join(s.record, "cwd.1"), "utf8"));
+  const env2 = readFileSync(path.join(s.record, "env.2"), "utf8").split("\n");
+  assert.ok(env2.includes(`HIVE_RUN=${id}`));
+
+  // Its message: b's part, b's inputs, the ask, and what a handed off.
+  const m2 = second.at(-1)!;
+  assert.ok(m2.startsWith("# The stage b\n"), m2);
+  assert.ok(m2.includes("Review the change.") && /^next: c$/m.test(m2), m2);
+  assert.ok(m2.includes("The plan a handed off."), m2);
+  assert.ok(m2.includes(`The ask:\n\n${ASK}`), m2);
+  assert.ok(m2.includes("Change footer.html.") && m2.includes("Planned the change."), m2);
+  assert.ok(m2.indexOf("Review the change.") < m2.indexOf("The plan a handed off."), m2);
+  assert.ok(m2.indexOf("The plan a handed off.") < m2.indexOf("The ask:"), m2);
+  assert.ok(m2.indexOf("The ask:") < m2.indexOf("Planned the change."), m2);
+
+  const logged = events(s, id);
+  assert.deepEqual(
+    logged.map((event) => (event.kind === "stage" ? `stage ${event.stage}` : event.kind === "session" ? `session ${event.worker} ${event.mode}` : event.kind)),
+    ["start", "stage a", "session foreman started", "handoff", "stage b", "session reviewer started", "handoff", "stage c", "session foreman resumed", "handoff", "end"],
+  );
+  assert.deepEqual([logged[5]!.session, logged[6]!.stage, logged[6]!.next], [childId, "b", "c"]);
+  assert.equal(foldRun(id, readEvents(s.home, id))!.session, foremanId);
+
+  // Back to the foreman: its session is resumed, and told first what b handed off.
+  assert.ok(third.includes(`--resume=${foremanId}`), third.join(" "));
+  assert.equal(third[0], first[0]);
+  const m3 = third.at(-1)!;
+  assert.ok(m3.startsWith("# Handed off since this session last ran\n"), m3);
+  assert.ok(m3.includes("The plan holds.") && m3.includes("Reviewed the plan."), m3);
+  assert.ok(!m3.includes("Planned the change.") && !m3.includes("The ask:"), m3);
+  assert.ok(m3.indexOf("Reviewed the plan.") < m3.indexOf("# The stage c\n"), m3);
+
+  // hive log shows the child's session with its worker, then its hand-off.
+  const log = runCli(["log", id], { env: s.env });
+  assert.equal(log.code, 0, log.stderr);
+  const lines = log.stdout.trimEnd().split("\n");
+  assert.match(lines[5]!, new RegExp(`^\\S+Z {2}session {2}reviewer started ${childId}$`));
+  assert.match(lines[6]!, /^\S+Z {2}handoff {2}done at b, next c: Reviewed the plan\. Outputs: The plan holds\.$/);
+  assert.match(lines[8]!, new RegExp(`^\\S+Z {2}session {2}foreman resumed ${foremanId}$`));
+});

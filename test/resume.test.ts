@@ -29,8 +29,8 @@ const ASK = "Add a footer";
 const A_DONE = "stage: a\nstatus: done\nnext: b\noutputs: Change footer.html.\nsummary: Planned the change.";
 const B_DONE = "stage: b\nstatus: done\nnext: end\noutputs:\nsummary: Made the change.";
 
-/** A tree of two stages the foreman runs, as start → a → b → end, or with no blueprint. */
-function tree(blueprint = true): string {
+/** A tree of two stages, as start → a → b → end, the foreman's or, with `reviewer` set, b the reviewer's, or with no blueprint. */
+function tree(blueprint = true, reviewer = false): string {
   const stages = `blueprint:
   worker: foreman
   start:
@@ -42,7 +42,7 @@ function tree(blueprint = true): string {
       outputs: The plan.
       to: b
     b:
-      worker: foreman
+      worker: ${reviewer ? "reviewer" : "foreman"}
       prompt: Make the change.
       to: end
 `;
@@ -59,6 +59,7 @@ ${blueprint ? stages : ""}`;
 }
 
 const WORKER = readFileSync(path.join(REPO, "examples", "one-stage", "workers", "foreman", "worker.md"), "utf8");
+const REVIEWER = "---\ndescription: Reviews a change.\n---\nYou review changes with fresh eyes.\n";
 
 interface Setup {
   home: string;
@@ -72,9 +73,10 @@ interface Setup {
  * A home with a clone set for the tree's repository, the fake claude, and the
  * two-stage tree. `calls` holds the block of each call of the fake, or `null`
  * for a call that waits, without handing off, until it is killed. The fake
- * exits after each hand-off, as a session that ends its turn does.
+ * exits after each hand-off, as a session that ends its turn does. With
+ * `reviewer` set, b is run by the reviewer, as a child run.
  */
-function setup(t: TestContext, calls: (string | null)[], blueprint = true): Setup {
+function setup(t: TestContext, calls: (string | null)[], blueprint = true, reviewer = false): Setup {
   const home = tempHome(t);
   const record = tempDir(t);
   // None of the CLAUDE variables of the shell the tests run in, so that only the test's own reach the fake.
@@ -92,7 +94,11 @@ function setup(t: TestContext, calls: (string | null)[], blueprint = true): Setu
   });
   const set = runCli(["repo", "set", "johngaynor/hive-ai", gitClone(t).path], { env });
   assert.equal(set.code, 0, set.stderr);
-  const dir = writeTree(t, { "factory.yaml": tree(blueprint), "workers/foreman/worker.md": WORKER });
+  const dir = writeTree(t, {
+    "factory.yaml": tree(blueprint, reviewer),
+    "workers/foreman/worker.md": WORKER,
+    "workers/reviewer/worker.md": reviewer ? REVIEWER : undefined,
+  });
   return { home, tree: dir, record, env };
 }
 
@@ -114,10 +120,16 @@ function kinds(s: Setup, id: string): string[] {
   );
 }
 
-/** Starts hive run on the tree, and waits for the fake's call 2, which waits, in b, to write its pid. */
-async function runUntilB(s: Setup): Promise<{ started: ReturnType<typeof startCli>; id: string; fake: number }> {
+/**
+ * Starts hive run on the tree, and waits for the fake's call 2, which waits, in b, to write its pid, once the
+ * run has logged b's session: the foreman's, resumed, or that of the worker `child` names, started.
+ */
+async function runUntilB(s: Setup, child?: string): Promise<{ started: ReturnType<typeof startCli>; id: string; fake: number }> {
   const started = startCli(["run", s.tree, ASK], { env: s.env });
-  const id = await waitForEvent(s.home, (event) => event.kind === "session" && event.mode === "resumed");
+  const id = await waitForEvent(
+    s.home,
+    (event) => event.kind === "session" && (child === undefined ? event.mode === "resumed" : event.worker === child),
+  );
   const pidFile = path.join(s.record, "pid.2");
   await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n"), "the fake's pid in b");
   return { started, id, fake: Number(readFileSync(pidFile, "utf8").trim()) };
@@ -161,6 +173,38 @@ test("hive resume picks up a run whose hive run was killed in b, resumes the for
   const log = runCli(["log", id], { env: s.env });
   assert.equal(log.code, 0, log.stderr);
   assert.match(log.stdout, new RegExp(`^\\S+Z {2}resumed {2}by hive resume, pid ${logged[6]!.pid}$`, "m"));
+});
+
+test("hive resume picks up a run whose hive run was killed in a child stage with a fresh session of that stage's worker", async (t) => {
+  const s = setup(t, [A_DONE, null, B_DONE], true, true);
+  const { started, id, fake } = await runUntilB(s, "reviewer");
+  started.child.kill("SIGKILL");
+  process.kill(fake, "SIGKILL");
+  await started.done;
+  await waitFor(() => !isAlive(fake), "the killed fake to be gone");
+  assert.deepEqual(kinds(s, id), ["start", "stage a", "session started", "handoff", "stage b", "session started"]);
+
+  const resumed = runCli(["resume", id], { env: s.env });
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.match(resumed.stderr, new RegExp(`^hive: run ${id}: picked up at the stage b$`, "m"));
+  assert.match(resumed.stderr, new RegExp(`run ${id} done: Made the change\\.`));
+  assert.equal(calls(s), 3);
+  const [second, third] = [argvOf(s, 2), argvOf(s, 3)];
+  // A fresh session of the reviewer: its prompt, a new id, and nothing resumed.
+  assert.ok(third[0]!.startsWith("--append-system-prompt=You review changes with fresh eyes.\n"), third[0]);
+  const idOf = (argv: string[]) => argv.find((arg) => arg.startsWith("--session-id="))?.slice("--session-id=".length);
+  const fresh = idOf(third);
+  assert.ok(fresh !== undefined && fresh !== idOf(second) && fresh !== sessionOf(s), third.join(" "));
+  assert.equal(third.some((arg) => arg.startsWith("--resume")), false, third.join(" "));
+  // Its message is the child's, given anew, not that of a session picked up partway.
+  const message = third.at(-1)!;
+  assert.ok(message.startsWith("# The stage b\n"), message);
+  assert.ok(!message.includes(PICKED_UP) && message.includes(`The ask:\n\n${ASK}`) && message.includes("Planned the change."), message);
+
+  assert.deepEqual(kinds(s, id).slice(6), ["resumed", "session started", "handoff", "end"]);
+  const logged = loggedEvents(s.home, id);
+  assert.deepEqual([logged[7]!.worker, logged[7]!.session], ["reviewer", fresh]);
+  assert.equal(logged[9]!.outcome, "done");
 });
 
 /** A pid no process has: that of a process that has run and exited. */
@@ -304,6 +348,17 @@ const refusals: {
     name: "a run whose foreman's session runs",
     after: [{ kind: "stage", at, stage: "a" }, session("started", process.pid)],
     reason: (id) => new RegExp(`^hive: run ${id} is still running: its foreman's session, pid ${process.pid}, runs\\.`, "m"),
+  },
+  {
+    name: "a run whose child run's session runs",
+    after: [
+      { kind: "stage", at, stage: "a" },
+      session("started"),
+      handoff("a", "b", "Planned the change."),
+      { kind: "stage", at, stage: "b" },
+      { kind: "session", at, worker: "reviewer", session: SESSION, mode: "started", pid: process.pid },
+    ],
+    reason: (id) => new RegExp(`^hive: run ${id} is still running: the session of its worker reviewer, pid ${process.pid}, runs\\.`, "m"),
   },
   {
     name: "a run another hive resume is picking up",

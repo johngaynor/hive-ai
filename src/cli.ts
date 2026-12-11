@@ -70,12 +70,12 @@ const RUN_HELP = `Usage: hive run <tree> <ask>
 
 Runs the foreman of the OFS tree in the folder <tree> on <ask>. It checks
 first, and starts nothing when the tree is not valid, when it has a
-blueprint hive can't run yet, when the foreman's harness is not
-claude-code, or when a repository it prepares has no clone set with
-hive repo set. hive runs a blueprint of leaf stages that the foreman runs,
-entered from one stage. Its stages may loop, and each may have one gate,
-with no when, that lists its answers under x-hive. It starts nothing, and
-names the gate or edge, on a gate that lists no answers, a gate with a
+blueprint hive can't run yet, when the foreman's harness, or that of a
+worker that runs a stage, is not claude-code, or when a repository it
+prepares has no clone set with hive repo set. hive runs a blueprint of leaf
+stages, entered from one stage. Its stages may loop, and each may have one
+gate, with no when, that lists its answers under x-hive. It starts nothing,
+and names the gate or edge, on a gate that lists no answers, a gate with a
 when, a stage with more than one gate, or an edge whose x-hive names an
 answer.
 
@@ -84,9 +84,9 @@ detached worktree at work/<owner>/<name> of each repository it prepares, at
 the HEAD of its clone, and runs the foreman as a headless Claude Code session
 in work/, given the foreman's prompt, the ask and its model. HIVE_CLAUDE
 names the command, which is claude unless it is set. The repositories it
-prepares are each one not deferred, and each the foreman's requiredRepos
-names. Put -- before an ask that starts with -, as in
-hive run <tree> -- "- Add a footer".
+prepares are each one not deferred, and each that the requiredRepos of the
+foreman, or of a worker that runs a stage, names. Put -- before an ask
+that starts with -, as in hive run <tree> -- "- Add a footer".
 
 The session is told how to hand off with hive handoff, the one command it
 may run. On its hand-off, hive run stops the session and logs the run's end,
@@ -94,13 +94,17 @@ as done or failed as the hand-off says, and exits 0 for done and 1 for
 failed. A session that exits without a hand-off ends the run as failed, and
 hive run exits 1. It exits 2 on a usage error.
 
-In a blueprint, hive run logs each stage it enters, and runs it in the
-foreman's one session: started in the first stage, with the ask, and resumed
-with its context in each stage after it. Each stage's message gives its
-prompt and how to hand it off. Once hive handoff has checked a stage's
-hand-off, hive run lets the session end its turn and goes on to the stage
-the hand-off's next names, or, on next: end or a hand-off of failed, ends
-the run.
+In a blueprint, hive run logs each stage it enters, and runs the foreman's
+stages in its one session: started in the first, with the ask, and resumed
+with its context in each after it. A stage another worker runs is a child
+run: a fresh session of that worker, with its prompt, model and commands,
+in the same work/, whose message gives the stage's inputs, the ask and what the run's
+stages have handed off. When the run comes back to the foreman, its session
+is told first what the child runs handed off since it last ran. Each stage's
+message gives its prompt and how to hand it off. Once hive handoff has
+checked a stage's hand-off, hive run lets the foreman's session end its
+turn, or stops a child's, and goes on to the stage the hand-off's next
+names, or, on next: end or a hand-off of failed, ends the run.
 
 A next may name a stage the run has entered before, or the one it is in,
 and the run enters it again. A run enters each stage at most as many times
@@ -124,10 +128,12 @@ of which passes the gate:
       x-hive:
         answers: [approve, reject]
 
-hive run then lets the session end its turn, and stops it if it has not,
-logs the gate, says that the run waits, at which stage and gate, what the
-gate asks and how to answer it, and exits 3, with nothing of the run left
-running. hive answer <run> <gate> <answer> carries it on.
+hive run then ends the stage's session, as for any move: it lets the
+foreman's session end its turn, and stops it if it has not, and stops a
+child run's at once. It logs the gate, says that the run waits, at which
+stage and gate, what the gate asks and how to answer it, and exits 3, with
+nothing of the run left running. hive answer <run> <gate> <answer> carries
+it on.
 `;
 
 const RESUME_HELP = `Usage: hive resume <run>
@@ -142,7 +148,9 @@ Where the stage it is in has handed off, it makes the move the hand-off says.
 Where it has not, it resumes the foreman's session, with --resume and the
 context it had, telling it that the run was stopped and has been picked up,
 then giving the stage's message again. A session Claude Code has no record
-of exits without a hand-off, which ends the run as failed.
+of exits without a hand-off, which ends the run as failed. In a stage
+another worker runs, a child run, it starts a fresh session of that worker
+instead, with the stage's message given anew.
 
 Where the stage it is in has a gate, it goes on only once the gate is
 answered: a run killed after the stage handed off, before its gate was
@@ -151,7 +159,8 @@ but which did not go on, as when hive answer was killed, it carries on.
 
 It refuses, says why, and changes nothing, for a run that does not exist,
 has ended, has no blueprint, waits at a gate for hive answer, or is still
-running: one whose hive, or whose foreman's session, has a pid that is still
+running: one whose hive, or whose last session, the foreman's or a child
+run's, has a pid that is still
 running. A pid another process
 has taken since reads as running too. Of two hive resume started at once on
 one run, one picks it up and the other is refused: each claims its pickup,

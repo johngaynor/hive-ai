@@ -17,6 +17,7 @@ const ASK = "Add a footer";
 const A_DONE = "stage: a\nstatus: done\nnext: b\noutputs: Change footer.html.\nsummary: Planned the change.";
 const B_DONE = "stage: b\nstatus: done\nnext: end\noutputs:\nsummary: Made the change.";
 const WORKER = readFileSync(path.join(REPO, "examples", "one-stage", "workers", "foreman", "worker.md"), "utf8");
+const PLANNER = "---\ndescription: Plans the change.\n---\nYou plan changes.\n";
 
 /** The gate on a, and the one on b, each with the answers it lists. */
 const GATES = {
@@ -24,8 +25,12 @@ const GATES = {
   b: "      gates:\n        ship:\n          prompt: Ship it?\n          outputs: ship\n          x-hive:\n            answers: [ship]\n",
 };
 
-/** A tree of two stages the foreman runs, as start → a → b → end, with a gate on each stage `gated` names. */
-function tree(gated: ("a" | "b")[]): string {
+/**
+ * A tree of two stages, as start → a → b → end, with a gate on each stage
+ * `gated` names. The foreman runs both, or with `child` set, the planner runs
+ * a, as a child run.
+ */
+function tree(gated: ("a" | "b")[], child = false): string {
   const gate = (stage: "a" | "b") => (gated.includes(stage) ? GATES[stage] : "");
   return `schemaVersion: "0.1"
 name: Gated factory
@@ -42,7 +47,7 @@ blueprint:
     to: a
   stages:
     a:
-      worker: foreman
+      worker: ${child ? "planner" : "foreman"}
       prompt: Plan the change.
       outputs: The plan.
 ${gate("a")}      to: b
@@ -63,11 +68,12 @@ interface Setup {
 
 /**
  * A home with a clone set for the tree's repository, the fake claude, and the
- * two-stage tree with the gates `gated` names. `calls` holds the block of each
- * call of the fake. The fake exits after each hand-off, as a session that ends
- * its turn does, unless `wait` is set, when it waits to be stopped.
+ * two-stage tree with the gates `gated` names, whose a the planner runs with
+ * `child` set. `calls` holds the block of each call of the fake. The fake
+ * exits after each hand-off, as a session that ends its turn does, unless
+ * `wait` is set, when it waits to be stopped.
  */
-function setup(t: TestContext, calls: string[], gated: ("a" | "b")[], wait = false): Setup {
+function setup(t: TestContext, calls: string[], gated: ("a" | "b")[], { wait = false, child = false } = {}): Setup {
   const home = tempHome(t);
   const record = tempDir(t);
   // None of the CLAUDE variables of the shell the tests run in, so that only the test's own reach the fake.
@@ -83,7 +89,11 @@ function setup(t: TestContext, calls: string[], gated: ("a" | "b")[], wait = fal
   calls.forEach((block, call) => (env[`FAKE_CLAUDE_${call + 1}_BLOCK`] = block));
   const set = runCli(["repo", "set", "johngaynor/hive-ai", gitClone(t).path], { env });
   assert.equal(set.code, 0, set.stderr);
-  const dir = writeTree(t, { "factory.yaml": tree(gated), "workers/foreman/worker.md": WORKER });
+  const dir = writeTree(t, {
+    "factory.yaml": tree(gated, child),
+    "workers/foreman/worker.md": WORKER,
+    "workers/planner/worker.md": child ? PLANNER : undefined,
+  });
   return { home, tree: dir, record, env };
 }
 
@@ -127,7 +137,7 @@ function assertWaits(stderr: string, id: string, stage: string, gate: string, pr
 
 test("hive run stops at a gate once its stage hands off, with nothing of the run left running, logs the gate, says how to answer it, and exits 3", (t) => {
   // The session waits once it has handed off, so that hive has to stop it.
-  const s = setup(t, [A_DONE], ["a"], true);
+  const s = setup(t, [A_DONE], ["a"], { wait: true });
   const run = hiveRun(s);
   const id = onlyRun(s);
   assert.equal(run.code, 3, run.stderr);
@@ -192,6 +202,28 @@ test("hive answer carries the run on to its next gate, and exits 3 there, and th
     "gate", "answer", "resumed", "stage b", "session resumed", "handoff", "gate", "answer", "resumed", "end",
   ]);
   assert.equal(loggedEvents(s.home, id)[5]!.words, "");
+});
+
+test("a gate on a stage a child run runs stops the run once the child hands off, and the answer carries it on to the foreman's stage", (t) => {
+  // The child waits once it has handed off: a child's session is stopped on its hand-off, as nothing resumes it.
+  const s = setup(t, [A_DONE, B_DONE], ["a"], { wait: true, child: true });
+  const run = hiveRun(s);
+  const id = onlyRun(s);
+  assert.equal(run.code, 3, run.stderr);
+  assertWaits(run.stderr, id, "a", "plan-review", "Approve the plan?", "approve or reject");
+  assert.deepEqual(kinds(s, id), ["start", "stage a", "session started", "handoff", "gate"]);
+  assert.equal(loggedEvents(s.home, id)[2]!.worker, "planner");
+  assert.equal(readFileSync(path.join(s.record, "stopped"), "utf8").trim(), "TERM");
+  assert.equal(isAlive(Number(readFileSync(path.join(s.record, "pid.1"), "utf8"))), false);
+
+  s.env.FAKE_CLAUDE_AFTER_HANDOFF = "exit";
+  const answered = runCli(["answer", id, "plan-review", "approve"], { env: s.env });
+  assert.equal(answered.code, 0, answered.stderr);
+  assert.equal(calls(s), 2);
+  // The foreman has not run yet, so its session starts here, with the ask.
+  assert.ok(argvOf(s, 2).some((arg) => arg.startsWith("--session-id=")), argvOf(s, 2).join(" "));
+  assert.deepEqual(kinds(s, id).slice(4), ["gate", "answer", "resumed", "stage b", "session started", "handoff", "end"]);
+  assert.equal(loggedEvents(s.home, id)[8]!.worker, "foreman");
 });
 
 /** A pid no process has: that of a process that has run and exited. */
