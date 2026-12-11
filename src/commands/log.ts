@@ -40,6 +40,10 @@ export function formatEvent(event: RunEvent): string {
     }
     case "refused":
       return line(event.reasons.join("; "));
+    case "stopped":
+      return line(`on ${event.signal}${event.stage === null ? "" : ` at ${event.stage}`}, for hive resume to pick up`);
+    case "resumed":
+      return line(`by hive resume, pid ${event.pid}`);
     case "end":
       return line(`${event.outcome}: ${describeEnd(event.reason, event.exitCode, event.signal)}`);
   }

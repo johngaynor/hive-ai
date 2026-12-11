@@ -28,6 +28,11 @@ export interface StartEvent {
   /** The model the run works from, as the loader resolved it when the run started. */
   factory: ResolvedFactory;
   repositories: RunRepository[];
+  /**
+   * The pid of the hive run that started the run, which hive resume checks is
+   * no longer running. Absent in a log written before hive logged it.
+   */
+  pid?: number;
 }
 
 /** The run entering a stage of its blueprint, which only hive run logs. */
@@ -50,6 +55,30 @@ export interface SessionEvent {
   /** The session's id, which a resume names. */
   session: string;
   mode: "started" | "resumed";
+  /** The session's pid, which hive resume checks is no longer running, or `null` when it did not start. */
+  pid?: number | null;
+}
+
+/**
+ * The run stopping without an end, which only hive run and hive resume log:
+ * on an interrupt, a terminate or a hangup in a blueprint, passed on to the
+ * session, so that hive resume can pick the run up where it stopped.
+ */
+export interface StoppedEvent {
+  kind: "stopped";
+  at: string;
+  /** The signal hive was sent. */
+  signal: string;
+  /** The stage the run stopped in. */
+  stage: string | null;
+}
+
+/** hive resume picking a run up, from its log, where it stopped or was killed. */
+export interface ResumedEvent {
+  kind: "resumed";
+  at: string;
+  /** The pid of the hive resume that carries the run on. */
+  pid: number;
 }
 
 /** How a session says its work ended. */
@@ -93,13 +122,21 @@ export interface EndEvent {
   signal: string | null;
 }
 
-export type RunEvent = StartEvent | StageEvent | SessionEvent | HandoffEvent | RefusedEvent | EndEvent;
+export type RunEvent =
+  | StartEvent
+  | StageEvent
+  | SessionEvent
+  | HandoffEvent
+  | RefusedEvent
+  | StoppedEvent
+  | ResumedEvent
+  | EndEvent;
 
 /** A run's state, folded from its events. */
 export interface RunState {
   id: string;
-  /** `running` from its start until its end. */
-  status: "running" | HandoffStatus;
+  /** `running` from its start until its end, but `stopped` from a stop until hive resume picks it up. */
+  status: "running" | "stopped" | HandoffStatus;
   start: StartEvent;
   /** The stage of its blueprint the run is in: the last one it entered, or `null` for none. */
   stage: string | null;
@@ -113,6 +150,12 @@ export interface RunState {
   handoff: HandoffEvent | null;
   /** The id of the foreman's session, the last one logged, or `null` for none. */
   session: string | null;
+  /** The pid of the hive that carries the run on: the last hive resume's, or else hive run's. `null` when none is logged. */
+  pid: number | null;
+  /** The pid of the last session started, or `null` when none is logged. */
+  sessionPid: number | null;
+  /** The stop the run is in, when it stopped and hive resume has not picked it up since, or `null`. */
+  stopped: StoppedEvent | null;
   end: EndEvent | null;
 }
 
@@ -201,6 +244,12 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
   const session =
     events.findLast((event): event is SessionEvent => event.kind === "session" && event.worker === start.factory.foreman)
       ?.session ?? null;
+  const lastSession = events.findLast((event): event is SessionEvent => event.kind === "session");
+  const resumed = events.findLastIndex((event) => event.kind === "resumed");
+  const pid = resumed === -1 ? (start.pid ?? null) : (events[resumed] as ResumedEvent).pid;
+  const stopped =
+    events.slice(resumed + 1).findLast((event): event is StoppedEvent => event.kind === "stopped") ?? null;
   const end = events.findLast((event): event is EndEvent => event.kind === "end") ?? null;
-  return { id, status: end === null ? "running" : end.outcome, start, stage, entries, handoff, session, end };
+  const status = end !== null ? end.outcome : stopped !== null ? "stopped" : "running";
+  return { id, status, start, stage, entries, handoff, session, pid, sessionPid: lastSession?.pid ?? null, stopped, end };
 }

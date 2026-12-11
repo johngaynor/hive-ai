@@ -1,8 +1,10 @@
 // Shared by the tests: temp folders, writing a tree, a hive home, a git
-// clone, and running the CLI.
+// clone, running the CLI, or starting it to signal it, and waiting on what a
+// run logs.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,19 +48,83 @@ export interface CliOptions {
   input?: string;
 }
 
-/** Runs `node src/cli.ts <args>` from the repo's root. */
-export function runCli(args: string[], options: CliOptions = {}): Run {
+function cliEnv(options: CliOptions): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries({ ...process.env, ...options.env })) {
     if (value !== undefined) env[name] = value;
   }
-  // Node 24 may warn that type stripping is experimental; that is Node's, not hive's.
-  const result = spawnSync(
-    process.execPath,
-    ["--disable-warning=ExperimentalWarning", path.join(REPO, "src", "cli.ts"), ...args],
-    { cwd: REPO, encoding: "utf8", env, input: options.input ?? "" },
-  );
+  return env;
+}
+
+// Node 24 may warn that type stripping is experimental; that is Node's, not hive's.
+const cliArgs = (args: string[]) => ["--disable-warning=ExperimentalWarning", path.join(REPO, "src", "cli.ts"), ...args];
+
+/** Runs `node src/cli.ts <args>` from the repo's root. */
+export function runCli(args: string[], options: CliOptions = {}): Run {
+  const result = spawnSync(process.execPath, cliArgs(args), {
+    cwd: REPO,
+    encoding: "utf8",
+    env: cliEnv(options),
+    input: options.input ?? "",
+  });
   return { stdout: result.stdout, stderr: result.stderr, code: result.status };
+}
+
+export interface StartedCli {
+  /** The CLI's process, for a test to signal or kill. */
+  child: ChildProcess;
+  /** Resolves once it has exited and its output has closed. */
+  done: Promise<Run>;
+}
+
+/**
+ * Starts `node src/cli.ts <args>` from the repo's root without waiting for it,
+ * with an empty stdin, so that a test can signal it, or kill it, while it runs.
+ */
+export function startCli(args: string[], options: Omit<CliOptions, "input"> = {}): StartedCli {
+  const child = spawn(process.execPath, cliArgs(args), { cwd: REPO, env: cliEnv(options), stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout!.on("data", (chunk) => (stdout += chunk));
+  child.stderr!.on("data", (chunk) => (stderr += chunk));
+  const done = new Promise<Run>((resolve) => child.on("close", (code) => resolve({ stdout, stderr, code })));
+  return { child, done };
+}
+
+/** Resolves once `check` holds, read every 20 ms, or rejects, naming `what`, after `ms`. */
+export function waitFor(check: () => boolean, what: string, ms = 20_000): Promise<void> {
+  const until = Date.now() + ms;
+  return new Promise((resolve, reject) => {
+    const timer = setInterval(() => {
+      if (check()) {
+        clearInterval(timer);
+        resolve();
+      } else if (Date.now() > until) {
+        clearInterval(timer);
+        reject(new Error(`waited ${ms} ms for ${what}`));
+      }
+    }, 20);
+  });
+}
+
+/** A run's events in the home, as the JSON its log holds, or none when it has no log yet. */
+export function loggedEvents(home: string, id: string): Record<string, unknown>[] {
+  const file = path.join(home, "runs", id, "log.jsonl");
+  if (!existsSync(file)) return [];
+  const text = readFileSync(file, "utf8");
+  // A line being written may not be whole yet.
+  return text.split("\n").slice(0, -1).map((line) => JSON.parse(line));
+}
+
+/** Waits for the home's one run to log an event `match` holds to, and gives the run's id. */
+export async function waitForEvent(home: string, match: (event: Record<string, unknown>) => boolean): Promise<string> {
+  let id = "";
+  await waitFor(() => {
+    const runs = existsSync(path.join(home, "runs")) ? readdirSync(path.join(home, "runs")) : [];
+    id = runs[0] ?? "";
+    return runs.length === 1 && loggedEvents(home, id).some(match);
+  }, "the event in the run's log");
+  return id;
 }
 
 /** A path for a new HIVE_HOME, which does not exist yet, removed once the test ends. */
