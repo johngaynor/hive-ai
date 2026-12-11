@@ -1,8 +1,11 @@
 // A run of the foreman on an ask: the first interpreter. It works from the
 // resolved model alone, never the tree's files, and checks everything it can
 // before it makes anything, so that a run it refuses leaves nothing behind.
-// Then it logs the run's start, makes the worktrees, and runs the session,
-// watching the log for its hand-off. It stops the session on the hand-off, and
+// It runs a blueprint of one leaf stage that the foreman runs, inline in the
+// foreman's session, as SPEC §5.3 runs a stage whose worker is its scope's,
+// and refuses any other blueprint.
+// Then it logs the run's start, and the stage it enters, makes the worktrees,
+// and runs the session, watching the log for its hand-off. It stops the session on the hand-off, and
 // logs the run's end from it: only hive run logs an end, so that a session
 // never moves a run on its own say. A session that exits without a hand-off
 // ends the run as failed.
@@ -13,10 +16,11 @@ import { checkClone, cloneOf, headCommit, readRepos, repoKey } from "./home.ts";
 import { startSession } from "./harness/claude-code.ts";
 import type { Session, SessionExit } from "./harness/claude-code.ts";
 import { formatError } from "./commands/validate.ts";
+import { listed } from "./handoff.ts";
 import type { Output } from "./commands/validate.ts";
 import { readTree } from "./loader/read.ts";
 import { DEFAULT_HARNESS, resolve } from "./loader/resolve.ts";
-import type { Repository, ResolvedFactory } from "./model.ts";
+import type { BlueprintScope, BlueprintStage, Repository, ResolvedFactory } from "./model.ts";
 import { addWorktree } from "./runner/worktree.ts";
 import { appendEvent, foldRun, makeRun, readEvents } from "./store/log.ts";
 import type { HandoffEvent, RunRepository } from "./store/log.ts";
@@ -44,6 +48,38 @@ export function preparedRepositories(factory: ResolvedFactory): Repository[] {
   );
 }
 
+/**
+ * The stage a blueprint's run enters and runs, or why hive can't run the
+ * blueprint yet: it runs one leaf stage, run by the foreman, with no gates and
+ * no edge back to itself. Every reason it finds is given.
+ */
+export function oneStage(blueprint: BlueprintScope, foreman: string): { ok: true; stage: BlueprintStage } | { ok: false; reasons: string[] } {
+  const stages = Object.values(blueprint.stages);
+  if (stages.length !== 1) {
+    const names = listed(stages.map((stage) => stage.name));
+    return { ok: false, reasons: [`its blueprint has ${stages.length} stages, ${names}, and hive runs a blueprint of one stage so far`] };
+  }
+  const stage = stages[0]!;
+  const reasons: string[] = [];
+  if (stage.scope !== null) reasons.push(`the stage ${stage.name} is a nested scope, which hive does not run yet`);
+  if (stage.worker !== foreman) {
+    reasons.push(
+      `the stage ${stage.name} is run by ${stage.worker}, not the foreman ${foreman}, and hive does not run a stage as a child run yet`,
+    );
+  }
+  const gates = Object.keys(stage.gates);
+  if (gates.length > 0) reasons.push(`the stage ${stage.name} has gates, ${listed(gates)}, which hive does not run yet`);
+  if (stage.to.some((edge) => edge.stage === stage.name)) {
+    reasons.push(`the stage ${stage.name} has an edge back to itself, and hive does not run a move between stages yet`);
+  }
+  return reasons.length > 0 ? { ok: false, reasons } : { ok: true, stage };
+}
+
+/** A stage's message to its session: the stage's prompt, then the ask. */
+export function stageMessage(stage: BlueprintStage, ask: string): string {
+  return `${stage.prompt!.replace(/\s+$/, "")}\n\nThe ask:\n\n${ask}`;
+}
+
 /** Runs the tree's foreman on the ask, and gives hive run's exit code. */
 export async function runForeman(treePath: string, ask: string, options: RunOptions): Promise<number> {
   const { home, env, output, hive } = options;
@@ -57,8 +93,11 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
   const foreman = factory.workers[factory.foreman]!;
 
   const problems: string[] = [];
+  let stage: BlueprintStage | null = null;
   if (factory.blueprint !== null) {
-    problems.push(`${treePath} has a blueprint, which hive does not run yet: hive run runs the foreman alone`);
+    const checked = oneStage(factory.blueprint, factory.foreman);
+    if (checked.ok) stage = checked.stage;
+    else problems.push(...checked.reasons.map((reason) => `${treePath}: ${reason}`));
   }
   if (foreman.harness.type !== DEFAULT_HARNESS) {
     problems.push(
@@ -106,6 +145,8 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
   const run = makeRun(home);
   const at = () => new Date().toISOString();
   appendEvent(run.dir, { kind: "start", at: at(), tree: path.resolve(treePath), ask, factory, repositories });
+  // With one stage, start's every edge goes to it.
+  if (stage !== null) appendEvent(run.dir, { kind: "stage", at: at(), stage: stage.name });
   const fail = (reason: string, exitCode: number | null = null, signal: string | null = null) => {
     appendEvent(run.dir, { kind: "end", at: at(), outcome: "failed", reason, exitCode, signal });
     output.err(`hive: run ${run.id} failed: ${describeEnd(reason, exitCode, signal)}`);
@@ -123,11 +164,16 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
       const added = addWorktree(repo.clone, repo.commit, dest);
       if (!added.ok) return fail(added.message);
     }
-    output.err(`hive: run ${run.id}: the foreman ${foreman.name} is at work in ${workDir}`);
+    output.err(
+      stage === null
+        ? `hive: run ${run.id}: the foreman ${foreman.name} is at work in ${workDir}`
+        : `hive: run ${run.id}: the foreman ${foreman.name} is at work on the stage ${stage.name} in ${workDir}`,
+    );
     const session = startSession(
       {
-        ask,
+        ask: stage === null ? ask : stageMessage(stage, ask),
         prompt: foreman.prompt,
+        stage,
         model: foreman.harness.model,
         cwd: workDir,
         run: run.id,

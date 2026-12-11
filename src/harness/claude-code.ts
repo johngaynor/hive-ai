@@ -4,12 +4,16 @@
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { BlueprintStage } from "../model.ts";
 import { HANDOFF_TOOL, withHandoffInstructions } from "./instructions.ts";
 
 export interface SessionSpec {
+  /** The session's message: the ask, or in a stage, the stage's prompt and then the ask. */
   ask: string;
   /** The worker's prompt, added to Claude Code's own system prompt, with how to hand off after it. */
   prompt: string;
+  /** The blueprint's stage the session runs, which the hand-off instructions name, or `null` outside a blueprint. */
+  stage: BlueprintStage | null;
   /** `""` leaves the model to Claude Code. */
   model: string;
   /** The folder the session works in. */
@@ -40,9 +44,9 @@ export interface SessionExit {
  * command: bypassPermissions would let a session nobody watches run anything
  * on this machine. The one command it may run is hive handoff.
  */
-export function claudeArgs(spec: Pick<SessionSpec, "ask" | "prompt" | "model" | "run">): string[] {
+export function claudeArgs(spec: Pick<SessionSpec, "ask" | "prompt" | "stage" | "model" | "run">): string[] {
   return [
-    `--append-system-prompt=${withHandoffInstructions(spec.prompt, spec.run)}`,
+    `--append-system-prompt=${withHandoffInstructions(spec.prompt, spec.run, spec.stage)}`,
     ...(spec.model === "" ? [] : [`--model=${spec.model}`]),
     "--permission-mode",
     "acceptEdits",

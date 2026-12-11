@@ -30,6 +30,14 @@ export interface StartEvent {
   repositories: RunRepository[];
 }
 
+/** The run entering a stage of its blueprint, which only hive run logs. */
+export interface StageEvent {
+  kind: "stage";
+  at: string;
+  /** The stage's name. */
+  stage: string;
+}
+
 /** How a session says its work ended. */
 export type HandoffStatus = "done" | "failed";
 
@@ -39,6 +47,12 @@ export interface HandoffEvent {
   at: string;
   status: HandoffStatus;
   summary: string;
+  /** In a stage, the stage it hands off: the run's current stage. Absent outside a blueprint. */
+  stage?: string;
+  /** In a stage, the next stage it picks from the stage's `to` edges, or `null` when it picks none. */
+  next?: string | null;
+  /** In a stage, what the stage returns, as its outputs text, or `""`. */
+  outputs?: string;
 }
 
 /** A hand-off hive handoff refused, with why. It is no outcome of the run's. */
@@ -65,7 +79,7 @@ export interface EndEvent {
   signal: string | null;
 }
 
-export type RunEvent = StartEvent | HandoffEvent | RefusedEvent | EndEvent;
+export type RunEvent = StartEvent | StageEvent | HandoffEvent | RefusedEvent | EndEvent;
 
 /** A run's state, folded from its events. */
 export interface RunState {
@@ -73,6 +87,8 @@ export interface RunState {
   /** `running` from its start until its end. */
   status: "running" | HandoffStatus;
   start: StartEvent;
+  /** The stage of its blueprint the run is in: the last one it entered, or `null` for none. */
+  stage: string | null;
   /** The first hand-off accepted, which is the one the run ends on, or `null`. */
   handoff: HandoffEvent | null;
   end: EndEvent | null;
@@ -151,7 +167,8 @@ export function readEvents(home: string, id: string): RunEvent[] {
 export function foldRun(id: string, events: RunEvent[]): RunState | null {
   const start = events.find((event): event is StartEvent => event.kind === "start");
   if (start === undefined) return null;
+  const stage = events.findLast((event): event is StageEvent => event.kind === "stage")?.stage ?? null;
   const handoff = events.find((event): event is HandoffEvent => event.kind === "handoff") ?? null;
   const end = events.findLast((event): event is EndEvent => event.kind === "end") ?? null;
-  return { id, status: end === null ? "running" : end.outcome, start, handoff, end };
+  return { id, status: end === null ? "running" : end.outcome, start, stage, handoff, end };
 }

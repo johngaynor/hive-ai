@@ -8,7 +8,8 @@ and hive is that runtime.
 
 So far, the `hive` command checks a tree, prints the factory model it
 resolves to, and runs the tree's foreman on an ask, on this machine, until
-the foreman hands off how its work ended.
+the foreman hands off how its work ended: on its own, or through a blueprint
+of one stage.
 
 ## Install
 
@@ -85,9 +86,10 @@ hive run examples/minimal "Add a section on installing to the README"
 ```
 
 `hive run <tree> <ask>` checks everything before it makes anything. It starts
-nothing, and says why, when the tree is not valid, when it has a blueprint,
-which hive does not run yet, when the foreman's harness is not `claude-code`,
-or when a repository the run prepares has no clone set. The run prepares each
+nothing, and says why, when the tree is not valid, when it has a blueprint
+hive does not run yet, as [below](#run-a-one-stage-blueprint) says, when the
+foreman's harness is not `claude-code`, or when a repository the run prepares
+has no clone set. The run prepares each
 repository that is not `deferred`, and each one the foreman's `requiredRepos`
 names.
 
@@ -126,6 +128,30 @@ logs an end: a session never moves a run on its own say. When the session
 exits without a hand-off, `hive run` ends the run as failed, and exits 1. The
 worktrees are kept.
 
+## Run a one-stage blueprint
+
+```sh
+hive run examples/one-stage "Add a section on installing to the README"
+```
+
+`examples/one-stage` declares a blueprint: `start`, one stage, `change`, that
+the foreman runs, and `end`. Its prompt is in `stages/change.md`, and it
+declares its `outputs` and goes `to: end`. `hive run` runs a blueprint whose
+root scope has one leaf stage, with a `prompt`, run by the foreman. As section
+5.3 of the spec says, a stage whose worker is the scope's runs inline, in the
+foreman's own session. It starts nothing, and says why, on any other
+blueprint: one of more than one stage, a stage with `gates`, a stage that is a
+nested scope, a stage run by a worker other than the foreman, which would be a
+child run, or a stage with an edge back to itself.
+
+After the run's start, `hive run` logs that the run has entered the stage.
+The session is started as for the foreman on its own, but its message is the
+stage's prompt, then the ask, and how to hand off names the stage, each of its
+`to` edges, with its `when`, and the `outputs` it declares. The session hands
+off the stage with three more lines, which `hive handoff` checks against
+what the stage declares, as below. The run ends only on a hand-off that
+`hive handoff` has recorded.
+
 ## Hand off a run's outcome
 
 ```sh
@@ -142,11 +168,31 @@ lines are:
 - `status`: `done` when the ask is done, or `failed` when it can't be.
 - `summary`: what the session did.
 
-Both are needed, each once, and no other line is. `hive handoff` refuses a
-block that is not so, and a run that does not exist, has ended or has handed
-off already. It says why, logs the refusal in the run's log when there is
-one, and exits 1, and the refusal is no outcome of the run's. It exits 0 when
-it has recorded the hand-off.
+Both are needed, each once, and no other line is, but in a stage of a
+blueprint, whose block has these too:
+
+- `stage`: the stage the run is at, which it must name.
+- `next`: the stage the run goes to next, which must be one of the stage's
+  `to` edges, such as `end`. A hand-off of `done` must give it.
+- `outputs`: what the stage returns, on one line. It must not be empty when
+  the stage declares `outputs`. OFS gives a stage's outputs as free text, so
+  `hive handoff` checks that they are given, not what they say.
+
+```sh
+hive handoff 20261211T055237Z-a1b2 <<'EOF'
+stage: change
+status: done
+next: end
+outputs: Added an Install section to README.md, and read it through.
+summary: Added a section on installing to the README.
+EOF
+```
+
+`hive handoff` refuses a block that is not so, and a run that does not exist,
+has ended or has handed off already. It says why, logs the refusal in the
+run's log when there is one, and exits 1, and the refusal is no outcome of the
+run's: a run in a stage stays in it, and its session can give another block.
+It exits 0 when it has recorded the hand-off.
 
 ## Read what a run did
 
@@ -155,9 +201,10 @@ hive log 20261211T055237Z-a1b2
 ```
 
 `hive log <run>` prints each event of the run in the order it was logged, one
-line each: its time, its kind and what happened: the run's start, its
-hand-off with its status and summary, a refused hand-off with its reasons,
-and its end. The log is append-only, and a run's state is folded from it.
+line each: its time, its kind and what happened: the run's start, the stage
+of its blueprint it entered, its hand-off with its status and summary, and in
+a stage, the stage, the next stage and the outputs, a refused hand-off with
+its reasons, and its end. The log is append-only, and a run's state is folded from it.
 
 ## Develop
 

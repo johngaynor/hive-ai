@@ -1,0 +1,21 @@
+schemaVersion: "0.1"
+name: One-stage factory
+description: The smallest blueprint hive runs, with one stage that the foreman runs.
+repositories:
+  - owner: johngaynor
+    name: hive-ai
+workerDefaults:
+  model: claude-sonnet-4-5
+blueprint:
+  worker: foreman
+  start:
+    to: change
+  stages:
+    change:
+      displayName: Make the change
+      description: Makes the change the ask names, and checks it.
+      worker: foreman
+      prompt:
+        file: stages/change.md
+      outputs: What was changed, file by file, and how it was checked.
+      to: end
