@@ -1,25 +1,42 @@
 #!/bin/sh
 # Stands in for the claude command in the tests, through HIVE_CLAUDE. It
-# records its arguments, each ending in a NUL, its folder and
-# its environment in the folder FAKE_CLAUDE_RECORD.
+# counts its calls in the folder FAKE_CLAUDE_RECORD, in count, and records
+# each call's arguments, each ending in a NUL, its folder and its environment
+# there, as argv.<n>, cwd.<n> and env.<n> for its call <n>, from 1. It also
+# writes the last call's as argv, cwd and env.
 #
-# With FAKE_CLAUDE_BLOCK set, it then copies the run's log as it is before the
-# hand-off to log-before, pipes the block to the hive that PATH finds, as
-# hive handoff "$HIVE_RUN", adding what it prints to handoff. When hive refuses
-# the block, it gives the next one, FAKE_CLAUDE_BLOCK_2, then
-# FAKE_CLAUDE_BLOCK_3 and so on, as a session that fixes what hive named does,
-# and exits 1 when there is no next one. Once a block is recorded, it waits to
-# be stopped, writing the signal that stops it to stopped, or, with
-# FAKE_CLAUDE_AFTER_HANDOFF set to exit, exits 0 at once, as a session whose
-# last act is its hand-off does. Otherwise it exits with FAKE_CLAUDE_EXIT, or 0.
+# With FAKE_CLAUDE_<n>_BLOCK set for its call <n>, or FAKE_CLAUDE_BLOCK for
+# call 1, it then copies the run's log as it is before the hand-off to
+# log-before.<n>, and log-before, pipes the block to the hive that PATH finds,
+# as hive handoff "$HIVE_RUN", adding what it prints to handoff. When hive
+# refuses the block, it gives the call's next one, FAKE_CLAUDE_<n>_BLOCK_2, or
+# FAKE_CLAUDE_BLOCK_2 for call 1, then _3 and so on, as a session that fixes
+# what hive named does, and exits 1 when there is no next one. Once a block is
+# recorded, it waits to be stopped, writing the signal that stops it to
+# stopped and stopped.<n>, or, with FAKE_CLAUDE_AFTER_HANDOFF set to exit,
+# exits 0 at once, as a session whose last act is its hand-off does. Otherwise
+# it exits with FAKE_CLAUDE_EXIT, or 0.
 set -e
-printf '%s\0' "$@" > "$FAKE_CLAUDE_RECORD/argv"
-pwd -P > "$FAKE_CLAUDE_RECORD/cwd"
-env > "$FAKE_CLAUDE_RECORD/env"
-if [ -z "${FAKE_CLAUDE_BLOCK:-}" ]; then
+record=$FAKE_CLAUDE_RECORD
+call=$(( $(cat "$record/count" 2> /dev/null || echo 0) + 1 ))
+echo "$call" > "$record/count"
+printf '%s\0' "$@" > "$record/argv.$call"
+pwd -P > "$record/cwd.$call"
+env > "$record/env.$call"
+for file in argv cwd env; do
+  cp "$record/$file.$call" "$record/$file"
+done
+prefix=FAKE_CLAUDE_${call}_BLOCK
+eval "block=\${$prefix:-}"
+if [ -z "$block" ] && [ "$call" = 1 ]; then
+  prefix=FAKE_CLAUDE_BLOCK
+  block=${FAKE_CLAUDE_BLOCK:-}
+fi
+if [ -z "$block" ]; then
   exit "${FAKE_CLAUDE_EXIT:-0}"
 fi
-cp "$HIVE_HOME/runs/$HIVE_RUN/log.jsonl" "$FAKE_CLAUDE_RECORD/log-before"
+cp "$HIVE_HOME/runs/$HIVE_RUN/log.jsonl" "$record/log-before.$call"
+cp "$record/log-before.$call" "$record/log-before"
 # The wait and the trap come before the hand-off, since hive run may stop the
 # fake as soon as the hand-off is in the log. The sleep holds none of the
 # fake's output open, so that the test, which reads hive's output to its end,
@@ -27,12 +44,11 @@ cp "$HIVE_HOME/runs/$HIVE_RUN/log.jsonl" "$FAKE_CLAUDE_RECORD/log-before"
 sleep 60 < /dev/null > /dev/null 2>&1 &
 waiting=$!
 trap 'kill "$waiting" 2> /dev/null || true' EXIT
-trap 'echo TERM > "$FAKE_CLAUDE_RECORD/stopped"; exit 143' TERM
-block=$FAKE_CLAUDE_BLOCK
+trap 'echo TERM > "$record/stopped.$call"; cp "$record/stopped.$call" "$record/stopped"; exit 143' TERM
 n=1
-until printf '%s\n' "$block" | hive handoff "$HIVE_RUN" >> "$FAKE_CLAUDE_RECORD/handoff" 2>&1; do
+until printf '%s\n' "$block" | hive handoff "$HIVE_RUN" >> "$record/handoff" 2>&1; do
   n=$((n + 1))
-  eval "block=\${FAKE_CLAUDE_BLOCK_$n:-}"
+  eval "block=\${${prefix}_$n:-}"
   if [ -z "$block" ]; then
     exit 1
   fi
@@ -41,4 +57,5 @@ if [ "${FAKE_CLAUDE_AFTER_HANDOFF:-wait}" = exit ]; then
   exit 0
 fi
 wait "$waiting"
-echo "not stopped" > "$FAKE_CLAUDE_RECORD/stopped"
+echo "not stopped" > "$record/stopped.$call"
+cp "$record/stopped.$call" "$record/stopped"

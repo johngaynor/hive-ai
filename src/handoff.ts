@@ -3,8 +3,10 @@
 // before anything is recorded, and logs a refusal, with why, in place of a
 // block that fails. In a stage of a blueprint, it checks the block against
 // what the stage declares, too: the stage it names, the next stage it picks
-// and its outputs. A hand-off ends nothing by itself: hive run sees it in the
-// log, stops the session and logs the run's end.
+// and its outputs. Each entry into a stage takes one hand-off, checked against
+// the stage the run is in then. A hand-off moves or ends nothing by itself:
+// hive run sees it in the log, and logs the next stage it enters or the run's
+// end.
 
 import type { BlueprintStage } from "./model.ts";
 import { UnknownRunError, appendEvent, foldRun, readEvents, runDir } from "./store/log.ts";
@@ -108,8 +110,9 @@ export type HandoffResult =
   | { ok: false; reasons: string[]; logged: boolean };
 
 /**
- * Checks the block against the run's state, and appends the hand-off to the
- * run's log when it passes, or a refusal with every reason when it does not.
+ * Checks the block against the run's state, in a blueprint against the stage
+ * the run is in now and the hand-off of its current entry into it, and appends
+ * the hand-off to the run's log when it passes, or a refusal with every reason when it does not.
  * A run that does not exist gets nothing, having no log.
  */
 export function recordHandoff(home: string, id: string, block: string, now: Date = new Date()): HandoffResult {
@@ -129,7 +132,13 @@ export function recordHandoff(home: string, id: string, block: string, now: Date
   const reasons = parsed.ok ? [] : [...parsed.reasons];
   if (parsed.ok && stage !== null) reasons.push(...checkStage(stage, parsed.status, parsed.values));
   if (state.end !== null) reasons.unshift(`run ${id} has ended, as ${state.end.outcome}`);
-  else if (state.handoff !== null) reasons.unshift(`run ${id} has handed off already, as ${state.handoff.status}`);
+  else if (state.handoff !== null) {
+    reasons.unshift(
+      state.stage === null
+        ? `run ${id} has handed off already, as ${state.handoff.status}`
+        : `run ${id} has handed off the stage ${state.stage} already, as ${state.handoff.status}`,
+    );
+  }
   else if (blueprint !== null && stage === null) {
     reasons.unshift(
       state.stage === null

@@ -4,16 +4,24 @@
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { BlueprintStage } from "../model.ts";
 import { HANDOFF_TOOL, withHandoffInstructions } from "./instructions.ts";
 
+/** A session hive names, so that it can be resumed with its context. */
+export interface SessionId {
+  id: string;
+  /** Whether to resume the session of that id, rather than start it. */
+  resume: boolean;
+}
+
 export interface SessionSpec {
-  /** The session's message: the ask, or in a stage, the stage's prompt and then the ask. */
-  ask: string;
+  /** The session's message: the ask, or in a stage, the stage's part, and in the first stage, the ask after it. */
+  message: string;
   /** The worker's prompt, added to Claude Code's own system prompt, with how to hand off after it. */
   prompt: string;
-  /** The blueprint's stage the session runs, which the hand-off instructions name, or `null` outside a blueprint. */
-  stage: BlueprintStage | null;
+  /** Whether the session runs stages of a blueprint, whose messages say how to hand each off. */
+  stages: boolean;
+  /** The session's id, or `null` to leave it to Claude Code. */
+  session: SessionId | null;
   /** `""` leaves the model to Claude Code. */
   model: string;
   /** The folder the session works in. */
@@ -43,17 +51,24 @@ export interface SessionExit {
  * acceptEdits lets the session edit files without asking, but not run any
  * command: bypassPermissions would let a session nobody watches run anything
  * on this machine. The one command it may run is hive handoff.
+ * A session hive names is started with --session-id, and resumed with
+ * --resume, which carries on its conversation with the context it had. Every
+ * other argument is the same on a resume: Claude Code keeps the system prompt
+ * the session started with, and the same text again keeps it after a
+ * compaction.
  */
-export function claudeArgs(spec: Pick<SessionSpec, "ask" | "prompt" | "stage" | "model" | "run">): string[] {
+export function claudeArgs(spec: Pick<SessionSpec, "message" | "prompt" | "stages" | "session" | "model" | "run">): string[] {
+  const session = spec.session === null ? [] : [`${spec.session.resume ? "--resume" : "--session-id"}=${spec.session.id}`];
   return [
-    `--append-system-prompt=${withHandoffInstructions(spec.prompt, spec.run, spec.stage)}`,
+    `--append-system-prompt=${withHandoffInstructions(spec.prompt, spec.run, spec.stages)}`,
     ...(spec.model === "" ? [] : [`--model=${spec.model}`]),
     "--permission-mode",
     "acceptEdits",
     `--allowedTools=${HANDOFF_TOOL}`,
+    ...session,
     "-p",
     "--",
-    spec.ask,
+    spec.message,
   ];
 }
 

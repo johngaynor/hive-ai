@@ -181,11 +181,6 @@ const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegE
     error: /the foreman foreman runs on the codex harness/,
   },
   {
-    name: "a blueprint of two stages",
-    files: { "factory.yaml": FACTORY + blueprint(stage("build", "check") + stage("check", "end")) },
-    error: /its blueprint has 2 stages, build and check, and hive runs a blueprint of one stage so far/,
-  },
-  {
     name: "a blueprint whose stage has a gate",
     files: {
       "factory.yaml":
@@ -220,7 +215,31 @@ const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegE
       "factory.yaml":
         FACTORY + blueprint(stage("build", "\n        - stage: build\n          when: it needs more\n        - stage: end\n          when: it is done")),
     },
-    error: /the stage build has an edge back to itself, and hive does not run a move between stages yet/,
+    error: /the stage build has an edge back to itself, and hive does not run a loop yet/,
+  },
+  {
+    name: "a blueprint whose stage has an edge back to an earlier stage",
+    files: {
+      "factory.yaml":
+        FACTORY +
+        blueprint(
+          stage("build", "check") +
+            stage("check", "\n        - stage: build\n          when: it fails\n        - stage: end\n          when: it passes"),
+        ),
+    },
+    error: /the stage check has an edge back to build, which leads to check again, and hive does not run a loop yet/,
+  },
+  {
+    name: "a blueprint whose start has edges to two stages",
+    files: {
+      "factory.yaml":
+        FACTORY +
+        blueprint(stage("build", "end") + stage("check", "end")).replace(
+          "    to: build\n",
+          "    to:\n      - stage: build\n        when: it needs building\n      - stage: check\n        when: it is built\n",
+        ),
+    },
+    error: /its blueprint's start has edges to more than one stage, build and check, and hive can't judge a when on start/,
   },
 ];
 
