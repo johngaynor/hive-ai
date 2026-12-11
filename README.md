@@ -157,8 +157,12 @@ the repository and why:
 hive: warning: acme/shop starts its branch hive/20261211T055237Z-a1b2 at its clone's HEAD, since it has no origin
 ```
 
-git is never left to ask for a password, so an `origin` that needs one counts
-as one that can't be reached. The run's start, which `hive log` prints, names
+git is never left to ask anything, so an `origin` that needs a password
+counts as one that can't be reached: it asks for no username or password on
+the terminal, opens no askpass dialog, and runs ssh in batch mode, so that ssh
+asks for no passphrase or new host key. The ssh command git would run, from
+`GIT_SSH_COMMAND` or the clone's `core.sshCommand`, is kept, with `-o
+BatchMode=yes` added. A `GIT_SSH` program is left as it is. The run's start, which `hive log` prints, names
 each repository's branch, the commit it started at, and whether that came
 from `origin/<branch>` or `HEAD`:
 

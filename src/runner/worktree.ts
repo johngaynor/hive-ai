@@ -12,8 +12,10 @@ export type WorktreeResult = { ok: true } | { ok: false; message: string };
  */
 export function addWorktree(clone: string, commit: string, dest: string, branch: string | null): WorktreeResult {
   const on = branch === null ? ["--detach"] : ["-b", branch];
+  // A partial clone fetches the files it checks out from its remote, so nothing may ask then either.
   const add = spawnSync("git", ["-C", clone, "worktree", "add", ...on, "--quiet", "--", dest, commit], {
     encoding: "utf8",
+    env: noninteractive(clone, process.env),
   });
   if (add.error !== undefined) return { ok: false, message: `could not run git: ${add.error.message}` };
   if (add.status !== 0) {
@@ -32,11 +34,12 @@ export type StartPoint = { ok: true; base: string; commit: string } | { ok: fals
  * Finds the default branch of the clone's `origin` with `git ls-remote
  * --symref`, fetches it into `refs/remotes/origin/<branch>`, and gives that
  * branch and its commit. Only the clone's remote-tracking ref changes. git is
- * never left to ask for a password, so an `origin` that needs one fails.
+ * never left to ask anything, as noninteractive() says, so an `origin` that
+ * needs a password fails.
  */
 export function startPoint(clone: string): StartPoint {
-  const git = (...args: string[]) =>
-    spawnSync("git", ["-C", clone, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const env = noninteractive(clone, process.env);
+  const git = (...args: string[]) => spawnSync("git", ["-C", clone, ...args], { encoding: "utf8", env });
   const failed = (what: string, result: ReturnType<typeof git>) =>
     result.error !== undefined
       ? `could not run git: ${result.error.message}`
@@ -56,6 +59,28 @@ export function startPoint(clone: string): StartPoint {
   const commit = git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}^{commit}`);
   if (commit.status !== 0) return { ok: false, reason: `origin/${base} names no commit after the fetch` };
   return { ok: true, base, commit: commit.stdout.trim() };
+}
+
+/**
+ * The environment for a git command that reaches the clone's remote with no
+ * one to answer it, so that nothing it runs can ask anything:
+ *
+ * - git asks for no username or password on the terminal;
+ * - an empty GIT_ASKPASS ends git's search for an askpass, so that neither
+ *   core.askPass nor SSH_ASKPASS opens a dialog;
+ * - Git Credential Manager, where it is the credential helper, opens no window;
+ * - ssh runs in batch mode, so that it asks for no passphrase, password or new
+ *   host key. The ssh command git would run is kept, from GIT_SSH_COMMAND or
+ *   else the clone's core.sshCommand, in git's order, with `-o BatchMode=yes`
+ *   added. A GIT_SSH program, which git runs only when neither is set, is left
+ *   as it is, since it may not be ssh, nor take ssh's options.
+ */
+function noninteractive(clone: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const quiet: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", GCM_INTERACTIVE: "never" };
+  const configured = spawnSync("git", ["-C", clone, "config", "--get", "core.sshCommand"], { encoding: "utf8" });
+  const ssh = env.GIT_SSH_COMMAND || (configured.status === 0 ? configured.stdout.trim() : "") || (env.GIT_SSH ? null : "ssh");
+  if (ssh !== null) quiet.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes`;
+  return quiet;
 }
 
 /** The first line of git's message, which says what went wrong, as a warning gives it. */

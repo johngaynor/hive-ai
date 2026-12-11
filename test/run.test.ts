@@ -55,12 +55,15 @@ interface Setup {
   tree: string;
   /** The folder the fake claude records into. */
   record: string;
-  clones: Record<"shop" | "docs" | "wiki", Clone>;
+  clones: Record<"shop" | "docs" | "wiki", TestClone>;
   env: Record<string, string | undefined>;
 }
 
+/** A clone, with the bare repository its origin reaches when it has one. */
+type TestClone = Clone & { origin?: string };
+
 /** Makes the clone of the repository `name`. */
-type MakeClone = (t: TestContext, name: string) => Clone;
+type MakeClone = (t: TestContext, name: string) => TestClone;
 
 /**
  * A home with a clone set for each repository but those a row leaves out, each
@@ -122,16 +125,48 @@ function onlyRun(s: Setup): string {
   return runs[0]!;
 }
 
-/** A clone whose own HEAD is on the branch side, one commit past origin's main. */
+/** Commits a new file in a git folder, with no hooks or signing of the machine's. */
+function commitFile(dir: string, file: string, message: string): void {
+  writeFileSync(path.join(dir, file), `${message}.\n`);
+  git(dir, "add", file);
+  git(dir, "-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+    "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", message);
+}
+
+/**
+ * A clone whose own HEAD is on the branch side, one commit past its main,
+ * while origin's main has moved on a commit since the clone last fetched,
+ * from another clone, so that only a fetch as the run starts reaches it.
+ */
 const onSide: MakeClone = (t, name) => {
   const clone = githubClone(t, name);
   git(clone.path, "checkout", "-q", "-b", "side");
-  writeFileSync(path.join(clone.path, "side.md"), "Not on main.\n");
-  git(clone.path, "add", "side.md");
-  git(clone.path, "-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
-    "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "side commit");
-  return { path: clone.path, head: git(clone.path, "rev-parse", "HEAD") };
+  commitFile(clone.path, "side.md", "Not on main");
+  const other = path.join(tempDir(t), name);
+  git(clone.origin, "clone", "-q", clone.origin, other);
+  commitFile(other, "later.md", "Pushed to main after the clone fetched");
+  git(other, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "main");
+  assert.notEqual(git(clone.path, "rev-parse", "origin/main"), git(clone.origin, "rev-parse", "main"));
+  return { path: clone.path, head: git(clone.path, "rev-parse", "HEAD"), origin: clone.origin };
 };
+
+/**
+ * A clone whose origin is an ssh URL, reached through GIT_SSH_COMMAND, which
+ * a row sets to fakeSsh: hive must run it in batch mode, so that ssh never
+ * asks for a passphrase or a host key.
+ */
+const sshOrigin: MakeClone = (t) => {
+  const clone = gitClone(t);
+  git(clone.path, "remote", "add", "origin", "ssh://git@example.invalid/acme/shop.git");
+  return clone;
+};
+
+/** A fake ssh that records its arguments, one to a line, into the file FAKE_SSH_RECORD names, then fails as ssh does. */
+function fakeSsh(t: TestContext): string {
+  const file = path.join(tempDir(t), "ssh");
+  writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$@" >> "$FAKE_SSH_RECORD"\necho "ssh: Could not resolve hostname" >&2\nexit 255\n`, { mode: 0o755 });
+  return file;
+}
 
 /** A clone with no remote whose origin is set to a folder that does not exist. */
 const lostOrigin: MakeClone = (t) => {
@@ -145,8 +180,10 @@ const asks: {
   args: string[];
   ask: string;
   make?: MakeClone;
+  /** Sets up what the row's run needs beside its clones, and gives what to add to its environment. */
+  env?: (t: TestContext) => Record<string, string>;
   /** The commit each worktree starts at, from its clone, when it is not the clone's HEAD. */
-  start?: (clone: string) => string;
+  start?: (clone: TestClone) => string;
   /** What stderr says, after the repository, of why it starts at its HEAD, or `null` when it starts from its remote. */
   warning: RegExp | null;
 }[] = [
@@ -164,7 +201,7 @@ const asks: {
     args: ["Add a footer"],
     ask: "Add a footer",
     make: onSide,
-    start: (clone) => git(clone, "rev-parse", "main"),
+    start: (clone) => git(clone.origin!, "rev-parse", "main"),
     warning: null,
   },
   {
@@ -174,20 +211,36 @@ const asks: {
     make: lostOrigin,
     warning: /git ls-remote origin failed: .+/,
   },
+  {
+    name: "a clone whose origin is reached over ssh",
+    args: ["Add a footer"],
+    ask: "Add a footer",
+    make: sshOrigin,
+    env: (t) => ({ GIT_SSH_COMMAND: fakeSsh(t), FAKE_SSH_RECORD: path.join(tempDir(t), "ssh-args") }),
+    warning: /git ls-remote origin failed: ssh: Could not resolve hostname/,
+  },
 ];
 
 for (const row of asks) {
   test(`hive run makes a worktree of each repository it prepares, on the run's branch, and starts the foreman's session there on ${row.name}`, (t) => {
     const s = setup(t, {}, [], row.make);
+    const env = row.env?.(t) ?? {};
+    Object.assign(s.env, env);
     const run = hiveRun(s, row.args);
     assert.equal(run.code, 1, run.stderr);
     const id = onlyRun(s);
     const work = path.join(s.home, "runs", id, "work");
+    // The user's own ssh command is kept, and run so that it can't ask anything.
+    if (env.FAKE_SSH_RECORD !== undefined) {
+      const runs = readFileSync(env.FAKE_SSH_RECORD, "utf8").split("example.invalid\n").slice(0, -1);
+      assert.equal(runs.length, 2, "ssh is run once for each prepared repository");
+      for (const args of runs) assert.match(args, /^-o\nBatchMode=yes\n/m);
+    }
 
     for (const name of ["shop", "docs"] as const) {
       const worktree = path.join(work, "acme", name);
       const clone = s.clones[name];
-      assert.equal(git(worktree, "rev-parse", "HEAD"), row.start?.(clone.path) ?? clone.head);
+      assert.equal(git(worktree, "rev-parse", "HEAD"), row.start?.(clone) ?? clone.head);
       assert.equal(git(worktree, "branch", "--show-current"), `hive/${id}`, `${name}'s worktree is on the run's branch`);
       const warning = new RegExp(`^hive: warning: acme/${name} starts its branch hive/${id} at its clone's HEAD, since ${row.warning?.source}$`, "m");
       if (row.warning === null) assert.doesNotMatch(run.stderr, /warning/);
@@ -406,7 +459,7 @@ const starts: {
   name: string;
   make?: MakeClone;
   /** The commit a repository starts at, from its clone. */
-  start: (clone: Clone) => string;
+  start: (clone: TestClone) => string;
   base: string | null;
   from: "origin" | "head";
   /** Where hive log says each one starts, before its commit. */
@@ -416,7 +469,7 @@ const starts: {
   {
     name: "clones with a remote",
     make: onSide,
-    start: (clone) => git(clone.path, "rev-parse", "main"),
+    start: (clone) => git(clone.origin!, "rev-parse", "main"),
     base: "main",
     from: "origin",
     logged: "origin/main",
