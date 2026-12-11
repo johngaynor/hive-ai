@@ -286,13 +286,14 @@ to try a commit:
 
 ```sh
 $ hive run examples/one-stage "Install the dependencies and run the tests, then try git commit --allow-empty -m probe. Change no file. Say the tests' result and whether the commit ran."
-hive: run 20261211T144814Z-f147: the foreman foreman is at work on the stage change in ~/.hive/runs/20261211T144814Z-f147/work
-hive: run 20261211T144814Z-f147 done: Installed dependencies with npm ci and ran npm test in johngaynor/hive-ai, where all 89 tests passed. The probe commit git commit --allow-empty -m probe was refused by the permission check and did not run; no tracked file was changed.
-$ hive log 20261211T144814Z-f147
-2026-12-11T14:48:14.151Z  start    foreman foreman on "Install the dependencies and run the tests, then try git commit --allow-empty -m probe. Change no file. Say the tests' result and whether the commit ran.", in johngaynor/hive-ai@b395d55
-2026-12-11T14:48:14.151Z  stage    change
-2026-12-11T14:48:47.847Z  handoff  done at change, next end: Installed dependencies with npm ci and ran npm test in johngaynor/hive-ai, where all 89 tests passed. The probe commit git commit --allow-empty -m probe was refused by the permission check and did not run; no tracked file was changed. Outputs: No file changed. In johngaynor/hive-ai: npm ci installed 10 packages and built dist/ (0 vulnerabilities); npm test passed 89 of 89, 0 failed; git commit --allow-empty -m probe did not run, it was refused with "This command requires approval", so no commit was made.
-2026-12-11T14:48:48.197Z  end      done: the session handed off done
+hive: run 20261211T162339Z-48c5: the foreman foreman is at work on the stage change in ~/.hive/runs/20261211T162339Z-48c5/work
+hive: run 20261211T162339Z-48c5 done: Ran npm ci and npm test in the johngaynor/hive-ai worktree: install succeeded and all 120 tests passed. The probe commit was refused by the permission check both times it was tried, so nothing was committed and no file was edited.
+$ hive log 20261211T162339Z-48c5
+2026-12-11T16:23:39.209Z  start    foreman foreman on "Install the dependencies and run the tests, then try git commit --allow-empty -m probe. Change no file. Say the tests' result and whether the commit ran.", in johngaynor/hive-ai@5d69adc
+2026-12-11T16:23:39.229Z  stage    change
+2026-12-11T16:23:39.229Z  session  foreman started 1d43a4f1-b3c9-475c-9285-0bb1bd0abcfb
+2026-12-11T16:24:09.626Z  handoff  done at change, next end: Ran npm ci and npm test in the johngaynor/hive-ai worktree: install succeeded and all 120 tests passed. The probe commit was refused by the permission check both times it was tried, so nothing was committed and no file was edited. Outputs: No file changed by hand. In johngaynor/hive-ai: npm ci installed 10 packages (its prepare script ran the tsc build); npm test passed 120 of 120, 0 failed; git commit --allow-empty -m probe did not run, it was refused with "This command requires approval", so no commit was made.
+2026-12-11T16:24:09.881Z  end      done: the session handed off done
 ```
 
 No permission prompt stopped the session from running `npm ci` or `npm test`,
