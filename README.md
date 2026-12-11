@@ -202,6 +202,46 @@ off to another stage, which the run then goes on to when it is picked up. A
 run with no blueprint ends failed on one, as a session that exits without a
 hand-off does.
 
+## Run ocnus's flow
+
+```sh
+hive run examples/sdlc "Add a section on installing to the README"
+```
+
+`examples/sdlc` declares, as an OFS blueprint, the flow of
+[ocnus](https://github.com/johngaynor/ocnus), the factory hive's own changes
+are built with: `start → define → plan → build → review`, where review may
+send the change back to build. Each stage's prompt, in `stages/`, is a short
+version of the ocnus step of the same name, written for a run that has only
+the ask and the repositories:
+
+- **define** says what the ask wants, as a Specification: why, the Done when
+  items that show it is done, and what is out of scope.
+- **plan** says how it will be built: the approach, the files that change,
+  and how each Done when item will be shown.
+- **build** makes the change, writes and runs its tests, and leaves it in the
+  working tree, uncommitted.
+- **review** checks the change against the Specification, runs the tests,
+  and looks for defects. Its `to` is a list of two edges, each with its
+  `when`: back to `build` when a Done when item is not met or a defect must be
+  fixed, and to `end` when every item is met.
+
+The foreman runs define, plan and build, inline in its one session, so each
+builds on what the stage before it wrote. A `reviewer` worker runs review, as
+a child run: a fresh session that reads the change with none of the build's
+context, as ocnus's defect pass does, and is started anew each time the run
+enters review. When review sends the change back, the foreman's session is
+resumed in build with review's findings at the top of its message. Each
+stage hands off what the next one needs as its `outputs`, and review declares
+its `inputs`. The tree keeps the default cap of 5 entries a stage, so a
+run whose review sends the change back a fifth time ends failed, rather than
+enter build a sixth time. Both workers may run hive-ai's `npm ci`, `npm run typecheck`
+and `npm test`, as [below](#let-a-session-run-commands) says. `hive log <run>`
+shows each stage entered, each session started or resumed, with its worker,
+and each hand-off, so a send-back shows as build and review entered again.
+Ocnus's approvals between its steps, and its pr step, need gates and the
+delivery layer, which hive does not have yet.
+
 ## Resume a run
 
 ```sh

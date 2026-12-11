@@ -1,0 +1,72 @@
+schemaVersion: "0.1"
+name: SDLC factory
+description: >-
+  Ocnus's own flow as a blueprint: define what is wanted, plan how, build it,
+  and review it with fresh eyes, which may send the change back to build.
+repositories:
+  - owner: johngaynor
+    name: hive-ai
+workerDefaults:
+  harness:
+    type: claude-code
+    model: ""
+  # Hive's own keys go under x-hive. The commands a session may run, beside
+  # hive handoff: hive-ai's install, type check and tests, which build runs to
+  # check its change and review runs to check it again. A run's fresh worktree
+  # has no node_modules.
+  x-hive:
+    commands: [npm ci, npm run typecheck, npm test]
+blueprint:
+  worker: foreman
+  start:
+    to: define
+  stages:
+    define:
+      displayName: Define
+      description: Says what the ask wants, and how to tell when it is done.
+      worker: foreman
+      prompt:
+        file: stages/define.md
+      outputs: >-
+        The Specification: why the change is wanted, the Done when items that
+        show it is done, and what is out of scope.
+      to: plan
+    plan:
+      displayName: Plan
+      description: Says how the change will be built.
+      worker: foreman
+      prompt:
+        file: stages/plan.md
+      outputs: >-
+        The Plan: the approach, the files that change, and how each Done when
+        item will be shown.
+      to: build
+    build:
+      displayName: Build
+      description: Makes the change the Plan says, and checks it.
+      worker: foreman
+      prompt:
+        file: stages/build.md
+      outputs: >-
+        What was changed, file by file, and how each Done when item was
+        checked, with the commands run and their results.
+      to: review
+    review:
+      displayName: Review
+      description: >-
+        Checks the change against the Specification, with none of the build's
+        context, and sends it back to build when it falls short.
+      worker: reviewer
+      prompt:
+        file: stages/review.md
+      inputs: >-
+        The Specification define handed off, and what build changed and how it
+        checked it.
+      outputs: >-
+        Each Done when item, met or not met and why, and each defect found,
+        with its file and line and what it breaks.
+      to:
+        - stage: build
+          when: A Done when item is not met, or a defect must be fixed before the change can pass.
+        - stage: end
+          when: Every Done when item is met, and no defect must be fixed.
