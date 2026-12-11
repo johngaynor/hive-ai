@@ -71,7 +71,8 @@ the HEAD of its clone, and runs the foreman as a headless Claude Code session
 in work/, given the foreman's prompt, the ask and its model. HIVE_CLAUDE
 names the command, which is claude unless it is set. The repositories it
 prepares are each one not deferred, and each the foreman's requiredRepos
-names.
+names. Put -- before an ask that starts with -, as in
+hive run <tree> -- "- Add a footer".
 
 When the session exits, it logs the run's end. The session can't hand off
 yet, so the end is failed, and hive run exits 1. It exits 2 on a usage error.

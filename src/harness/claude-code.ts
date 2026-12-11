@@ -22,31 +22,57 @@ export interface SessionExit {
 }
 
 /**
- * The session's arguments. acceptEdits lets it edit files without asking, but
- * not run any command: bypassPermissions would let a session nobody watches
- * run anything on this machine.
+ * The session's arguments. Each value from the tree is joined to its option
+ * with `=`, and the ask comes last, after `--`, so that no text a tree or an
+ * ask holds is read as an option, as an ask such as `--help` would be.
+ * acceptEdits lets the session edit files without asking, but not run any
+ * command: bypassPermissions would let a session nobody watches run anything
+ * on this machine.
  */
 export function claudeArgs(spec: Omit<SessionSpec, "cwd">): string[] {
   return [
-    "-p",
-    spec.ask,
-    "--append-system-prompt",
-    spec.prompt,
-    ...(spec.model === "" ? [] : ["--model", spec.model]),
+    `--append-system-prompt=${spec.prompt}`,
+    ...(spec.model === "" ? [] : [`--model=${spec.model}`]),
     "--permission-mode",
     "acceptEdits",
+    "-p",
+    "--",
+    spec.ask,
   ];
 }
 
 /**
- * The environment without the calling session's variables whose names start
- * with CLAUDE, so that a session started from inside Claude Code is a session
- * of its own. CLAUDE_CONFIG_DIR stays, since it says where Claude Code's folder
- * is, as ocnus's without_claude_session keeps it.
+ * Claude Code's own settings for how it signs in, which provider it uses and
+ * where its folder is. They say nothing of the session that starts hive, so
+ * they stay.
+ */
+const KEPT_CLAUDE_VARIABLES = new Set([
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+  "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+  "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+  "CLAUDE_CODE_CLIENT_CERT",
+  "CLAUDE_CODE_CLIENT_KEY",
+  "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+]);
+
+/**
+ * The environment without the variables whose names start with CLAUDE, but
+ * for Claude Code's sign-in, provider and folder settings, as ocnus's
+ * without_claude_session keeps CLAUDE_CONFIG_DIR. A Claude Code session marks
+ * the commands it runs with many such variables, as CLAUDECODE and
+ * CLAUDE_CODE_CHILD_SESSION, and more come with new versions, so a session
+ * started from inside one would take itself for that session's child. Every
+ * CLAUDE variable goes but those kept, so that a marker added later goes too.
  */
 export function sessionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(
-    Object.entries(env).filter(([name]) => name === "CLAUDE_CONFIG_DIR" || !name.startsWith("CLAUDE")),
+    Object.entries(env).filter(([name]) => KEPT_CLAUDE_VARIABLES.has(name) || !name.startsWith("CLAUDE")),
   );
 }
 

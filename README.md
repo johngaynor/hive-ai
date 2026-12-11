@@ -97,15 +97,20 @@ the foreman in `work/` as a headless Claude Code session, with no one typing
 in it:
 
 ```sh
-claude -p <ask> --append-system-prompt <the foreman's prompt> --model <its model> --permission-mode acceptEdits
+claude --append-system-prompt=<the foreman's prompt> --model=<its model> --permission-mode acceptEdits -p -- <ask>
 ```
 
 `--model` is left out when the foreman's model is `""`, which leaves it to
-Claude Code. `acceptEdits` lets the session edit files, but asks before it
+Claude Code. The ask comes after `--`, so an ask that starts with `-` is still
+the ask. To give `hive run` one, put `--` before it too, as in
+`hive run <tree> -- "- Add a footer"`. `acceptEdits` lets the session edit files, but asks before it
 runs a command, which a session no one is watching can't answer. The session
-runs without the variables whose names start with `CLAUDE`, but for
-`CLAUDE_CONFIG_DIR`, so that a run started from inside Claude Code is a
-session of its own. `HIVE_CLAUDE` names the command, which is `claude` unless
+runs without the variables whose names start with `CLAUDE`, so that a run
+started from inside Claude Code is a session of its own, and not taken for
+that session's child. Claude Code's own settings for its folder, how it signs
+in and its provider stay: `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`,
+`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and the like, as
+`src/harness/claude-code.ts` lists them. `HIVE_CLAUDE` names the command, which is `claude` unless
 it is set.
 
 When the session exits, `hive run` logs the run's end. A session can't hand

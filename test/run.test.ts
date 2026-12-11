@@ -60,9 +60,14 @@ function setup(t: TestContext, files: TreeFiles = {}, unset: string[] = []): Set
     HIVE_CLAUDE: FAKE_CLAUDE,
     FAKE_CLAUDE_RECORD: record,
     FAKE_CLAUDE_EXIT: "3",
+    // What a Claude Code session marks the commands it runs with.
     CLAUDECODE: "1",
     CLAUDE_CODE_ENTRYPOINT: "cli",
+    CLAUDE_CODE_CHILD_SESSION: "1",
+    // Claude Code's own settings for its folder, how it signs in and its provider.
     CLAUDE_CONFIG_DIR: "/claude/config",
+    CLAUDE_CODE_OAUTH_TOKEN: "token",
+    CLAUDE_CODE_USE_BEDROCK: "1",
   };
   for (const [name, clone] of Object.entries(clones)) {
     if (unset.includes(name)) continue;
@@ -73,8 +78,8 @@ function setup(t: TestContext, files: TreeFiles = {}, unset: string[] = []): Set
   return { home, tree, record, clones, env };
 }
 
-function hiveRun(s: Setup, ask = "Add a footer"): Run {
-  return runCli(["run", s.tree, ask], { env: s.env });
+function hiveRun(s: Setup, args: string[] = ["Add a footer"]): Run {
+  return runCli(["run", s.tree, ...args], { env: s.env });
 }
 
 /** The one run in the home's runs folder. */
@@ -84,44 +89,56 @@ function onlyRun(s: Setup): string {
   return runs[0]!;
 }
 
-test("hive run makes a worktree of each repository it prepares and starts the foreman's session there", (t) => {
-  const s = setup(t);
-  const run = hiveRun(s);
-  assert.equal(run.code, 1, run.stderr);
-  const id = onlyRun(s);
-  const work = path.join(s.home, "runs", id, "work");
+const asks: { name: string; args: string[]; ask: string }[] = [
+  { name: "an ask", args: ["Add a footer"], ask: "Add a footer" },
+  // An ask that looks like an option is still the ask, to hive and to claude.
+  { name: "an ask that starts with --", args: ["--", "--dangerously-skip-permissions"], ask: "--dangerously-skip-permissions" },
+];
 
-  for (const name of ["shop", "docs"] as const) {
-    const worktree = path.join(work, "acme", name);
-    assert.equal(git(worktree, "rev-parse", "HEAD"), s.clones[name].head);
-    assert.equal(git(worktree, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD", `${name}'s worktree is detached`);
-  }
-  assert.equal(existsSync(path.join(work, "acme", "wiki")), false);
+for (const row of asks) {
+  test(`hive run makes a worktree of each repository it prepares and starts the foreman's session there on ${row.name}`, (t) => {
+    const s = setup(t);
+    const run = hiveRun(s, row.args);
+    assert.equal(run.code, 1, run.stderr);
+    const id = onlyRun(s);
+    const work = path.join(s.home, "runs", id, "work");
 
-  const argv = readFileSync(path.join(s.record, "argv"), "utf8").split("\0").slice(0, -1);
-  assert.deepEqual(argv, [
-    "-p",
-    "Add a footer",
-    "--append-system-prompt",
-    BODY,
-    "--model",
-    "claude-test-model",
-    "--permission-mode",
-    "acceptEdits",
-  ]);
-  assert.equal(readFileSync(path.join(s.record, "cwd"), "utf8").trim(), realpathSync(work));
-  const claudeVars = readFileSync(path.join(s.record, "env"), "utf8")
-    .split("\n")
-    .filter((line) => line.startsWith("CLAUDE"));
-  // Like ocnus, it keeps CLAUDE_CONFIG_DIR, which says where Claude Code's own folder is.
-  assert.deepEqual(claudeVars, ["CLAUDE_CONFIG_DIR=/claude/config"]);
-});
+    for (const name of ["shop", "docs"] as const) {
+      const worktree = path.join(work, "acme", name);
+      assert.equal(git(worktree, "rev-parse", "HEAD"), s.clones[name].head);
+      assert.equal(git(worktree, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD", `${name}'s worktree is detached`);
+    }
+    assert.equal(existsSync(path.join(work, "acme", "wiki")), false);
+
+    const argv = readFileSync(path.join(s.record, "argv"), "utf8").split("\0").slice(0, -1);
+    assert.deepEqual(argv, [
+      `--append-system-prompt=${BODY}`,
+      "--model=claude-test-model",
+      "--permission-mode",
+      "acceptEdits",
+      "-p",
+      "--",
+      row.ask,
+    ]);
+    assert.equal(readFileSync(path.join(s.record, "cwd"), "utf8").trim(), realpathSync(work));
+    const claudeVars = readFileSync(path.join(s.record, "env"), "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("CLAUDE"))
+      .sort();
+    // The session's markers go; Claude Code's folder, sign-in and provider settings stay.
+    assert.deepEqual(claudeVars, [
+      "CLAUDE_CODE_OAUTH_TOKEN=token",
+      "CLAUDE_CODE_USE_BEDROCK=1",
+      "CLAUDE_CONFIG_DIR=/claude/config",
+    ]);
+  });
+}
 
 test("hive run leaves out --model when the foreman's resolved model is the harness's default", (t) => {
   const s = setup(t, { "factory.yaml": FACTORY.replace("  model: claude-test-model\n", '  harness:\n    type: claude-code\n    model: ""\n') });
   assert.equal(hiveRun(s).code, 1);
   const argv = readFileSync(path.join(s.record, "argv"), "utf8").split("\0");
-  assert.equal(argv.includes("--model"), false);
+  assert.equal(argv.some((arg) => arg.startsWith("--model")), false);
 });
 
 const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegExp }[] = [
