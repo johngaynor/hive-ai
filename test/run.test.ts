@@ -40,6 +40,14 @@ function stage(name: string, to: string, more = ""): string {
   return `    ${name}:\n      worker: foreman\n      prompt: Do the ${name} work.\n${more}      to: ${to}\n`;
 }
 
+/** A stage's gates, with one gate of the name given, and more lines from a row. */
+function gate(name: string, more: string): string {
+  return `      gates:\n        ${name}:\n          prompt: Approve it?\n          outputs: yes or no\n${more}`;
+}
+
+/** A gate's answers, as gate() takes them. */
+const ANSWERS = "          x-hive:\n            answers: [yes, no]\n";
+
 const BUILDER = "---\ndescription: Builds what it is given.\n---\nYou build things.\n";
 
 interface Setup {
@@ -135,6 +143,7 @@ for (const row of asks) {
       "--permission-mode",
       "acceptEdits",
       "--allowedTools=Bash(hive handoff:*)",
+      "--disallowedTools=Bash(hive answer:*)",
       "-p",
       "--",
       row.ask,
@@ -217,6 +226,7 @@ for (const row of commandRows) {
       "--permission-mode",
       "acceptEdits",
       row.allowed,
+      "--disallowedTools=Bash(hive answer:*)",
       "-p",
       "--",
       "Add a footer",
@@ -246,12 +256,39 @@ const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegE
     error: /the foreman foreman runs on the codex harness/,
   },
   {
-    name: "a blueprint whose stage has a gate",
+    name: "a blueprint whose gate lists no answers",
+    files: { "factory.yaml": FACTORY + blueprint(stage("build", "end", gate("approve", ""))) },
+    error: /the gate approve of the stage build lists no answers under x-hive: answers, and hive passes a gate only on an answer it lists/,
+  },
+  {
+    name: "a blueprint whose gate has a when",
     files: {
       "factory.yaml":
-        FACTORY + blueprint(stage("build", "end", "      gates:\n        approve:\n          prompt: Approve it?\n          outputs: yes or no\n")),
+        FACTORY + blueprint(stage("build", "end", gate("approve", "          when: the change is risky\n" + ANSWERS))),
     },
-    error: /the stage build has gates, approve, which hive does not run yet/,
+    error: /the gate approve of the stage build has a when, which hive does not run yet/,
+  },
+  {
+    name: "a blueprint whose stage has two gates",
+    files: {
+      "factory.yaml":
+        FACTORY + blueprint(stage("build", "end", gate("approve", ANSWERS) + gate("ship", ANSWERS).replace("      gates:\n", ""))),
+    },
+    error: /the stage build has more than one gate, approve and ship, which hive does not run yet/,
+  },
+  {
+    name: "a blueprint whose edge names an answer",
+    files: {
+      "factory.yaml":
+        FACTORY +
+        blueprint(
+          stage("build", "end", gate("approve", ANSWERS)).replace(
+            "      to: end\n",
+            "      to:\n        - stage: end\n          when: the human approved\n          x-hive: { answer: approve }\n",
+          ),
+        ),
+    },
+    error: /the edge from the stage build to end names the answer approve under x-hive, and hive does not take an edge on an answer yet/,
   },
   {
     name: "a blueprint whose stage is a nested scope",

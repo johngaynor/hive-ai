@@ -3,6 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { runAnswer } from "./commands/answer.ts";
 import { runHandoff } from "./commands/handoff.ts";
 import { runLog } from "./commands/log.ts";
 import { runRepoSet } from "./commands/repo.ts";
@@ -23,6 +24,8 @@ Commands:
                     Record the local clone a repository's worktrees are made from
   run <tree> <ask>  Run the tree's foreman on the ask, in worktrees, as a headless Claude Code session
   resume <run>      Pick up a blueprint's run that was killed or stopped, and carry it on to its end
+  answer <run> <gate> <answer> [<words>...]
+                    Answer the gate a run waits at, and carry the run on
   handoff <run>     Record how a run's session says its work ended, from a block on stdin
   log <run>         Print what a run did, in order
 
@@ -70,7 +73,11 @@ first, and starts nothing when the tree is not valid, when it has a
 blueprint hive can't run yet, when the foreman's harness, or that of a
 worker that runs a stage, is not claude-code, or when a repository it
 prepares has no clone set with hive repo set. hive runs a blueprint of leaf
-stages, entered from one stage, with no gates. Its stages may loop.
+stages, entered from one stage. Its stages may loop, and each may have one
+gate, with no when, that lists its answers under x-hive. It starts nothing,
+and names the gate or edge, on a gate that lists no answers, a gate with a
+when, a stage with more than one gate, or an edge whose x-hive names an
+answer.
 
 Then it makes a run in HIVE_HOME/runs/<run>/, logs its start, makes a
 detached worktree at work/<owner>/<name> of each repository it prepares, at
@@ -109,6 +116,24 @@ hive run passes an interrupt, a terminate or a hangup on to the session. In
 a blueprint, the run then stops without an end, unless the stage's hand-off
 ended it: hive run logs that it stopped, says to pick it up with hive resume
 <run>, and exits 1. Without a blueprint, the run ends as failed.
+
+A gate pauses the run once its stage hands off done. Write one as OFS does,
+with the answers a human may give it under x-hive, each a word, every one
+of which passes the gate:
+
+  gates:
+    plan-review:
+      prompt: Approve the plan?
+      outputs: approve or reject
+      x-hive:
+        answers: [approve, reject]
+
+hive run then ends the stage's session, as for any move: it lets the
+foreman's session end its turn, and stops it if it has not, and stops a
+child run's at once. It logs the gate, says that the run waits, at which
+stage and gate, what the gate asks and how to answer it, and exits 3, with
+nothing of the run left running. hive answer <run> <gate> <answer> carries
+it on.
 `;
 
 const RESUME_HELP = `Usage: hive resume <run>
@@ -127,16 +152,42 @@ of exits without a hand-off, which ends the run as failed. In a stage
 another worker runs, a child run, it starts a fresh session of that worker
 instead, with the stage's message given anew.
 
+Where the stage it is in has a gate, it goes on only once the gate is
+answered: a run killed after the stage handed off, before its gate was
+logged, it puts at the gate, and exits 3, and one whose answer was logged
+but which did not go on, as when hive answer was killed, it carries on.
+
 It refuses, says why, and changes nothing, for a run that does not exist,
-has ended, has no blueprint, or is still running: one whose hive, or whose
-last session, the foreman's or a child run's, has a pid that is still
+has ended, has no blueprint, waits at a gate for hive answer, or is still
+running: one whose hive, or whose last session, the foreman's or a child
+run's, has a pid that is still
 running. A pid another process
 has taken since reads as running too. Of two hive resume started at once on
 one run, one picks it up and the other is refused: each claims its pickup,
 as pickup.<n> in the run's folder, before it logs it.
 
 Exits 0 when the run ends done, 1 when it ends failed, stops again or is
-refused, and 2 on a usage error.
+refused, 3 when it waits at a gate, and 2 on a usage error.
+`;
+
+const ANSWER_HELP = `Usage: hive answer <run> <gate> <answer> [<words>...]
+
+Records a human's answer to the gate <gate> that the run <run> in
+HIVE_HOME/runs/ waits at, with the words after it, joined, as what they
+said, then carries the run on from its log, as hive resume does: to the
+stage its gated stage's hand-off named, in the foreman's session resumed
+with its context, and on to its end or its next gate. <answer> is one of
+the answers the gate lists under x-hive, and every one passes it. Put --
+before words that start with -.
+
+It refuses, says why, and records nothing, so that the run still waits, for
+an answer the gate does not list, a run that does not exist, has ended or
+does not wait at that gate, a gate already answered, and an answer run from
+inside a run's session, where HIVE_RUN is set: only a human answers a gate,
+and a session may not run hive answer.
+
+Exits 0 when the run ends done, 1 when it ends failed, stops or the answer
+is refused, 3 when it waits at its next gate, and 2 on a usage error.
 `;
 
 const HANDOFF_HELP = `Usage: hive handoff <run> <<'EOF'
@@ -233,6 +284,13 @@ async function main(argv: string[]): Promise<number> {
       }
       if (rest.length !== 1) return usage("resume takes one run", RESUME_HELP);
       return runResume(rest[0]!, hiveHome(), process.env, { out, err });
+    case "answer":
+      if (help) {
+        process.stdout.write(ANSWER_HELP);
+        return 0;
+      }
+      if (rest.length < 3) return usage("answer takes a run, a gate and an answer, then any words", ANSWER_HELP);
+      return runAnswer(rest[0]!, rest[1]!, rest[2]!, rest.slice(3).join(" "), hiveHome(), process.env, { out, err });
     case "handoff":
       if (help) {
         process.stdout.write(HANDOFF_HELP);

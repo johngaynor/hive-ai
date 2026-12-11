@@ -223,9 +223,12 @@ blueprint:
         approve:
           prompt: Approve the change?
           outputs: yes or no
+          x-hive:
+            answers: [yes, no]
       to:
         - stage: build
           when: the human said no
+          x-hive: { answer: no }
         - stage: end
           when: the human said yes
 `,
@@ -260,7 +263,7 @@ blueprint:
     },
     blueprint: {
       worker: "foreman",
-      start: [{ stage: "build", when: null }],
+      start: [{ stage: "build", when: null, answer: null }],
       stages: {
         build: {
           name: "build",
@@ -272,10 +275,10 @@ blueprint:
           prompt: "Build the change.\n",
           promptFile: "stages/build.md",
           scope: null,
-          gates: { approve: { when: null, prompt: "Approve the change?", outputs: "yes or no" } },
+          gates: { approve: { when: null, prompt: "Approve the change?", outputs: "yes or no", answers: ["yes", "no"] } },
           to: [
-            { stage: "build", when: "the human said no" },
-            { stage: "end", when: "the human said yes" },
+            { stage: "build", when: "the human said no", answer: "no" },
+            { stage: "end", when: "the human said yes", answer: null },
           ],
           maxEntries: 5,
         },

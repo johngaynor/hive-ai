@@ -4,7 +4,12 @@
 // the ask its start logged, and the stage, the hand-off and the foreman's
 // session the fold gives, so a tree changed since the run started does not
 // change it. It refuses, and changes nothing, a run that does not exist, has
-// ended, has no blueprint, or is still running.
+// ended, has no blueprint, waits at a gate for a human's answer, or is still
+// running. A run whose gate was answered, but which did not go on, as when hive
+// answer was killed, it carries on from the answer; and one killed after a
+// gated stage handed off, before its gate was logged, it puts at the gate.
+// hive answer carries a run on by the same pickup, once it has claimed it and
+// logged the answer.
 // Two hive resume started at once could each find the run not running, so a
 // pickup is claimed before it is logged: each claims pickup.<n> in the run's
 // folder, where <n> is one more than the pickups its log holds, with an
@@ -49,6 +54,10 @@ export function refusal(state: RunState, worker: string | null): string | null {
   if (state.start.factory.blueprint === null) {
     return `run ${id} has no blueprint, and hive resume picks up only a blueprint's run`;
   }
+  if (state.waiting !== null) {
+    const { stage, gate } = state.waiting;
+    return `run ${id} waits at the gate ${gate} of the stage ${stage} for a human's answer: answer it with hive answer ${id} ${gate} <answer>`;
+  }
   const reused = "A pid another process has taken since reads as running too, which hive can't tell apart";
   if (state.pid !== null && isAlive(state.pid)) {
     return `run ${id} is still running: the hive carrying it on, pid ${state.pid}, runs. ${reused}`;
@@ -87,7 +96,12 @@ export function claimPickup(dir: string, id: string, n: number): string | null {
   return null;
 }
 
-/** Picks the run up and carries it on, and gives hive's exit code: 0 for done, else 1. */
+/** The number of the run's next pickup: one more than the pickups its log holds. */
+export function nextPickup(events: readonly RunEvent[]): number {
+  return events.filter((event) => event.kind === "resumed").length + 1;
+}
+
+/** Picks the run up and carries it on, and gives hive's exit code: 0 for done, WAITING_EXIT at a gate, else 1. */
 export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv, output: Output): Promise<number> {
   let events: RunEvent[];
   try {
@@ -115,12 +129,31 @@ export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv
   }
 
   const run = { id, dir: runDir(home, id) };
-  const claimed = claimPickup(run.dir, id, events.filter((event) => event.kind === "resumed").length + 1);
+  const claimed = claimPickup(run.dir, id, nextPickup(events));
   if (claimed !== null) {
     output.err(`hive: ${claimed}`);
     output.err(`hive: run ${id} was not picked up`);
     return 1;
   }
+  return carryOn(state, home, env, output);
+}
+
+/**
+ * Carries on a run whose pickup this process has claimed, from its state:
+ * logs the pickup, then runs its stages from where the state says, and logs
+ * how it ends. Gives hive's exit code, as finishRun does.
+ */
+export async function carryOn(state: RunState, home: string, env: NodeJS.ProcessEnv, output: Output): Promise<number> {
+  const { id } = state;
+  const factory = state.start.factory;
+  // The model was checked when the run started: a run whose blueprint hive can't run would not have started.
+  const checked = checkBlueprint(factory.blueprint!, factory.foreman, factory.workers);
+  if (!checked.ok) {
+    for (const reason of checked.reasons) output.err(`hive: run ${id}: ${reason}`);
+    output.err(`hive: run ${id} was not picked up`);
+    return 1;
+  }
+  const run = { id, dir: runDir(home, id) };
   appendEvent(run.dir, { kind: "resumed", at: new Date().toISOString(), pid: process.pid });
   output.err(
     state.stage === null

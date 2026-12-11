@@ -108,6 +108,36 @@ export interface RefusedEvent {
 }
 
 /**
+ * The run stopping at a gate once its stage has handed off, which only hive
+ * run, hive resume and hive answer log, with nothing of the run left running.
+ * It waits there until a human answers.
+ */
+export interface GateEvent {
+  kind: "gate";
+  at: string;
+  /** The stage whose hand-off opened the gate. */
+  stage: string;
+  /** The gate's name. */
+  gate: string;
+  /** What the gate asks. */
+  prompt: string;
+  /** The answers it takes. */
+  answers: string[];
+}
+
+/** A human's answer to the gate the run waits at, which hive answer checked and recorded. */
+export interface AnswerEvent {
+  kind: "answer";
+  at: string;
+  stage: string;
+  gate: string;
+  /** One of the gate's answers. */
+  answer: string;
+  /** What the human said with it, or `""`. */
+  words: string;
+}
+
+/**
  * The run's end, which only hive run logs: an agent never moves a run on its
  * own say. A hand-off of `done` ends it as done, and anything else as failed.
  */
@@ -130,13 +160,18 @@ export type RunEvent =
   | RefusedEvent
   | StoppedEvent
   | ResumedEvent
+  | GateEvent
+  | AnswerEvent
   | EndEvent;
 
 /** A run's state, folded from its events. */
 export interface RunState {
   id: string;
-  /** `running` from its start until its end, but `stopped` from a stop until hive resume picks it up. */
-  status: "running" | "stopped" | HandoffStatus;
+  /**
+   * `running` from its start until its end, but `stopped` from a stop until
+   * hive resume picks it up, and `waiting` from a gate until it is answered.
+   */
+  status: "running" | "stopped" | "waiting" | HandoffStatus;
   start: StartEvent;
   /** The stage of its blueprint the run is in: the last one it entered, or `null` for none. */
   stage: string | null;
@@ -156,6 +191,10 @@ export interface RunState {
   sessionPid: number | null;
   /** The stop the run is in, when it stopped and hive resume has not picked it up since, or `null`. */
   stopped: StoppedEvent | null;
+  /** The gate the run waits at, which the current entry's hand-off opened and no one has answered, or `null`. */
+  waiting: { stage: string; gate: string } | null;
+  /** The answer to the gate of the current entry, or `null` when there is none yet. */
+  answer: AnswerEvent | null;
   end: EndEvent | null;
 }
 
@@ -250,6 +289,25 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
   const stopped =
     events.slice(resumed + 1).findLast((event): event is StoppedEvent => event.kind === "stopped") ?? null;
   const end = events.findLast((event): event is EndEvent => event.kind === "end") ?? null;
-  const status = end !== null ? end.outcome : stopped !== null ? "stopped" : "running";
-  return { id, status, start, stage, entries, handoff, session, pid, sessionPid: lastSession?.pid ?? null, stopped, end };
+  // The gate and the answer of the current entry: each entry's hand-off opens its gate at most once.
+  const entry = events.slice(entered + 1);
+  const gate = entry.find((event): event is GateEvent => event.kind === "gate") ?? null;
+  const answer = entry.find((event): event is AnswerEvent => event.kind === "answer") ?? null;
+  const waiting = gate !== null && answer === null && end === null ? { stage: gate.stage, gate: gate.gate } : null;
+  const status = end !== null ? end.outcome : stopped !== null ? "stopped" : waiting !== null ? "waiting" : "running";
+  return {
+    id,
+    status,
+    start,
+    stage,
+    entries,
+    handoff,
+    session,
+    pid,
+    sessionPid: lastSession?.pid ?? null,
+    stopped,
+    waiting,
+    answer,
+    end,
+  };
 }

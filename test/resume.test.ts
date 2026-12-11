@@ -212,14 +212,24 @@ function deadPid(): number {
   return spawnSync("true").pid!;
 }
 
-/** A run of the tree in a new home, logged as `after` says, after a start whose hive is no longer running. */
-function loggedRun(t: TestContext, blueprint: boolean, after: (factory: ResolvedFactory) => RunEvent[], start: Partial<StartEvent> = {}) {
+/**
+ * A run of the tree in a new home, logged as `after` says, after a start whose
+ * hive is no longer running, and whose model is the tree's as `logged` gives it.
+ */
+function loggedRun(
+  t: TestContext,
+  blueprint: boolean,
+  after: (factory: ResolvedFactory) => RunEvent[],
+  start: Partial<StartEvent> = {},
+  logged: (factory: ResolvedFactory) => ResolvedFactory = (factory) => factory,
+) {
   const s = setup(t, [], blueprint);
   const resolved = resolve(readTree(s.tree));
   assert.ok(resolved.ok);
   const run = makeRun(s.home);
   const at = "2026-12-11T10:00:00.000Z";
-  appendEvent(run.dir, { kind: "start", at, tree: s.tree, ask: ASK, factory: resolved.factory, repositories: [], pid: deadPid(), ...start });
+  const factory = logged(resolved.factory);
+  appendEvent(run.dir, { kind: "start", at, tree: s.tree, ask: ASK, factory, repositories: [], pid: deadPid(), ...start });
   for (const event of after(resolved.factory)) appendEvent(run.dir, event);
   return { s, id: run.id };
 }
@@ -229,23 +239,45 @@ const SESSION = "0b6c1a52-7a43-4c39-9b6e-4f1d3c2a9e10";
 const handoff = (stage: string, next: string, summary: string): RunEvent => ({ kind: "handoff", at, status: "done", stage, next, outputs: "", summary });
 const session = (mode: "started" | "resumed", pid = deadPid()): RunEvent => ({ kind: "session", at, worker: "foreman", session: SESSION, mode, pid });
 
-test("hive resume ends a run killed after its last stage handed off, without starting a session", (t) => {
-  const { s, id } = loggedRun(t, true, () => [
-    { kind: "stage", at, stage: "a" },
-    session("started"),
-    handoff("a", "b", "Planned the change."),
-    { kind: "stage", at, stage: "b" },
-    session("resumed"),
-    handoff("b", "end", "Made the change."),
-  ]);
-  const resumed = runCli(["resume", id], { env: s.env });
-  assert.equal(resumed.code, 0, resumed.stderr);
-  assert.match(resumed.stderr, new RegExp(`run ${id} done: Made the change\\.`));
-  assert.equal(calls(s), 0);
-  const logged = loggedEvents(s.home, id);
-  assert.deepEqual(logged.slice(7).map((event) => event.kind), ["resumed", "end"]);
-  assert.equal(logged.at(-1)!.outcome, "done");
-});
+/**
+ * The model as a hive before gates logged it, with no `answer` on its edges
+ * and no `answers` on its gates.
+ */
+function beforeGates(factory: ResolvedFactory): ResolvedFactory {
+  return JSON.parse(JSON.stringify(factory), (key, value) => (key === "answer" || key === "answers" ? undefined : value));
+}
+
+const lastHandoffs: { name: string; logged?: (factory: ResolvedFactory) => ResolvedFactory }[] = [
+  { name: "a run" },
+  { name: "a run logged by a hive from before gates,", logged: beforeGates },
+];
+
+for (const row of lastHandoffs) {
+  test(`hive resume ends ${row.name} killed after its last stage handed off, without starting a session`, (t) => {
+    const { s, id } = loggedRun(
+      t,
+      true,
+      () => [
+        { kind: "stage", at, stage: "a" },
+        session("started"),
+        handoff("a", "b", "Planned the change."),
+        { kind: "stage", at, stage: "b" },
+        session("resumed"),
+        handoff("b", "end", "Made the change."),
+      ],
+      {},
+      row.logged,
+    );
+    const resumed = runCli(["resume", id], { env: s.env });
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.match(resumed.stderr, new RegExp(`run ${id} done: Made the change\\.`));
+    assert.equal(calls(s), 0);
+    const logged = loggedEvents(s.home, id);
+    if (row.logged !== undefined) assert.equal(JSON.stringify(logged[0]!.factory).includes('"answer'), false);
+    assert.deepEqual(logged.slice(7).map((event) => event.kind), ["resumed", "end"]);
+    assert.equal(logged.at(-1)!.outcome, "done");
+  });
+}
 
 // An interrupt, a terminate or a hangup, which hive passes on to the session, stops a blueprint's run without an end.
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
@@ -295,6 +327,16 @@ const refusals: {
     name: "a run with no blueprint",
     blueprint: false,
     reason: (id) => new RegExp(`^hive: run ${id} has no blueprint, and hive resume picks up only a blueprint's run$`, "m"),
+  },
+  {
+    name: "a run that waits at a gate",
+    after: [
+      { kind: "stage", at, stage: "a" },
+      handoff("a", "b", "Planned the change."),
+      { kind: "gate", at, stage: "a", gate: "plan-review", prompt: "Approve the plan?", answers: ["approve"] },
+    ],
+    reason: (id) =>
+      new RegExp(`^hive: run ${id} waits at the gate plan-review of the stage a for a human's answer: answer it with hive answer ${id} plan-review <answer>$`, "m"),
   },
   {
     name: "a run whose hive runs",

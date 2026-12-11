@@ -150,12 +150,13 @@ root scope has leaf stages, each with a `prompt`, such as
 `end`, as its hand-off says. A stage may be run by the foreman, or by another
 worker, as a child run, below. A blueprint may loop: a stage may have an edge
 back to an earlier stage, as a review that sends a change back to its build
-does, or to itself. It starts nothing, and says why, on any other blueprint:
-one with a stage with `gates`, a stage that is a nested scope, a stage run by
-a worker whose harness is not `claude-code`, or a `start` with edges to more
-than one stage, whose `when` hive has no session to judge. The repositories
-it prepares take in those that each worker that runs a stage requires, in its
-`requiredRepos`, beside the foreman's.
+does, or to itself. A stage may have a gate, as [below](#wait-at-a-gate)
+says. It starts nothing, and says why, on any other blueprint: one with a
+stage that is a nested scope, a stage run by a worker whose harness is not
+`claude-code`, a `start` with edges to more than one stage, whose `when` hive
+has no session to judge, or a gate hive does not run yet, as below. The
+repositories it prepares take in those that each worker that runs a stage
+requires, in its `requiredRepos`, beside the foreman's.
 
 After the run's start, `hive run` logs that the run has entered the stage
 that `start` goes to, and runs it. As section 5.3 of the spec says, a stage
@@ -269,8 +270,15 @@ the run. It logs that it has picked the run up, with its pid, and then:
   a session cut off partway has nothing worth carrying on for another
   worker's fresh context.
 
+Where that stage has a gate, the move waits for its answer: a run killed
+after the stage handed off, before its gate was logged, it puts at the gate,
+as `hive run` would have, and exits 3; and one whose answer is logged but
+which did not go on, as when `hive answer` was killed, it carries on from the
+answer.
+
 It refuses, says why, logs nothing and exits 1, for a run that does not
-exist, that has ended, that has no blueprint, or that is still running. `hive
+exist, that has ended, that has no blueprint, that waits at a gate, which
+[`hive answer`](#wait-at-a-gate) carries on, or that is still running. `hive
 run` logs its pid in the run's start, and each session's pid as it starts it,
 and a run is still running while the pid of the hive carrying it on, or of
 its last session, the foreman's or a child run's, is: one a signal reaches. A pid another process has taken
@@ -280,8 +288,8 @@ pickup before it logs it, with an exclusive create of `pickup.<n>` in the
 run's folder, holding its pid, where `<n>` is one more than the pickups the
 log holds. Only one gets it, and the other is refused, as one that comes after
 it is. A claim whose `hive resume` ended before it logged its pickup is named,
-for you to remove. It exits 0 when the run ends done, and 1 when it ends
-failed or stops again.
+for you to remove. It exits 0 when the run ends done, 1 when it ends
+failed or stops again, and 3 when it waits at a gate.
 
 A hand-off whose `next` names a stage the run has entered before, or the
 stage it is in, enters that stage again, in the same session, as any move
@@ -314,6 +322,66 @@ blueprint:
 mapping with only `maxEntries`, a whole number of 1 or more, so that a key
 hive does not read, such as a typo, is an error. `hive resolve` shows each
 stage's cap as its `maxEntries`.
+
+## Wait at a gate
+
+```sh
+hive answer 20261211T055237Z-a1b2 plan-review approve "Go ahead, but keep the old footer."
+```
+
+A gate puts a human's say between a stage and the next. As section 5.3 of the
+spec says, a stage with a gate pauses once its work is done, until a human's
+answer satisfies the gate's `outputs`. OFS gives `outputs` as prose, so the
+answers a gate takes go under `x-hive`, each a word of letters, digits, `_`
+and `-`, and so far every one of them passes the gate:
+
+```yaml
+stages:
+  plan:
+    worker: foreman
+    prompt: Plan the change.
+    gates:
+      plan-review:
+        prompt: Approve the plan?
+        outputs: approve or reject
+        x-hive:
+          answers: [approve, reject]
+    to: change
+```
+
+`hive validate` checks a gate's `x-hive`: a mapping with only `answers`, a list
+of at least one word, each listed once. `hive run` starts nothing, and names
+the gate or edge, on a gate that lists no answers, so that an approval never
+passes on a "no" it does not list, and, until hive runs them, on a gate with a
+`when`, a stage with more than one gate, and an edge whose `x-hive` names an
+`answer`.
+
+A gate may be on a stage the foreman runs or on a child run's. When a gated
+stage hands off `done`, `hive run` ends its session as for any move: it lets
+the foreman's session end its turn, and stops it if it has not 5 seconds
+later, and stops a child run's session at once. Then, rather than
+entering the next stage, it logs the gate, with what it asks and the answers it
+takes, says that the run waits, at which stage and gate, what the gate asks
+and how to answer it, and exits 3, which is neither done's 0, failed's 1 nor a
+usage error's 2. Nothing of the run is left running. A hand-off of `failed`
+ends the run failed, as on any stage.
+
+`hive answer <run> <gate> <answer> [<words>...]` records one of the gate's
+answers, from any terminal, with the words after it, joined, as what the
+human said. Then it carries the run on in the foreground, as `hive resume`
+does: it logs its pickup, enters the stage the hand-off's `next` named, in the
+foreman's session resumed with its context, and goes on to the run's end, or
+to its next gate, where it exits 3 again. It refuses, says why, records
+nothing and exits 1, so that the run still waits, for an answer the gate does
+not list, a run that does not exist, has ended or does not wait at that gate,
+and a gate already answered. Of two `hive answer` at once, one claims the
+run's pickup, as `hive resume` does, before it records its answer, and the
+other is refused.
+
+Only a human answers a gate. `hive answer` refuses when `HIVE_RUN` is set, as
+it is in every session hive starts, and each session is started with
+`--disallowedTools=Bash(hive answer:*)`, which Claude Code holds to over any
+command its tree allows, as an `x-hive.commands` entry of `hive` would.
 
 ## Let a session run commands
 
@@ -457,8 +525,10 @@ line each: its time, its kind and what happened: the run's start, each stage
 of its blueprint it entered, the session started or resumed there, with its
 worker, the foreman or a child run's, and its id, each hand-off with its status and summary, and in
 a stage, the stage, the next stage and the outputs, a refused hand-off with
-its reasons, a stop, with its signal and stage, each `hive resume` that picked
-the run up, with its pid, and its end. The log is append-only, and a run's state is folded from it.
+its reasons, a stop, with its signal and stage, a gate, with what it asks
+and the answers it takes, an answer, with the gate and what the human said,
+each `hive resume` or `hive answer` that picked the run up, with its pid, and
+its end. The log is append-only, and a run's state is folded from it.
 
 ## Develop
 

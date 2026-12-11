@@ -1,0 +1,336 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import { REPO, gitClone, loggedEvents, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
+import type { Run } from "./helpers.ts";
+import { isAlive } from "../src/commands/resume.ts";
+import { readTree } from "../src/loader/read.ts";
+import { resolve } from "../src/loader/resolve.ts";
+import { appendEvent, makeRun } from "../src/store/log.ts";
+import type { RunEvent } from "../src/store/log.ts";
+
+const FAKE_CLAUDE = path.join(REPO, "test", "fixtures", "fake-claude");
+const ASK = "Add a footer";
+const A_DONE = "stage: a\nstatus: done\nnext: b\noutputs: Change footer.html.\nsummary: Planned the change.";
+const B_DONE = "stage: b\nstatus: done\nnext: end\noutputs:\nsummary: Made the change.";
+const WORKER = readFileSync(path.join(REPO, "examples", "one-stage", "workers", "foreman", "worker.md"), "utf8");
+const PLANNER = "---\ndescription: Plans the change.\n---\nYou plan changes.\n";
+
+/** The gate on a, and the one on b, each with the answers it lists. */
+const GATES = {
+  a: "      gates:\n        plan-review:\n          prompt: Approve the plan?\n          outputs: approve or reject\n          x-hive:\n            answers: [approve, reject]\n",
+  b: "      gates:\n        ship:\n          prompt: Ship it?\n          outputs: ship\n          x-hive:\n            answers: [ship]\n",
+};
+
+/**
+ * A tree of two stages, as start → a → b → end, with a gate on each stage
+ * `gated` names. The foreman runs both, or with `child` set, the planner runs
+ * a, as a child run.
+ */
+function tree(gated: ("a" | "b")[], child = false): string {
+  const gate = (stage: "a" | "b") => (gated.includes(stage) ? GATES[stage] : "");
+  return `schemaVersion: "0.1"
+name: Gated factory
+repositories:
+  - owner: johngaynor
+    name: hive-ai
+workerDefaults:
+  harness:
+    type: claude-code
+    model: ""
+blueprint:
+  worker: foreman
+  start:
+    to: a
+  stages:
+    a:
+      worker: ${child ? "planner" : "foreman"}
+      prompt: Plan the change.
+      outputs: The plan.
+${gate("a")}      to: b
+    b:
+      worker: foreman
+      prompt: Make the change.
+${gate("b")}      to: end
+`;
+}
+
+interface Setup {
+  home: string;
+  tree: string;
+  /** The folder the fake claude records into. */
+  record: string;
+  env: Record<string, string | undefined>;
+}
+
+/**
+ * A home with a clone set for the tree's repository, the fake claude, and the
+ * two-stage tree with the gates `gated` names, whose a the planner runs with
+ * `child` set. `calls` holds the block of each call of the fake. The fake
+ * exits after each hand-off, as a session that ends its turn does, unless
+ * `wait` is set, when it waits to be stopped.
+ */
+function setup(t: TestContext, calls: string[], gated: ("a" | "b")[], { wait = false, child = false } = {}): Setup {
+  const home = tempHome(t);
+  const record = tempDir(t);
+  // None of the CLAUDE variables of the shell the tests run in, so that only the test's own reach the fake.
+  const inherited = Object.keys(process.env).filter((name) => name.startsWith("CLAUDE"));
+  const env: Record<string, string | undefined> = {
+    ...Object.fromEntries(inherited.map((name) => [name, undefined])),
+    HIVE_HOME: home,
+    HIVE_CLAUDE: FAKE_CLAUDE,
+    FAKE_CLAUDE_RECORD: record,
+    FAKE_CLAUDE_AFTER_HANDOFF: wait ? "wait" : "exit",
+    HIVE_RUN: undefined,
+  };
+  calls.forEach((block, call) => (env[`FAKE_CLAUDE_${call + 1}_BLOCK`] = block));
+  const set = runCli(["repo", "set", "johngaynor/hive-ai", gitClone(t).path], { env });
+  assert.equal(set.code, 0, set.stderr);
+  const dir = writeTree(t, {
+    "factory.yaml": tree(gated, child),
+    "workers/foreman/worker.md": WORKER,
+    "workers/planner/worker.md": child ? PLANNER : undefined,
+  });
+  return { home, tree: dir, record, env };
+}
+
+function hiveRun(s: Setup): Run {
+  return runCli(["run", s.tree, ASK], { env: s.env });
+}
+
+/** The one run in the home's runs folder. */
+function onlyRun(s: Setup): string {
+  const runs = readdirSync(path.join(s.home, "runs"));
+  assert.equal(runs.length, 1);
+  return runs[0]!;
+}
+
+/** The arguments of the fake's call `call`. */
+function argvOf(s: Setup, call: number): string[] {
+  return readFileSync(path.join(s.record, `argv.${call}`), "utf8").split("\0").slice(0, -1);
+}
+
+/** How many times the fake was called. */
+function calls(s: Setup): number {
+  const file = path.join(s.record, "count");
+  return existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
+}
+
+/** A run's events, each as its kind, with the stage a stage event enters and the mode of a session. */
+function kinds(s: Setup, id: string): string[] {
+  return loggedEvents(s.home, id).map((event) =>
+    event.kind === "stage" ? `stage ${event.stage}` : event.kind === "session" ? `session ${event.mode}` : (event.kind as string),
+  );
+}
+
+/** The two lines hive prints for a run that waits at the gate. */
+function assertWaits(stderr: string, id: string, stage: string, gate: string, prompt: string, answers: string): void {
+  assert.match(stderr, new RegExp(`^hive: run ${id} waits at the gate ${gate} of the stage ${stage}: ${prompt.replace("?", "\\?")}$`, "m"));
+  assert.match(
+    stderr,
+    new RegExp(`^hive: answer it with hive answer ${id} ${gate} <answer> \\[<words>\\], where <answer> is ${answers}$`, "m"),
+  );
+}
+
+test("hive run stops at a gate once its stage hands off, with nothing of the run left running, logs the gate, says how to answer it, and exits 3", (t) => {
+  // The session waits once it has handed off, so that hive has to stop it.
+  const s = setup(t, [A_DONE], ["a"], { wait: true });
+  const run = hiveRun(s);
+  const id = onlyRun(s);
+  assert.equal(run.code, 3, run.stderr);
+  assertWaits(run.stderr, id, "a", "plan-review", "Approve the plan?", "approve or reject");
+  assert.deepEqual(kinds(s, id), ["start", "stage a", "session started", "handoff", "gate"]);
+  const gate = loggedEvents(s.home, id).at(-1)!;
+  assert.deepEqual(
+    [gate.stage, gate.gate, gate.prompt, gate.answers],
+    ["a", "plan-review", "Approve the plan?", ["approve", "reject"]],
+  );
+  assert.equal(readFileSync(path.join(s.record, "stopped"), "utf8").trim(), "TERM");
+  assert.equal(isAlive(Number(readFileSync(path.join(s.record, "pid.1"), "utf8"))), false);
+  assert.equal(calls(s), 1);
+  // A session may not run hive answer, whatever commands its tree allows.
+  assert.ok(argvOf(s, 1).includes("--disallowedTools=Bash(hive answer:*)"), argvOf(s, 1).join(" "));
+
+  const log = runCli(["log", id], { env: s.env });
+  assert.equal(log.code, 0, log.stderr);
+  assert.match(log.stdout, /^\S+Z {2}gate {5}plan-review at a: Approve the plan\? Answers: approve or reject$/m);
+});
+
+test("hive answer, from another process once hive run has exited, records the answer and carries the run on to the stage the hand-off named, in the foreman's session, to its end", (t) => {
+  const s = setup(t, [A_DONE, B_DONE], ["a"]);
+  const run = hiveRun(s);
+  const id = onlyRun(s);
+  assert.equal(run.code, 3, run.stderr);
+
+  const answered = runCli(["answer", id, "plan-review", "approve", "Looks", "good."], { env: s.env });
+  assert.equal(answered.code, 0, answered.stderr);
+  assert.match(answered.stderr, new RegExp(`^hive: run ${id}: the gate plan-review is answered approve$`, "m"));
+  assert.match(answered.stderr, new RegExp(`run ${id} done: Made the change\\.`));
+  assert.equal(calls(s), 2);
+  const session = argvOf(s, 1).find((arg) => arg.startsWith("--session-id="))!.slice("--session-id=".length);
+  assert.ok(argvOf(s, 2).includes(`--resume=${session}`), argvOf(s, 2).join(" "));
+  assert.ok(argvOf(s, 2).at(-1)!.startsWith("# The stage b\n"), argvOf(s, 2).at(-1));
+  assert.deepEqual(kinds(s, id).slice(4), ["gate", "answer", "resumed", "stage b", "session resumed", "handoff", "end"]);
+  const logged = loggedEvents(s.home, id);
+  assert.deepEqual(
+    [logged[5]!.stage, logged[5]!.gate, logged[5]!.answer, logged[5]!.words],
+    ["a", "plan-review", "approve", "Looks good."],
+  );
+  assert.equal(logged.at(-1)!.outcome, "done");
+
+  const log = runCli(["log", id], { env: s.env });
+  assert.match(log.stdout, /^\S+Z {2}answer {3}approve to plan-review at a: Looks good\.$/m);
+});
+
+test("hive answer carries the run on to its next gate, and exits 3 there, and the answer to that gate ends the run", (t) => {
+  const s = setup(t, [A_DONE, B_DONE], ["a", "b"]);
+  const id = (() => {
+    const run = hiveRun(s);
+    assert.equal(run.code, 3, run.stderr);
+    return onlyRun(s);
+  })();
+  const first = runCli(["answer", id, "plan-review", "approve"], { env: s.env });
+  assert.equal(first.code, 3, first.stderr);
+  assertWaits(first.stderr, id, "b", "ship", "Ship it?", "ship");
+  const second = runCli(["answer", id, "ship", "ship"], { env: s.env });
+  assert.equal(second.code, 0, second.stderr);
+  assert.equal(calls(s), 2);
+  assert.deepEqual(kinds(s, id).slice(4), [
+    "gate", "answer", "resumed", "stage b", "session resumed", "handoff", "gate", "answer", "resumed", "end",
+  ]);
+  assert.equal(loggedEvents(s.home, id)[5]!.words, "");
+});
+
+test("a gate on a stage a child run runs stops the run once the child hands off, and the answer carries it on to the foreman's stage", (t) => {
+  // The child waits once it has handed off: a child's session is stopped on its hand-off, as nothing resumes it.
+  const s = setup(t, [A_DONE, B_DONE], ["a"], { wait: true, child: true });
+  const run = hiveRun(s);
+  const id = onlyRun(s);
+  assert.equal(run.code, 3, run.stderr);
+  assertWaits(run.stderr, id, "a", "plan-review", "Approve the plan?", "approve or reject");
+  assert.deepEqual(kinds(s, id), ["start", "stage a", "session started", "handoff", "gate"]);
+  assert.equal(loggedEvents(s.home, id)[2]!.worker, "planner");
+  assert.equal(readFileSync(path.join(s.record, "stopped"), "utf8").trim(), "TERM");
+  assert.equal(isAlive(Number(readFileSync(path.join(s.record, "pid.1"), "utf8"))), false);
+
+  s.env.FAKE_CLAUDE_AFTER_HANDOFF = "exit";
+  const answered = runCli(["answer", id, "plan-review", "approve"], { env: s.env });
+  assert.equal(answered.code, 0, answered.stderr);
+  assert.equal(calls(s), 2);
+  // The foreman has not run yet, so its session starts here, with the ask.
+  assert.ok(argvOf(s, 2).some((arg) => arg.startsWith("--session-id=")), argvOf(s, 2).join(" "));
+  assert.deepEqual(kinds(s, id).slice(4), ["gate", "answer", "resumed", "stage b", "session started", "handoff", "end"]);
+  assert.equal(loggedEvents(s.home, id)[8]!.worker, "foreman");
+});
+
+/** A pid no process has: that of a process that has run and exited. */
+function deadPid(): number {
+  return spawnSync("true").pid!;
+}
+
+const at = "2026-12-11T10:01:00.000Z";
+const SESSION = "0b6c1a52-7a43-4c39-9b6e-4f1d3c2a9e10";
+const ENTERED: RunEvent[] = [
+  { kind: "stage", at, stage: "a" },
+  { kind: "session", at, worker: "foreman", session: SESSION, mode: "started", pid: deadPid() },
+];
+const HANDED_OFF: RunEvent[] = [
+  ...ENTERED,
+  { kind: "handoff", at, status: "done", stage: "a", next: "b", outputs: "The plan.", summary: "Planned the change." },
+];
+const WAITING: RunEvent[] = [
+  ...HANDED_OFF,
+  { kind: "gate", at, stage: "a", gate: "plan-review", prompt: "Approve the plan?", answers: ["approve", "reject"] },
+];
+const ANSWERED: RunEvent[] = [...WAITING, { kind: "answer", at, stage: "a", gate: "plan-review", answer: "approve", words: "" }];
+
+/** A run of the gated tree in a new home, logged as `after` says, after a start whose hive is no longer running. */
+function loggedRun(t: TestContext, after: RunEvent[], calls: string[] = []): { s: Setup; id: string } {
+  const s = setup(t, calls, ["a"]);
+  const resolved = resolve(readTree(s.tree));
+  assert.ok(resolved.ok);
+  const run = makeRun(s.home);
+  appendEvent(run.dir, { kind: "start", at, tree: s.tree, ask: ASK, factory: resolved.factory, repositories: [], pid: deadPid() });
+  for (const event of after) appendEvent(run.dir, event);
+  return { s, id: run.id };
+}
+
+const refusals: {
+  name: string;
+  after?: RunEvent[];
+  unknown?: boolean;
+  args?: string[];
+  inSession?: boolean;
+  reason: (id: string) => RegExp;
+}[] = [
+  {
+    name: "an answer the gate does not list",
+    after: WAITING,
+    args: ["plan-review", "maybe"],
+    reason: () => /^hive: the gate plan-review takes approve or reject, not maybe$/m,
+  },
+  { name: "a run that does not exist", unknown: true, reason: (id) => new RegExp(`^hive: no run ${id} in `, "m") },
+  {
+    name: "a run that has ended",
+    after: [...ENTERED, { kind: "end", at, outcome: "failed", reason: "the session exited without a hand-off", exitCode: 1, signal: null }],
+    reason: (id) => new RegExp(`^hive: run ${id} has ended, as failed$`, "m"),
+  },
+  {
+    name: "a run that waits at no gate",
+    after: ENTERED,
+    reason: (id) => new RegExp(`^hive: run ${id} waits at no gate: it is at work on the stage a$`, "m"),
+  },
+  {
+    name: "a gate the run does not wait at",
+    after: WAITING,
+    args: ["ship", "ship"],
+    reason: (id) => new RegExp(`^hive: run ${id} waits at the gate plan-review of the stage a, not ship$`, "m"),
+  },
+  {
+    name: "a gate already answered",
+    after: ANSWERED,
+    reason: () => /^hive: the gate plan-review of the stage a has been answered already, as approve$/m,
+  },
+  {
+    name: "an answer given from inside a run's session",
+    after: WAITING,
+    inSession: true,
+    reason: () => /^hive: hive answer takes a human's answer, and HIVE_RUN says it was run from inside a run's session$/m,
+  },
+];
+
+for (const row of refusals) {
+  test(`hive answer refuses ${row.name}, saying why, and leaves the log as it was`, (t) => {
+    const { s, id } = row.unknown ? { s: setup(t, [], ["a"]), id: "20261211T100000Z-abcd" } : loggedRun(t, row.after ?? []);
+    const file = path.join(s.home, "runs", id, "log.jsonl");
+    const before = existsSync(file) ? readFileSync(file, "utf8") : null;
+    const env = row.inSession ? { ...s.env, HIVE_RUN: id } : s.env;
+    const answered = runCli(["answer", id, ...(row.args ?? ["plan-review", "approve"])], { env });
+    assert.equal(answered.code, 1, answered.stderr);
+    assert.match(answered.stderr, row.reason(id));
+    assert.match(answered.stderr, /^hive: nothing was recorded$/m);
+    assert.equal(existsSync(file) ? readFileSync(file, "utf8") : null, before);
+    if (!row.unknown) assert.deepEqual(readdirSync(path.join(s.home, "runs", id)), ["log.jsonl"]);
+    assert.equal(calls(s), 0);
+  });
+}
+
+test("hive resume puts a run killed after its gated stage handed off, before its gate was logged, at the gate", (t) => {
+  const { s, id } = loggedRun(t, HANDED_OFF);
+  const resumed = runCli(["resume", id], { env: s.env });
+  assert.equal(resumed.code, 3, resumed.stderr);
+  assertWaits(resumed.stderr, id, "a", "plan-review", "Approve the plan?", "approve or reject");
+  assert.deepEqual(kinds(s, id).slice(4), ["resumed", "gate"]);
+  assert.equal(calls(s), 0);
+});
+
+test("hive resume carries on a run whose answer was logged but which did not go on, to the stage the hand-off named", (t) => {
+  const { s, id } = loggedRun(t, ANSWERED, [B_DONE]);
+  const resumed = runCli(["resume", id], { env: s.env });
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.ok(argvOf(s, 1).includes(`--resume=${SESSION}`), argvOf(s, 1).join(" "));
+  assert.deepEqual(kinds(s, id).slice(6), ["resumed", "stage b", "session resumed", "handoff", "end"]);
+});
