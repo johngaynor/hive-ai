@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { BlueprintStage } from "../model.ts";
-import { HANDOFF_TOOL, withHandoffInstructions } from "./instructions.ts";
+import { HANDOFF_TOOL, commandRule, withHandoffInstructions } from "./instructions.ts";
 
 export interface SessionSpec {
   /** The session's message: the ask, or in a stage, the stage's prompt and then the ask. */
@@ -16,6 +16,8 @@ export interface SessionSpec {
   stage: BlueprintStage | null;
   /** `""` leaves the model to Claude Code. */
   model: string;
+  /** The commands the session may run beside `hive handoff`, each alone or with arguments: the worker's resolved list. */
+  commands: readonly string[];
   /** The folder the session works in. */
   cwd: string;
   /** The run's id, which the session hands off to. */
@@ -40,17 +42,25 @@ export interface SessionExit {
  * The session's arguments. Each value from the tree is joined to its option
  * with `=`, and the ask comes last, after `--`, so that no text a tree or an
  * ask holds is read as an option, as an ask such as `--help` would be.
- * acceptEdits lets the session edit files without asking, but not run any
- * command: bypassPermissions would let a session nobody watches run anything
- * on this machine. The one command it may run is hive handoff.
+ *
+ * The session runs in acceptEdits, whatever the tree says, since nothing in
+ * the model can change the mode. acceptEdits lets it edit files without
+ * asking, and run with no rule Claude Code's read-only commands, such as ls,
+ * cat, cd and read-only git, and its file commands, such as mkdir, mv and rm,
+ * inside its folder. Beyond those it may run hive handoff and the worker's
+ * commands, each alone or with arguments, as the rules in one comma-joined
+ * --allowedTools value say; any other command is refused, since no one is
+ * there to answer a prompt. bypassPermissions stays out: it would let a
+ * session nobody watches run anything on this machine.
  */
-export function claudeArgs(spec: Pick<SessionSpec, "ask" | "prompt" | "stage" | "model" | "run">): string[] {
+export function claudeArgs(spec: Pick<SessionSpec, "ask" | "prompt" | "stage" | "model" | "run" | "commands">): string[] {
+  const allowed = [HANDOFF_TOOL, ...spec.commands.map(commandRule)];
   return [
-    `--append-system-prompt=${withHandoffInstructions(spec.prompt, spec.run, spec.stage)}`,
+    `--append-system-prompt=${withHandoffInstructions(spec.prompt, spec.run, spec.stage, spec.commands)}`,
     ...(spec.model === "" ? [] : [`--model=${spec.model}`]),
     "--permission-mode",
     "acceptEdits",
-    `--allowedTools=${HANDOFF_TOOL}`,
+    `--allowedTools=${allowed.join(",")}`,
     "-p",
     "--",
     spec.ask,

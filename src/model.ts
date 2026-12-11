@@ -47,6 +47,11 @@ export interface ResolvedWorker {
   secrets: string[];
   /** The MCP servers exposed to its runs, by name; `{}` when none are. */
   mcpServers: Record<string, McpServer>;
+  /**
+   * The commands its sessions may run beside `hive handoff`, each alone or
+   * with any arguments after it, from `x-hive.commands`; `[]` when none are.
+   */
+  commands: string[];
   requiredRepos: RequiredRepo[];
 }
 

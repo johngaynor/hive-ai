@@ -175,6 +175,7 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
         prompt: foreman.prompt,
         stage,
         model: foreman.harness.model,
+        commands: foreman.commands,
         cwd: workDir,
         run: run.id,
         home,

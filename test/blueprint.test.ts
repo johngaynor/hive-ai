@@ -89,6 +89,9 @@ test("hive run runs the one-stage blueprint's stage on the ask in the foreman's 
   assert.ok(message.endsWith(`\n\n${ASK}`), message);
   // The example leaves the model to Claude Code.
   assert.equal(argv.some((arg) => arg.startsWith("--model")), false, argv.join(" "));
+  // The example lets its session install and run hive-ai's tests, beside hive handoff, in acceptEdits.
+  assert.ok(argv.includes("--allowedTools=Bash(hive handoff:*),Bash(npm ci:*),Bash(npm test:*)"), argv.join(" "));
+  assert.equal(argv[argv.indexOf("--permission-mode") + 1], "acceptEdits");
   // The instructions name the stage, where it can go, and its outputs.
   const instructions = argv[0]!;
   assert.ok(instructions.startsWith("--append-system-prompt=You are the foreman of this factory."), instructions);

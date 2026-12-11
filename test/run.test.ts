@@ -168,6 +168,71 @@ test("hive run leaves out --model when the foreman's resolved model is the harne
   assert.equal(argv.some((arg) => arg.startsWith("--model")), false);
 });
 
+/** The instructions' list of the commands a session may run beside hive handoff. */
+const COMMANDS_LIST = /^Beside hive handoff, you may run these commands/m;
+
+const commandRows: {
+  name: string;
+  /** Lines added to workerDefaults. */
+  defaults: string;
+  /** Frontmatter added to the foreman's worker.md. */
+  frontmatter: string;
+  allowed: string;
+  /** The commands the instructions name, or `[]` when they name none. */
+  named: string[];
+}[] = [
+  {
+    name: "a list on workerDefaults",
+    defaults: "  x-hive:\n    commands: [npm test, make check]\n",
+    frontmatter: "",
+    allowed: "--allowedTools=Bash(hive handoff:*),Bash(npm test:*),Bash(make check:*)",
+    named: ["npm test", "make check"],
+  },
+  {
+    name: "the foreman's [] clearing the default's list",
+    defaults: "  x-hive:\n    commands: [npm test, make check]\n",
+    frontmatter: "x-hive:\n  commands: []\n",
+    allowed: "--allowedTools=Bash(hive handoff:*)",
+    named: [],
+  },
+  {
+    name: "a tree that asks for bypassPermissions",
+    defaults: "  x-hive:\n    permissionMode: bypassPermissions\n",
+    frontmatter: "x-hive:\n  permissionMode: bypassPermissions\n  commands: [npm test]\n",
+    allowed: "--allowedTools=Bash(hive handoff:*),Bash(npm test:*)",
+    named: ["npm test"],
+  },
+];
+
+for (const row of commandRows) {
+  test(`hive run starts the foreman's session with its resolved commands allowed beside hive handoff, in acceptEdits, on ${row.name}`, (t) => {
+    const s = setup(t, { "factory.yaml": FACTORY + row.defaults, "workers/foreman/worker.md": foreman(row.frontmatter) });
+    const run = hiveRun(s);
+    assert.equal(run.code, 1, run.stderr);
+    const id = onlyRun(s);
+    const argv = readFileSync(path.join(s.record, "argv"), "utf8").split("\0").slice(0, -1);
+    assertHandoffPrompt(argv[0]!, id);
+    assert.deepEqual(argv.slice(1), [
+      "--model=claude-test-model",
+      "--permission-mode",
+      "acceptEdits",
+      row.allowed,
+      "-p",
+      "--",
+      "Add a footer",
+    ]);
+    assert.equal(argv.some((arg) => /bypassPermissions|--dangerously-skip-permissions/.test(arg)), false, argv.join(" "));
+    const instructions = argv[0]!;
+    if (row.named.length === 0) {
+      assert.doesNotMatch(instructions, COMMANDS_LIST);
+      assert.match(instructions, /It is the one command you\ncan run/);
+    } else {
+      assert.match(instructions, COMMANDS_LIST);
+      for (const command of row.named) assert.match(instructions, new RegExp(`^- ${command}$`, "m"));
+    }
+  });
+}
+
 const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegExp }[] = [
   {
     name: "a tree hive validate rejects",
