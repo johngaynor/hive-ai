@@ -417,8 +417,9 @@ that no edge names passes the gate: the run waits at the next gate the
 stage's hand-off opened, where `hive answer` exits 3 again, or, once each is
 answered, enters the stage the hand-off's `next` named, or ends, on
 `next: end`. The stage the run enters, in the foreman's session resumed with
-its context or in a child run's, is told the gate, the answer and the words
-after its own message, and the run goes on to its end, or to its next gate,
+its context or in a child run's, is told, after its own message, each answer
+given at the stage it came from since the run entered it, in turn, with its
+gate and the words, and the run goes on to its end, or to its next gate,
 where `hive answer` exits 3 again. It refuses, says why, records
 nothing and exits 1, so that the run still waits, for an answer the gate does
 not list, a run that does not exist, has ended or does not wait at that gate,

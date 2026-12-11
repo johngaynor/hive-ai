@@ -62,18 +62,20 @@ export function takenEdge(stage: BlueprintStage, answer: Pick<AnswerEvent, "gate
 
 
 /**
- * The answer that took the run into the stage it is in now, or `null` when
- * it entered it on a hand-off alone: an answer logged after the entry before
- * it, with no entry between.
+ * The answers that took the run into the stage it is in now, in the order
+ * they were given, or none when it entered it on a hand-off alone: those
+ * logged after the entry before it, with no entry between. Each passed its
+ * gate, but the last, which passed its gate or took an edge.
  */
-export function answerInto(events: readonly RunEvent[]): AnswerEvent | null {
+export function answersInto(events: readonly RunEvent[]): AnswerEvent[] {
   const entered = events.findLastIndex((event) => event.kind === "stage");
+  const answers: AnswerEvent[] = [];
   for (let i = entered - 1; i >= 0; i--) {
     const event = events[i]!;
-    if (event.kind === "answer") return event;
-    if (event.kind === "stage") return null;
+    if (event.kind === "stage") break;
+    if (event.kind === "answer") answers.unshift(event);
   }
-  return null;
+  return answers;
 }
 
 /** The gate the run waits at, from its model, or `null` when it waits at none. */

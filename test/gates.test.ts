@@ -323,7 +323,7 @@ for (const row of whenRows) {
     let waits = run.stderr;
     row.asked.forEach((gate, i) => {
       assertWaits(waits, id, "a", gate, prompts[gate]!, "approve or reject");
-      const answered = runCli(["answer", id, gate, "approve"], { env: s.env });
+      const answered = runCli(["answer", id, gate, "approve", `Words for ${gate}.`], { env: s.env });
       const last = i === row.asked.length - 1;
       assert.equal(answered.code, last ? 0 : 3, answered.stderr);
       waits = answered.stderr;
@@ -337,6 +337,15 @@ for (const row of whenRows) {
     assert.deepEqual(kinds(s, id).slice(-5), ["resumed", "stage b", "session resumed", "handoff", "end"]);
     assert.equal(logged.at(-1)!.outcome, "done");
     assert.equal(calls(s), 2);
+    // b's session is told every answer that let the run go on, with what the human said to each, in turn.
+    const told = argvOf(s, 2).at(-1)!;
+    row.asked.forEach((gate, i) => {
+      const last = i === row.asked.length - 1;
+      assert.match(
+        told,
+        new RegExp(`^The human answered the gate ${gate} of the stage a: approve, which ${last ? "took the run to this stage" : "passed it"}\\. They said: Words for ${gate}\\.$`, "m"),
+      );
+    });
     const handoff = logged.find((event) => event.kind === "handoff")!;
     assert.deepEqual(handoff.gates, row.asked.includes("billing") ? ["billing"] : []);
 

@@ -30,12 +30,12 @@
 // answer an edge names takes that edge, back to an earlier stage or to the
 // gated stage itself, and ends the asking there. Any other answer passes its
 // gate: the run waits at the next open gate with no answer, and once each is
-// answered, makes the move the hand-off said. The stage it enters is told the
-// answer and what the human said. A run picked up after a gated stage's
+// answered, makes the move the hand-off said. The stage it enters is told each
+// answer given at the stage, in turn, and what the human said. A run picked up after a gated stage's
 // hand-off with an open gate that has no answer yet is put at that gate.
 
 import { randomUUID } from "node:crypto";
-import { answerInto, nextGate, takenEdge } from "./gates.ts";
+import { answersInto, nextGate, takenEdge } from "./gates.ts";
 import { NO_GATES, listed, namedGates, whenGates } from "./handoff.ts";
 import { startSession } from "./harness/claude-code.ts";
 import type { SessionExit, SessionId, SessionSpec } from "./harness/claude-code.ts";
@@ -213,20 +213,20 @@ export async function runStages(r: StagesRun): Promise<Ending> {
       // A child run is a fresh session, whether the run enters its stage or is picked up in it: one cut off
       // partway has nothing worth carrying on for another worker's fresh context.
       r.output.err(`hive: run ${r.run.id}: the worker ${stage.worker} is at work on the stage ${name}, as a child run, in ${spec.cwd}`);
-      message = childMessage(r.run.id, stage, r.ask, handoffs(events()), answerInto(events()));
+      message = childMessage(r.run.id, stage, r.ask, handoffs(events()), answersInto(events()));
       id = { id: randomUUID(), resume: false };
     } else {
       r.output.err(`hive: run ${r.run.id}: the foreman ${r.foreman} is at work on the stage ${name} in ${spec.cwd}`);
       // What the children handed off since the foreman's session last ran, which it is told first.
       const caughtUp = childHandoffs(r, events());
-      // The human's answer, when the run entered the stage on one.
-      const answer = answerInto(events());
+      // The human's answers, when the run entered the stage on them.
+      const answers = answersInto(events());
       const parts = [
         // A session picked up partway through a stage is told so.
         ...(pickedUp && started ? [PICKED_UP] : []),
         ...(caughtUp.length > 0 ? [catchUpPart(caughtUp)] : []),
         stagePart(r.run.id, stage),
-        ...(answer !== null ? [answerPart(answer)] : []),
+        ...(answers.length > 0 ? [answerPart(answers)] : []),
         // A session that has not started yet is given the ask.
         ...(started ? [] : [askPart(r.ask)]),
       ];

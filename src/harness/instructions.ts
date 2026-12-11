@@ -11,8 +11,8 @@
 // given the same general rules, and a message with the stage's part, its
 // inputs, the ask and what the run's stages have handed off. When the run
 // comes back to the foreman, its session is told first what those children
-// handed off. A stage the run enters on a human's answer to a gate is told the
-// answer and what the human said, whoever runs it.
+// handed off. A stage the run enters on a human's answers to gates is told
+// each answer and what the human said, whoever runs it.
 
 import { NO_GATES, answerOnlyEdges, declaresOutputs, stageTargets, whenGates } from "../handoff.ts";
 import type { BlueprintStage } from "../model.ts";
@@ -171,14 +171,18 @@ Give these lines, each once, and no others.`;
 }
 
 /**
- * What a stage the run entered on a human's answer to a gate is told: the
- * gate, its stage, the answer, and what the human said with it.
+ * What a stage the run entered on a human's answers to gates is told: for
+ * each answer, in turn, the gate, its stage, the answer, and what the human
+ * said with it. Each passed its gate, but the last, which took the run to
+ * this stage.
  */
-export function answerPart(answer: AnswerEvent): string {
-  const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
-  return `## The human's answer
-
-The human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which took the run to this stage. ${said}`;
+export function answerPart(answers: readonly AnswerEvent[]): string {
+  const lines = answers.map((answer, i) => {
+    const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
+    const what = i === answers.length - 1 ? "took the run to this stage" : "passed it";
+    return `The human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which ${what}. ${said}`;
+  });
+  return `## The human's ${answers.length === 1 ? "answer" : "answers"}\n\n${lines.join("\n")}`;
 }
 
 /** The ask, as the first message a session gets in a run gives it. */
@@ -199,7 +203,7 @@ function handoffList(handoffs: HandoffEvent[]): string {
 
 /**
  * A child run's message: the stage's part, the inputs the stage declares, the
- * human's answer when the run entered the stage on one, the ask, and each
+ * human's answers when the run entered the stage on them, the ask, and each
  * hand-off the run has logged before it, with its stage, its outputs and its
  * summary.
  */
@@ -208,12 +212,12 @@ export function childMessage(
   stage: BlueprintStage,
   ask: string,
   handoffs: HandoffEvent[],
-  answer: AnswerEvent | null = null,
+  answers: readonly AnswerEvent[] = [],
 ): string {
   const parts = [stagePart(run, stage)];
   const inputs = (stage.inputs ?? "").trim();
   if (inputs !== "") parts.push(`## The stage's inputs\n\nThe stage ${stage.name} declares its inputs as: ${inputs}`);
-  if (answer !== null) parts.push(answerPart(answer));
+  if (answers.length > 0) parts.push(answerPart(answers));
   parts.push(askPart(ask));
   parts.push(
     handoffs.length === 0
