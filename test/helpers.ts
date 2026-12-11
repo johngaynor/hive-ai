@@ -166,15 +166,16 @@ export interface GithubClone extends Clone {
 
 /**
  * A new git clone with one commit on `main`, pushed to a bare repository as
- * its `origin`. Its `origin` reads `https://github.com/johngaynor/<name>`,
- * which the clone's `url.<bare>.insteadOf` maps onto the bare repository, so
- * that git reaches no network. Both are removed once the test ends.
+ * its `origin`. Its `origin` reads `https://github.com/<owner>/<name>`, of
+ * johngaynor unless a test gives another owner, which the clone's
+ * `url.<bare>.insteadOf` maps onto the bare repository, so that git reaches
+ * no network. Both are removed once the test ends.
  */
-export function githubClone(t: TestContext, name: string): GithubClone {
+export function githubClone(t: TestContext, name: string, owner = "johngaynor"): GithubClone {
   const origin = realpathSync(tempDir(t));
   git(origin, "init", "-q", "--bare", "-b", "main");
   const dir = realpathSync(tempDir(t));
-  const url = `https://github.com/johngaynor/${name}`;
+  const url = `https://github.com/${owner}/${name}`;
   // As gitClone, with no hooks or signing of the machine's.
   const plain = (...args: string[]) =>
     git(dir, "-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
@@ -187,6 +188,27 @@ export function githubClone(t: TestContext, name: string): GithubClone {
   git(dir, "config", `url.${origin}.insteadOf`, url);
   plain("push", "-q", "origin", "main");
   return { path: dir, head: git(dir, "rev-parse", "HEAD"), origin, url };
+}
+
+/** The fake gh, which a test's HIVE_GH names. */
+export const FAKE_GH = path.join(REPO, "test", "fixtures", "fake-gh");
+
+/**
+ * What a test that delivers adds to hive's environment: the fake gh, which
+ * records into `record`, and git with none of the machine's own settings, such
+ * as its hooks or signing, and a name and email to commit with.
+ */
+export function deliveryEnv(record: string): Record<string, string> {
+  return {
+    HIVE_GH: FAKE_GH,
+    FAKE_GH_RECORD: record,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "hive test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "hive test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
 }
 
 /** Runs git in a folder and gives its output, trimmed. */
@@ -213,5 +235,5 @@ export const SDLC = {
   build: "stage: build\nstatus: done\nnext: review\noutputs: Added footer.html and its test, and npm test passed.\nsummary: Built the footer.",
   sendBack: "stage: review\nstatus: done\nnext: build\noutputs: Not met: the page test does not check the footer's text.\nsummary: Sent the footer back to build.",
   rebuild: "stage: build\nstatus: done\nnext: review\noutputs: The page test checks the footer's text, and npm test passed.\nsummary: Fixed the page test.",
-  pass: "stage: review\nstatus: done\nnext: end\noutputs: Every Done when item is met, and no defect found.\nsummary: The footer passed review.",
+  pass: "stage: review\nstatus: done\nnext: deliver\noutputs: Every Done when item is met, and no defect found.\nsummary: The footer passed review.",
 };

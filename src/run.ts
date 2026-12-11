@@ -13,11 +13,16 @@
 // without an end, for hive resume to pick up. A gated stage's hand-off of done
 // leaves the run waiting at the gate, without an end: hive run logs the gate,
 // says how to answer it, and exits WAITING_EXIT, for hive answer to carry on.
+// A delivery stage, which hive runs itself, leaves it waiting for the checks
+// of the pull requests it opened, and exits WAITING_EXIT too. A run whose
+// blueprint has one starts only when each repository it prepares is on
+// GitHub, with an origin that names it there, and gh is signed in.
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { checkClone, cloneOf, headCommit, readRepos, repoKey } from "./home.ts";
-import { checkBlueprint, runStages } from "./blueprint.ts";
+import { checkBlueprint, isDelivery, runStages } from "./blueprint.ts";
+import { forgeFor } from "./forge/forge.ts";
 import { STOP_GRACE_MS, startSession } from "./harness/claude-code.ts";
 import type { Session, SessionExit } from "./harness/claude-code.ts";
 import { formatError } from "./commands/validate.ts";
@@ -26,9 +31,9 @@ import type { Output } from "./commands/validate.ts";
 import { readTree } from "./loader/read.ts";
 import { DEFAULT_HARNESS, resolve } from "./loader/resolve.ts";
 import type { Repository, ResolvedFactory } from "./model.ts";
-import { addWorktree, startPoint } from "./runner/worktree.ts";
+import { addWorktree, originUrl, startPoint } from "./runner/worktree.ts";
 import { appendEvent, foldRun, makeRun, readEvents } from "./store/log.ts";
-import type { HandoffEvent, RunRepository } from "./store/log.ts";
+import type { HandoffEvent, Pull, RunRepository } from "./store/log.ts";
 
 export interface RunOptions {
   home: string;
@@ -85,6 +90,9 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
       `the foreman ${foreman.name} runs on the ${foreman.harness.type} harness, and hive runs only ${DEFAULT_HARNESS} so far`,
     );
   }
+  // A run that delivers puts each repository's work up on GitHub.
+  const delivery = Object.values(factory.blueprint?.stages ?? {}).find(isDelivery)?.name ?? null;
+  const delivered: string[] = [];
   // Each one's branch is named once the run has its id.
   const found: (Omit<RunRepository, "branch"> & { warning: string | null })[] = [];
   const seen = new Set<string>();
@@ -116,13 +124,37 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
       problems.push(`the clone set for ${key}, ${check.path}, has no commit`);
       continue;
     }
+    if (delivery !== null) {
+      const refused = deliveryProblem(repo, key, check.path, delivery);
+      if (refused !== null) {
+        problems.push(refused);
+        continue;
+      }
+    }
     // The branch starts from origin's default branch, so that a clone on another branch keeps its commits out of the run.
     const start = startPoint(check.path);
+    if (delivery !== null) {
+      // A run that delivers pushes to origin, and opens its pull request into origin's default branch.
+      if (!start.ok) {
+        problems.push(
+          `the clone set for ${key}, ${check.path}, can't reach its origin, where the delivery stage ${delivery} pushes the run's branch: ${start.reason}`,
+        );
+        continue;
+      }
+      delivered.push(key);
+    }
     found.push(
       start.ok
         ? { owner: repo.owner, name: repo.name, clone: check.path, commit: start.commit, base: start.base, from: "origin", warning: null }
         : { owner: repo.owner, name: repo.name, clone: check.path, commit, base: null, from: "head", warning: start.reason },
     );
+  }
+  // gh must be signed in before anything is made, rather than once the run's work is done.
+  if (delivered.length > 0) {
+    const auth = forgeFor("github", env)!.auth();
+    if (!auth.ok) {
+      problems.push(`the delivery stage ${delivery} puts ${listed(delivered)} up on GitHub with gh, which is not signed in: ${auth.message}`);
+    }
   }
   if (problems.length > 0) {
     for (const problem of problems) output.err(`hive: ${problem}`);
@@ -169,6 +201,34 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
 }
 
 const at = () => new Date().toISOString();
+
+/** A GitHub URL of a repository, over https or ssh, and the owner/name it names. */
+const GITHUB_URL = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com(?::\d+)?\/|git@github\.com:)(.+?)(?:\.git)?\/?$/i;
+
+/** The owner/name a GitHub URL names, or `null` for a URL that is not GitHub's. */
+export function githubRepo(url: string): string | null {
+  return GITHUB_URL.exec(url)?.[1] ?? null;
+}
+
+/**
+ * Why the delivery stage `stage` can't put a repository up, or `null` when it
+ * can: it must be on GitHub, and its clone's origin must name it there, as
+ * `github.com/<owner>/<name>`, where its branch is pushed and its pull request
+ * opened.
+ */
+function deliveryProblem(repo: Repository, key: string, clone: string, stage: string): string | null {
+  if (repo.codeForge !== "github") {
+    const on = repo.codeForge === null ? "names no codeForge" : `is on ${repo.codeForge}`;
+    return `${key} ${on}, and the delivery stage ${stage} puts a run's work up only on github so far`;
+  }
+  const url = originUrl(clone);
+  if (url === null) return `the clone set for ${key}, ${clone}, has no origin, where the delivery stage ${stage} pushes the run's branch`;
+  const named = githubRepo(url);
+  if (named === null || named.toLowerCase() !== key.toLowerCase()) {
+    return `the clone set for ${key}, ${clone}, has the origin ${url}, which does not name github.com/${key}, where the delivery stage ${stage} opens its pull request`;
+  }
+  return null;
+}
 
 /** The branch a run's worktrees are made on, in each repository it prepares. */
 export function runBranch(id: string): string {
@@ -239,8 +299,10 @@ export function failRun(
  * as at a stage's cap, or, when the session was
  * stopped by a signal hive passed on in a blueprint, that the run stops,
  * without an end, or, when a gated stage handed off done, that the run waits
- * at its gate, without an end. Says so, and gives hive's exit code: 0 for
- * done, WAITING_EXIT for a run that waits, else 1.
+ * at its gate, without an end, or, when a delivery stage put the run's work
+ * up, that it waits for the checks of its pull requests, which the stage
+ * logged, without an end. Says so, and gives hive's exit code: 0 for done,
+ * WAITING_EXIT for a run that waits, else 1.
  */
 export function finishRun(run: RunFolder, ending: Ending, output: Output): number {
   const { handoff, exit } = ending;
@@ -249,6 +311,14 @@ export function finishRun(run: RunFolder, ending: Ending, output: Output): numbe
     appendEvent(run.dir, { kind: "stopped", at: at(), signal, stage });
     output.err(`hive: run ${run.id} stopped on ${signal} at the stage ${stage}: pick it up with hive resume ${run.id}`);
     return 1;
+  }
+  if (ending.checks !== undefined) {
+    const { stage, pulls } = ending.checks;
+    for (const pull of pulls) output.err(`hive: run ${run.id} put ${pull.owner}/${pull.name} up as ${pull.url}`);
+    output.err(
+      `hive: run ${run.id} waits at the stage ${stage} for the checks of its pull requests: ${listed(pulls.map((pull) => pull.url))}`,
+    );
+    return WAITING_EXIT;
   }
   if (ending.gate !== undefined) {
     const { stage, gate, prompt, answers } = ending.gate;
@@ -302,6 +372,11 @@ export interface Ending {
    * it asks and the answers it takes.
    */
   gate?: { stage: string; gate: string; prompt: string; answers: string[] };
+  /**
+   * When a delivery stage put the run's work up, the stage and its pull
+   * requests, whose checks the run waits for.
+   */
+  checks?: { stage: string; pulls: Pull[] };
 }
 
 /**

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { REPO, git, gitClone, githubClone, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
+import { REPO, deliveryEnv, git, gitClone, githubClone, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
 import type { Clone, Run, TreeFiles } from "./helpers.ts";
 
 const FAKE_CLAUDE = path.join(REPO, "test", "fixtures", "fake-claude");
@@ -78,6 +78,7 @@ function setup(t: TestContext, files: TreeFiles = {}, unset: string[] = [], make
   const inherited = Object.keys(process.env).filter((name) => name.startsWith("CLAUDE"));
   const env: Record<string, string | undefined> = {
     ...Object.fromEntries(inherited.map((name) => [name, undefined])),
+    ...deliveryEnv(tempDir(t)),
     HIVE_HOME: home,
     HIVE_CLAUDE: FAKE_CLAUDE,
     FAKE_CLAUDE_RECORD: record,
@@ -355,7 +356,104 @@ for (const row of commandRows) {
   });
 }
 
-const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegExp }[] = [
+/**
+ * The stage build, then a delivery stage, deliver, as examples/sdlc's: its
+ * gate, merge, takes merged or closed, each with an edge to end, and an edge
+ * back to build on what the forge says. `edit` changes its lines.
+ */
+function delivery(edit: (lines: string) => string = (lines) => lines): string {
+  const lines =
+    "    deliver:\n      worker: foreman\n      prompt: Put the change up.\n      x-hive: { deliver: pull-request }\n" +
+    "      gates:\n        merge:\n          prompt: Merge it?\n          outputs: merged or closed\n" +
+    "          x-hive:\n            answers: [merged, closed]\n" +
+    "      to:\n" +
+    "        - stage: build\n          when: a check failed, or it conflicts\n          x-hive: { forge: [check-failed, conflict] }\n" +
+    "        - stage: end\n          when: it is merged\n          x-hive: { answer: { merge: merged } }\n" +
+    "        - stage: end\n          when: it is closed\n          x-hive: { answer: { merge: closed } }\n";
+  return blueprint(stage("build", "deliver") + edit(lines));
+}
+
+/** A factory whose repositories are on the forge `forge`, or on none. */
+function onForge(forge: string | null): string {
+  return forge === null ? FACTORY : FACTORY.replace("repositories:\n", `codeForges: [${forge}]\nrepositories:\n`);
+}
+
+/** Clones whose origin names on GitHub the repository each is set for, acme/<name>. */
+const onGithub: MakeClone = (t, name) => githubClone(t, name, "acme");
+
+/** Clones whose origin names another repository on GitHub than the one each is set for. */
+const otherOrigin: MakeClone = (t, name) => githubClone(t, `${name}-fork`);
+
+const refusals: {
+  name: string;
+  files?: TreeFiles;
+  unset?: string[];
+  make?: MakeClone;
+  env?: Record<string, string>;
+  error: RegExp;
+}[] = [
+  {
+    name: "a delivery stage whose gate does not list closed",
+    files: {
+      "factory.yaml":
+        onForge("github") +
+        delivery((lines) =>
+          lines.replace("[merged, closed]", "[merged, lost]").replace("{ merge: closed }", "{ merge: lost }"),
+        ),
+    },
+    make: onGithub,
+    error: /the gate merge of the delivery stage deliver does not list closed under x-hive: answers, which says its pull requests were closed/,
+  },
+  {
+    name: "a delivery stage with no edge for conflict",
+    files: { "factory.yaml": onForge("github") + delivery((lines) => lines.replace("[check-failed, conflict]", "[check-failed]")) },
+    make: onGithub,
+    error: /the delivery stage deliver has no edge taken on conflict under x-hive: forge, and needs one, to the stage that fixes it/,
+  },
+  {
+    name: "a delivery stage whose gate's answer takes no edge",
+    files: {
+      "factory.yaml":
+        onForge("github") + delivery((lines) => lines.replace(/ {8}- stage: end\n {10}when: it is closed\n.*\n/, "")),
+    },
+    make: onGithub,
+    error: /the answer closed to the gate merge of the delivery stage deliver takes no edge, and a delivery stage has no hand-off to go on from/,
+  },
+  {
+    name: "a delivery stage whose repository names no codeForge",
+    files: { "factory.yaml": onForge(null) + delivery() },
+    make: onGithub,
+    error: /^hive: acme\/shop names no codeForge, and the delivery stage deliver puts a run's work up only on github so far$/m,
+  },
+  {
+    name: "a delivery stage whose repository is on gitlab",
+    files: { "factory.yaml": onForge("gitlab") + delivery() },
+    make: onGithub,
+    error: /^hive: acme\/shop is on gitlab, and the delivery stage deliver puts a run's work up only on github so far$/m,
+  },
+  {
+    name: "a delivery stage whose repository's origin names another repository",
+    files: { "factory.yaml": onForge("github") + delivery() },
+    make: otherOrigin,
+    error: /^hive: the clone set for acme\/shop, .+, has the origin https:\/\/github\.com\/johngaynor\/shop-fork, which does not name github\.com\/acme\/shop, where the delivery stage deliver opens its pull request$/m,
+  },
+  {
+    name: "a delivery stage whose repository's origin can't be reached",
+    files: { "factory.yaml": onForge("github") + delivery() },
+    make: (t, name) => {
+      const clone = onGithub(t, name);
+      rmSync(clone.origin!, { recursive: true, force: true });
+      return clone;
+    },
+    error: /^hive: the clone set for acme\/shop, .+, can't reach its origin, where the delivery stage deliver pushes the run's branch: git ls-remote origin failed: .+$/m,
+  },
+  {
+    name: "a delivery stage when gh is not signed in",
+    files: { "factory.yaml": onForge("github") + delivery() },
+    make: onGithub,
+    env: { FAKE_GH_AUTH: "fail" },
+    error: /^hive: the delivery stage deliver puts acme\/shop and acme\/docs up on GitHub with gh, which is not signed in: You are not logged into any GitHub hosts\. To log in, run: gh auth login$/m,
+  },
   {
     name: "a tree hive validate rejects",
     files: { "factory.yaml": FACTORY.replace("name: Test factory\n", "") },
@@ -431,7 +529,8 @@ const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegE
 
 for (const row of refusals) {
   test(`hive run starts nothing on ${row.name}`, (t) => {
-    const s = setup(t, row.files, row.unset);
+    const s = setup(t, row.files, row.unset, row.make);
+    Object.assign(s.env, row.env ?? {});
     const run = hiveRun(s);
     assert.equal(run.code, 1);
     assert.match(run.stderr, row.error);

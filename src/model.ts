@@ -111,7 +111,20 @@ export interface BlueprintStage {
    * or the blueprint's, or 5. A run that would enter it once more ends failed.
    */
   maxEntries: number;
+  /**
+   * How hive itself runs the stage, from its `x-hive.deliver`, with no
+   * session: `pull-request` puts the run's work up as a pull request into each
+   * changed repository's default branch. `null` for a stage a worker's session
+   * runs. A model an earlier hive logged has no such key, which reads as `null`.
+   */
+  deliver: Deliver | null;
 }
+
+/** How a delivery stage puts the run's work up. */
+export type Deliver = "pull-request";
+
+/** What the forge says of a delivery stage's pull requests, which an edge's `x-hive.forge` names. */
+export type ForgeEvent = "check-failed" | "conflict";
 
 export interface BlueprintEdge {
   /** A sibling stage's name, or `end`. */
@@ -125,6 +138,12 @@ export interface BlueprintEdge {
    * logged in a run's start has no such key.
    */
   answer: EdgeAnswer | null;
+  /**
+   * What the forge says of a delivery stage's pull requests that takes the
+   * edge, from its `x-hive.forge`, as `[check-failed, conflict]`, or `null`.
+   * A model an earlier hive logged has no such key, which reads as `null`.
+   */
+  forge: ForgeEvent[] | null;
 }
 
 /** The gate, and the one of its answers, that takes an edge. */

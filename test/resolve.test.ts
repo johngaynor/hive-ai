@@ -37,9 +37,31 @@ test("hive resolve gives examples/sdlc's plan its approval gate, whose answer ch
     },
   });
   assert.deepEqual(plan.to, [
-    { stage: "plan", when: "The human asks for changes to the Plan.", answer: { gate: "approval", answer: "changes" } },
-    { stage: "build", when: "The human approves the Plan.", answer: null },
+    { stage: "plan", when: "The human asks for changes to the Plan.", answer: { gate: "approval", answer: "changes" }, forge: null },
+    { stage: "build", when: "The human approves the Plan.", answer: null, forge: null },
   ]);
+  assert.equal(plan.deliver, null);
+});
+
+test("hive resolve marks examples/sdlc's deliver as a delivery stage, whose edges the forge's word and the merge gate's answers take", () => {
+  const run = runCli(["resolve", "examples/sdlc"]);
+  assert.equal(run.code, 0, run.stderr);
+  const model = JSON.parse(run.stdout) as ResolvedFactory;
+  assert.deepEqual(model.repositories, [{ owner: "johngaynor", name: "hive-ai", codeForge: "github", deferred: false }]);
+  const deliver = model.blueprint!.stages.deliver!;
+  assert.equal(deliver.deliver, "pull-request");
+  assert.deepEqual(deliver.gates.merge!.answers, ["merged", "closed", "changes"]);
+  assert.deepEqual(
+    deliver.to.map(({ stage, answer, forge }) => ({ stage, answer, forge })),
+    [
+      { stage: "build", answer: null, forge: ["check-failed", "conflict"] },
+      { stage: "build", answer: { gate: "merge", answer: "changes" }, forge: null },
+      { stage: "end", answer: { gate: "merge", answer: "merged" }, forge: null },
+      { stage: "end", answer: { gate: "merge", answer: "closed" }, forge: null },
+    ],
+  );
+  // review hands the change on to deliver.
+  assert.deepEqual(model.blueprint!.stages.review!.to.map((edge) => edge.stage), ["build", "deliver"]);
 });
 
 test("hive --help lists resolve", () => {
@@ -281,7 +303,7 @@ blueprint:
     },
     blueprint: {
       worker: "foreman",
-      start: [{ stage: "build", when: null, answer: null }],
+      start: [{ stage: "build", when: null, answer: null, forge: null }],
       stages: {
         build: {
           name: "build",
@@ -295,10 +317,11 @@ blueprint:
           scope: null,
           gates: { approve: { when: null, prompt: "Approve the change?", outputs: "yes or no", answers: ["yes", "no"] } },
           to: [
-            { stage: "build", when: "the human said no", answer: { gate: "approve", answer: "no" } },
-            { stage: "end", when: "the human said yes", answer: null },
+            { stage: "build", when: "the human said no", answer: { gate: "approve", answer: "no" }, forge: null },
+            { stage: "end", when: "the human said yes", answer: null, forge: null },
           ],
           maxEntries: 5,
+          deliver: null,
         },
       },
     },

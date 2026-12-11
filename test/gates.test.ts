@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { REPO, SDLC, exampleFiles, gitClone, loggedEvents, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
+import { REPO, SDLC, deliveryEnv, exampleFiles, gitClone, githubClone, loggedEvents, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
 import type { Run, TreeFiles } from "./helpers.ts";
 import { isAlive } from "../src/commands/resume.ts";
 import { readTree } from "../src/loader/read.ts";
@@ -103,13 +103,20 @@ interface Setup {
  * to end, or the tree `files` in its place. `calls` holds the block of each call of the
  * fake, or the blocks it gives in turn, while hive refuses them. The fake
  * exits after each hand-off, as a session that ends its turn does, unless
- * `wait` is set, when it waits to be stopped.
+ * `wait` is set, when it waits to be stopped. With `github` set, the clone's
+ * origin is on GitHub, as a tree that delivers needs, with the fake gh.
  */
 function setup(
   t: TestContext,
   calls: (string | string[])[],
   gated: ("a" | "b" | "a-when")[],
-  { wait = false, child = false, back = undefined as Back | undefined, files = undefined as TreeFiles | undefined } = {},
+  {
+    wait = false,
+    child = false,
+    back = undefined as Back | undefined,
+    files = undefined as TreeFiles | undefined,
+    github = false,
+  } = {},
 ): Setup {
   const home = tempHome(t);
   const record = tempDir(t);
@@ -126,7 +133,8 @@ function setup(
   calls.forEach((blocks, call) =>
     [blocks].flat().forEach((block, n) => (env[`FAKE_CLAUDE_${call + 1}_BLOCK${n === 0 ? "" : `_${n + 1}`}`] = block)),
   );
-  const set = runCli(["repo", "set", "johngaynor/hive-ai", gitClone(t).path], { env });
+  if (github) Object.assign(env, deliveryEnv(tempDir(t)));
+  const set = runCli(["repo", "set", "johngaynor/hive-ai", (github ? githubClone(t, "hive-ai") : gitClone(t)).path], { env });
   assert.equal(set.code, 0, set.stderr);
   const dir = writeTree(
     t,
@@ -506,8 +514,10 @@ for (const row of turnedDown) {
   });
 }
 
-test("examples/sdlc waits after plan, until an answer of changes sends it back to plan with what the human said and an approval takes it through build and review to end", (t) => {
-  const s = setup(t, [SDLC.define, SDLC.plan, SDLC.plan, SDLC.build, SDLC.pass], [], { files: exampleFiles("sdlc") });
+test("examples/sdlc waits after plan, until an answer of changes sends it back to plan with what the human said and an approval takes it through build and review to its pull request", (t) => {
+  const s = setup(t, [SDLC.define, SDLC.plan, SDLC.plan, SDLC.build, SDLC.pass], [], { files: exampleFiles("sdlc"), github: true });
+  // build writes the footer, which deliver puts up.
+  s.env.FAKE_CLAUDE_4_WRITE = "johngaynor/hive-ai/footer.html";
   const prompt = "Read the Plan. Approve it to build it, or say what to change.";
   const run = hiveRun(s);
   const id = onlyRun(s);
@@ -529,8 +539,11 @@ test("examples/sdlc waits after plan, until an answer of changes sends it back t
   assert.match(message, /answered the gate approval of the stage plan: changes, which took the run to this stage\. They said: Keep the old footer\./);
 
   const approved = runCli(["answer", id, "approval", "approve"], { env: s.env });
-  assert.equal(approved.code, 0, approved.stderr);
-  assert.match(approved.stderr, new RegExp(`run ${id} done: The footer passed review\\.`));
+  assert.equal(approved.code, 3, approved.stderr);
+  assert.match(
+    approved.stderr,
+    new RegExp(`run ${id} waits at the stage deliver for the checks of its pull requests: https://github\\.com/johngaynor/hive-ai/pull/1$`, "m"),
+  );
   assert.equal(calls(s), 5);
   assert.deepEqual(kinds(s, id), [
     "start",
@@ -555,9 +568,9 @@ test("examples/sdlc waits after plan, until an answer of changes sends it back t
     "stage review",
     "session started",
     "handoff",
-    "end",
+    "stage deliver",
+    "pulls",
   ]);
-  assert.equal(loggedEvents(s.home, id).at(-1)!.outcome, "done");
 });
 
 /** A pid no process has: that of a process that has run and exited. */

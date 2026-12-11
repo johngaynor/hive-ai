@@ -75,6 +75,22 @@ function answerEdge(hive: string, target = "build"): string {
   );
 }
 
+/**
+ * The blueprint with review made a delivery stage, as examples/sdlc's deliver
+ * is: its gate, merge, takes merged or closed, each with an edge to end, and
+ * an edge back to build on what the forge says.
+ */
+const DELIVERY = BLUEPRINT.replace(
+  "      to: end\n",
+  "      x-hive: { deliver: pull-request }\n" +
+    "      gates:\n        merge:\n          prompt: Merge it?\n          outputs: merged or closed\n" +
+    "          x-hive:\n            answers: [merged, closed]\n" +
+    "      to:\n" +
+    "        - stage: build\n          when: a check failed, or it conflicts\n          x-hive: { forge: [check-failed, conflict] }\n" +
+    "        - stage: end\n          when: it is merged\n          x-hive: { answer: { merge: merged } }\n" +
+    "        - stage: end\n          when: it is closed\n          x-hive: { answer: { merge: closed } }\n",
+);
+
 /** What validation says of a gate's answer that is not a word. */
 const ANSWER_RULE = "must be one word, of letters, digits, _ and -, that starts with a letter or digit";
 
@@ -117,6 +133,7 @@ const passing: { name: string; files: TreeFiles }[] = [
     name: "an edge to end that an answer to its stage's gate takes",
     files: blueprintTree(answerEdge("{ answer: { approve: changes } }", "end")),
   },
+  { name: "a delivery stage, as examples/sdlc has", files: blueprintTree(DELIVERY) },
   {
     name: "a blueprint and a stage with x-hive.maxEntries",
     files: blueprintTree(
@@ -279,7 +296,32 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
   {
     name: "a key under x-hive that hive does not read",
     files: blueprintTree(BLUEPRINT.replace("      to: end\n", "      to: end\n      x-hive:\n        maxEntry: 3\n")),
-    line: "factory.yaml: blueprint.stages.review.x-hive.maxEntry: is not a key hive reads; x-hive takes maxEntries",
+    line: "factory.yaml: blueprint.stages.review.x-hive.maxEntry: is not a key hive reads on a stage; a stage's x-hive takes maxEntries and deliver",
+  },
+  {
+    name: "a stage's x-hive.deliver of another value",
+    files: blueprintTree(DELIVERY.replace("deliver: pull-request", "deliver: merge-request")),
+    line: "factory.yaml: blueprint.stages.review.x-hive.deliver: must be pull-request, the one way hive delivers a run's work so far",
+  },
+  {
+    name: "x-hive.deliver on the blueprint",
+    files: blueprintTree(BLUEPRINT.replace("  worker: foreman\n", "  x-hive:\n    deliver: pull-request\n  worker: foreman\n")),
+    line: "factory.yaml: blueprint.x-hive.deliver: is not a key hive reads on a blueprint; a blueprint's x-hive takes maxEntries",
+  },
+  {
+    name: "an edge's x-hive.forge on a stage with no x-hive.deliver",
+    files: blueprintTree(DELIVERY.replace("      x-hive: { deliver: pull-request }\n", "")),
+    line: "factory.yaml: blueprint.stages.review.to[0].x-hive.forge: the stage review has no x-hive: { deliver: pull-request }, so it opens no pull request the forge could speak of",
+  },
+  {
+    name: "an edge's x-hive.forge with a word it does not take",
+    files: blueprintTree(DELIVERY.replace("[check-failed, conflict]", "[check-failed, red]")),
+    line: "factory.yaml: blueprint.stages.review.to[0].x-hive.forge[1]: red is not what the forge says; forge takes check-failed and conflict",
+  },
+  {
+    name: "an edge's x-hive.forge beside an answer",
+    files: blueprintTree(DELIVERY.replace("{ forge: [check-failed, conflict] }", "{ forge: [check-failed, conflict], answer: { merge: closed } }")),
+    line: "factory.yaml: blueprint.stages.review.to[0].x-hive.forge: is beside answer; an edge is taken on a human's answer or on what the forge says, not both",
   },
   {
     name: "an x-hive that is not a mapping",
@@ -369,7 +411,7 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
   {
     name: "a key under an edge's x-hive that hive does not read",
     files: blueprintTree(answerEdge("{ answers: { approve: changes } }")),
-    line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answers: is not a key hive reads on an edge; an edge's x-hive takes answer",
+    line: "factory.yaml: blueprint.stages.build.to[0].x-hive.answers: is not a key hive reads on an edge; an edge's x-hive takes answer or forge",
   },
   {
     name: "an edge's x-hive that is not a mapping",

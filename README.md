@@ -248,9 +248,9 @@ hive run examples/sdlc "Add a section on installing to the README"
 
 `examples/sdlc` declares, as an OFS blueprint, the flow of
 [ocnus](https://github.com/johngaynor/ocnus), the factory hive's own changes
-are built with: `start → define → plan → build → review`, where a human
-approves the plan before it is built, and review may send the change back to
-build. Each stage's prompt, in `stages/`, is a short
+are built with: `start → define → plan → build → review → deliver`, where a
+human approves the plan before it is built, review may send the change back
+to build, and deliver puts it up as a pull request. Each stage's prompt, in `stages/`, is a short
 version of the ocnus step of the same name, written for a run that has only
 the ask and the repositories:
 
@@ -266,7 +266,14 @@ the ask and the repositories:
 - **review** checks the change against the Specification, runs the tests,
   and looks for defects. Its `to` is a list of two edges, each with its
   `when`: back to `build` when a Done when item is not met or a defect must be
-  fixed, and to `end` when every item is met.
+  fixed, and on to `deliver` when every item is met.
+- **deliver** is run by hive itself, with no session: it commits the change,
+  pushes the run's branch and opens a pull request into `hive-ai`'s default
+  branch, then the run waits for its checks, as
+  [below](#deliver-a-runs-work) says. Its gate, `merge`, takes `merged`,
+  `closed` or `changes`, and the forge's `check-failed` and `conflict` send
+  the change back to build. The repository is on `github`, which the tree's
+  `codeForges` names.
 
 The foreman runs define, plan and build, inline in its one session, so each
 builds on what the stage before it wrote. A `reviewer` worker runs review, as
@@ -280,9 +287,8 @@ run whose review sends the change back a fifth time ends failed, rather than
 enter build a sixth time. Both workers may run hive-ai's `npm ci`, `npm run typecheck`
 and `npm test`, as [below](#let-a-session-run-commands) says. `hive log <run>`
 shows each stage entered, each session started or resumed, with its worker,
-and each hand-off, so a send-back shows as build and review entered again.
-Ocnus's other approvals, and its pr step, need the delivery layer, which hive
-does not have yet.
+and each hand-off, so a send-back shows as build and review entered again,
+and deliver's pull requests.
 
 ## Resume a run
 
@@ -520,7 +526,8 @@ ends the run the same way, starts no session, and exits 1.
 
 `hive waiting` lists each run that waits at a gate, oldest first, by when its
 gate was logged, so that a human can see what waits on them without knowing
-the runs' ids:
+the runs' ids. It lists a run that waits for the checks of its pull requests
+too, as [Deliver a run's work](#deliver-a-runs-work) says:
 
 ```
 $ hive waiting
@@ -544,6 +551,119 @@ command its tree allows, as an `x-hive.commands` entry of `hive` would. Nor
 can a session route around an answer: a gated stage's message names the edges
 only an answer takes apart from those its `next` may name, and `hive handoff`
 refuses a `next` that only an answer's edge goes to.
+
+## Deliver a run's work
+
+A stage marked `x-hive: { deliver: pull-request }` is a delivery stage, which
+hive runs itself, with no session: it puts the run's work up as a pull
+request into each changed repository's default branch. OFS has no place for
+delivery, so the stage is an ordinary leaf stage, with a worker and a
+prompt, and the mark goes under hive's own key. Code does the committing,
+since a session runs in `acceptEdits`, which refuses `git commit`, and never
+moves a run on its own say. As `examples/sdlc` declares it:
+
+```yaml
+    deliver:
+      worker: foreman
+      prompt: >-
+        Put the run's change up for a human to merge.
+      x-hive:
+        deliver: pull-request
+      gates:
+        merge:
+          prompt: Read the pull requests. Merge them, close them, or say what to change.
+          outputs: merged, closed, or changes with what to change
+          x-hive:
+            answers: [merged, closed, changes]
+      to:
+        - stage: build
+          when: A check failed on a pull request, or it conflicts with its default branch.
+          x-hive: { forge: [check-failed, conflict] }
+        - stage: build
+          when: The human asks for changes to the pull requests.
+          x-hive: { answer: { merge: changes } }
+        - stage: end
+          when: The pull requests are merged.
+          x-hive: { answer: { merge: merged } }
+        - stage: end
+          when: The pull requests are closed without merging.
+          x-hive: { answer: { merge: closed } }
+```
+
+A delivery stage has no hand-off to go on from, so each way on is an edge
+that an answer to its gate, or what the forge says of its pull requests,
+takes. It has one gate, with no `when`, whose answers list `merged` and
+`closed`, an edge for every answer it lists, `merged`'s to `end`, and an
+edge to a stage for each of `check-failed` and `conflict`, which an edge
+names under `x-hive: forge`, a list of the two. It has no other edge. `hive
+validate` names, by file and field, a `deliver` that is not `pull-request`,
+a `deliver` on the blueprint, a `forge` on an edge of a stage with no
+`deliver`, a word `forge` does not take, and a `forge` beside an `answer` on
+one edge. `hive run` names each of the stage's rules a tree breaks, and
+starts nothing.
+
+A run whose blueprint has a delivery stage also starts nothing, and names
+the repository, when a repository it prepares is not on `github`, as its
+`codeForge`, or the tree's one `codeForges` entry, says, when its clone's
+`origin` does not name it as `github.com/<owner>/<name>`, over https or ssh,
+or can't be reached as the run starts, and when `gh`, GitHub's command line
+tool, is not signed in:
+
+```
+hive: the delivery stage deliver puts johngaynor/hive-ai up on GitHub with gh, which is not signed in: You are not logged into any GitHub hosts. To log in, run: gh auth login
+hive: nothing was started
+```
+
+When the run enters the stage, hive does the following in each repository it
+prepared:
+
+1. When the worktree changed, it commits the change on the run's branch,
+   `hive/<run>`, with `git add -A`, with the ask's first line, cut to 72
+   characters, as the title, and the run, the stage and the entry in the
+   body. The clone's own hooks and signing apply, as to any commit there.
+2. When the branch is ahead of the commit it started at, it pushes it to the
+   same branch on the clone's `origin`, never forced, with nothing that can
+   ask, as [A run's branch](#a-runs-branch) says.
+3. It opens a pull request into the default branch the run's branch was cut
+   from, with `gh pr create`, titled as the commit, whose description names
+   the run, quotes the ask, and gives each stage's hand-off, in order, with
+   its stage, its summary and its outputs. When the branch has a pull
+   request open already, as for a run delivered again, it brings that one up
+   to date with `gh pr edit`, so that a branch never has two. `HIVE_GH`
+   names the command, which is `gh` unless it is set.
+
+A repository with no change gets no pull request, and a run with no change
+anywhere ends failed, saying there is nothing to put up. A step of git or gh
+that fails ends the run failed, with the command and what it printed. A pull
+request opened before it, for another repository, stays open on GitHub:
+the log keeps it, as for a run that delivers, and the run's end names it.
+Then
+`hive run` says that the run waits for the checks of its pull requests,
+naming each one, and exits 3, with nothing of the run left running:
+
+```
+hive: run 20261211T055237Z-a1b2 put johngaynor/hive-ai up as https://github.com/johngaynor/hive-ai/pull/31
+hive: run 20261211T055237Z-a1b2 waits at the stage deliver for the checks of its pull requests: https://github.com/johngaynor/hive-ai/pull/31
+```
+
+`hive log` shows the pull requests, and `hive waiting` lists the run with
+them, beside the runs that wait at a gate:
+
+```
+2026-12-11T06:40:12.507Z  pulls    at deliver: johngaynor/hive-ai#31 https://github.com/johngaynor/hive-ai/pull/31
+```
+
+```
+20261211T055237Z-a1b2  waits at the stage deliver for the checks of its pull requests, since 2026-12-11T06:40:12.507Z
+  pull:      johngaynor/hive-ai#31 https://github.com/johngaynor/hive-ai/pull/31
+```
+
+`hive resume` refuses the run, as there is nothing of it to pick up, and so
+do `hive answer`, as its gate is not open yet, and `hive handoff`, as hive
+runs the stage itself. Hive does not watch the checks or the merge yet, nor
+answer the gate, nor take the forge's edges: the run waits there. A run
+picked up at the stage before its pull requests were logged, as when `hive
+run` was killed there, delivers again, which is safe to repeat.
 
 ## Let a session run commands
 
@@ -694,8 +814,8 @@ worker, the foreman or a child run's, and its id, each hand-off with its status 
 a stage, the stage, the next stage, the gates it named and the outputs, a refused hand-off with
 its reasons, a stop, with its signal and stage, a gate, with what it asks
 and the answers it takes, an answer, with the gate and what the human said,
-each `hive resume` or `hive answer` that picked the run up, with its pid, and
-its end. The log is append-only, and a run's state is folded from it.
+each `hive resume` or `hive answer` that picked the run up, with its pid, a
+delivery stage's pull requests, and its end. The log is append-only, and a run's state is folded from it.
 
 ## Develop
 

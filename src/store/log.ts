@@ -152,6 +152,30 @@ export interface AnswerEvent {
   words: string;
 }
 
+/** A pull request a delivery stage opened, or found open and brought up to date, for one repository. */
+export interface Pull {
+  owner: string;
+  name: string;
+  url: string;
+  number: number;
+  /** The branch it is opened from: the run's, `hive/<run>`. */
+  head: string;
+}
+
+/**
+ * A delivery stage's pull requests, which only hive run and hive resume log,
+ * once hive has put the run's work up, with no session. The run then waits
+ * for their checks, with nothing of it left running.
+ */
+export interface PullsEvent {
+  kind: "pulls";
+  at: string;
+  /** The delivery stage. */
+  stage: string;
+  /** One for each repository that changed, in the order the run's start gives them. */
+  pulls: Pull[];
+}
+
 /**
  * The run's end, which only hive run logs: an agent never moves a run on its
  * own say. A hand-off of `done` ends it as done, and anything else as failed.
@@ -177,6 +201,7 @@ export type RunEvent =
   | ResumedEvent
   | GateEvent
   | AnswerEvent
+  | PullsEvent
   | EndEvent;
 
 /** A run's state, folded from its events. */
@@ -184,9 +209,11 @@ export interface RunState {
   id: string;
   /**
    * `running` from its start until its end, but `stopped` from a stop until
-   * hive resume picks it up, and `waiting` from a gate until it is answered.
+   * hive resume picks it up, `waiting` from a gate until it is answered, and
+   * `checking` from a delivery stage's pull requests, while it waits for
+   * their checks.
    */
-  status: "running" | "stopped" | "waiting" | HandoffStatus;
+  status: "running" | "stopped" | "waiting" | "checking" | HandoffStatus;
   start: StartEvent;
   /** The stage of its blueprint the run is in: the last one it entered, or `null` for none. */
   stage: string | null;
@@ -208,6 +235,8 @@ export interface RunState {
   stopped: StoppedEvent | null;
   /** The gate the run waits at, which the current entry's hand-off opened and no one has answered, or `null`. */
   waiting: { stage: string; gate: string } | null;
+  /** The pull requests of the current entry, a delivery stage's, whose checks the run waits for, or `null`. */
+  checking: { stage: string; pulls: Pull[] } | null;
   /** The answers to the gates of the current entry, in the order they were given. */
   answers: AnswerEvent[];
   /** The last answer to a gate of the current entry, or `null` when there is none yet. */
@@ -327,7 +356,11 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
   const answered = gate !== null && entry.slice(asked + 1).some((event) => event.kind === "answer" && event.gate === gate.gate);
   const waiting = gate !== null && !answered && end === null ? { stage: gate.stage, gate: gate.gate } : null;
   const answer = answers.at(-1) ?? null;
-  const status = end !== null ? end.outcome : stopped !== null ? "stopped" : waiting !== null ? "waiting" : "running";
+  // A delivery stage's pull requests, once logged in the current entry, are what the run waits on until it ends.
+  const pulls = entry.findLast((event): event is PullsEvent => event.kind === "pulls");
+  const checking = pulls !== undefined && end === null ? { stage: pulls.stage, pulls: pulls.pulls } : null;
+  const status =
+    end !== null ? end.outcome : stopped !== null ? "stopped" : waiting !== null ? "waiting" : checking !== null ? "checking" : "running";
   return {
     id,
     status,
@@ -340,6 +373,7 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
     sessionPid: lastSession?.pid ?? null,
     stopped,
     waiting,
+    checking,
     answers,
     answer,
     end,

@@ -35,8 +35,17 @@
 // answered, makes the move the hand-off said. The stage it enters is told each
 // answer given at the stage, in turn, and what the human said. A run picked up after a gated stage's
 // hand-off with an open gate that has no answer yet is put at that gate.
+//
+// A stage marked `x-hive: { deliver: pull-request }` is run by hive itself,
+// with no session (deliver.ts): it puts the run's work up as pull requests and
+// gives an ending that waits for their checks, with nothing of the run left
+// running. Its one gate's answers say what became of the pull requests, and
+// its edges are taken on those answers or on what the forge says of them,
+// since it has no hand-off. A run picked up at the stage before its pull
+// requests were logged delivers again, and one picked up after waits again.
 
 import { randomUUID } from "node:crypto";
+import { deliverStage } from "./deliver.ts";
 import { answerEndReason, answersInto, nextGate, takenEdge } from "./gates.ts";
 import { NO_GATES, listed, namedGates, whenGates } from "./handoff.ts";
 import { startSession } from "./harness/claude-code.ts";
@@ -83,6 +92,7 @@ export function checkBlueprint(
     }
     reasons.push(...gateReasons(stage));
     reasons.push(...answerEdgeReasons(stage));
+    reasons.push(...deliveryReasons(stage));
   }
 
   return reasons.length > 0 ? { ok: false, reasons } : { ok: true, first: starts[0]! };
@@ -121,10 +131,79 @@ function gateReasons(stage: BlueprintStage): string[] {
  * runStages says.
  */
 function answerEdgeReasons(stage: BlueprintStage): string[] {
+  // A delivery stage has no hand-off: deliveryReasons checks its edges.
+  if (isDelivery(stage)) return [];
   if (stage.to.length > 0 && stage.to.every((edge) => edge.answer)) {
     return [`every edge of the stage ${stage.name} is taken on an answer to its gate, so its hand-off has no next to name`];
   }
   return [];
+}
+
+/** Whether hive runs the stage itself, as it is marked `x-hive: { deliver: pull-request }`. A model an earlier hive logged has no `deliver`. */
+export function isDelivery(stage: BlueprintStage): boolean {
+  return (stage.deliver ?? null) !== null;
+}
+
+/** The answers a delivery stage's gate lists, which say what became of its pull requests. */
+const DELIVERY_ANSWERS = ["merged", "closed"];
+
+/** What the forge may say of a delivery stage's pull requests, each of which takes one edge. */
+const FORGE_EVENTS = ["check-failed", "conflict"] as const;
+
+/**
+ * Why hive can't run a delivery stage, which has no hand-off to go on from,
+ * so that each way on is an edge a gate's answer or the forge takes: one gate,
+ * with no `when`, that lists merged and closed, an edge for every answer it
+ * lists, merged's to end, one edge to a stage for each of check-failed and
+ * conflict, and no other edge.
+ */
+function deliveryReasons(stage: BlueprintStage): string[] {
+  if (!isDelivery(stage)) return [];
+  const reasons: string[] = [];
+  const at = `the delivery stage ${stage.name}`;
+  const gates = Object.entries(stage.gates);
+  if (gates.length !== 1) {
+    reasons.push(
+      `${at} has ${gates.length === 0 ? "no gate" : `${gates.length} gates, ${listed(gates.map(([name]) => name))}`}, and needs one, whose answers say what became of its pull requests, ${listed(DELIVERY_ANSWERS, "or")}`,
+    );
+  }
+  const [name, gate] = gates.length === 1 ? gates[0]! : [];
+  if (name !== undefined && gate !== undefined) {
+    if (gate.when !== null) reasons.push(`the gate ${name} of ${at} has a when, and a delivery stage's gate opens on every delivery`);
+    // A gate with no answers is named by gateReasons.
+    const answers = gate.answers ?? null;
+    if (answers !== null) {
+      for (const needed of DELIVERY_ANSWERS) {
+        if (!answers.includes(needed)) {
+          reasons.push(`the gate ${name} of ${at} does not list ${needed} under x-hive: answers, which says its pull requests were ${needed}`);
+        }
+      }
+      for (const answer of answers) {
+        const taken = takenEdge(stage, { gate: name, answer });
+        if (taken === null) {
+          reasons.push(`the answer ${answer} to the gate ${name} of ${at} takes no edge, and a delivery stage has no hand-off to go on from`);
+        } else if (answer === "merged" && taken !== END) {
+          reasons.push(`the answer merged to the gate ${name} of ${at} takes the edge to ${taken}, and a run whose pull requests are merged goes to end`);
+        }
+      }
+    }
+  }
+  for (const event of FORGE_EVENTS) {
+    const edges = stage.to.filter((edge) => (edge.forge ?? []).includes(event));
+    if (edges.length !== 1) {
+      reasons.push(`${at} has ${edges.length === 0 ? "no edge" : `${edges.length} edges`} taken on ${event} under x-hive: forge, and needs one, to the stage that fixes it`);
+    } else if (edges[0]!.stage === END) {
+      reasons.push(`the edge of ${at} taken on ${event} goes to end, and goes to the stage that fixes it`);
+    }
+  }
+  for (const edge of stage.to) {
+    if ((edge.answer ?? null) === null && (edge.forge ?? null) === null) {
+      reasons.push(
+        `the edge from ${at} to ${edge.stage} is taken on neither an answer to its gate nor what the forge says, and a delivery stage has no hand-off to take it`,
+      );
+    }
+  }
+  return reasons;
 }
 
 export interface StagesRun {
@@ -164,8 +243,10 @@ const NO_SESSION: SessionExit = { code: null, signal: null, error: null, passed:
  * to the session, with that signal as `stopped`, unless the hand-off ended the
  * run, or, when a gated stage hands off done, with the gate the run waits at
  * as `gate`, or, for a run picked up on an answer whose edge goes to end,
- * with no session, and why the run ends failed there as `failure`. Neither
- * the run's end, nor its stop, nor its gate is logged here.
+ * with no session, and why the run ends failed there as `failure`, or, at a
+ * delivery stage, with no session, with the pull requests it opened, which it
+ * logs, as `checks`, or why it could not as `failure`. Neither the run's end,
+ * nor its stop, nor its gate is logged here.
  */
 export async function runStages(r: StagesRun): Promise<Ending> {
   const at = () => new Date().toISOString();
@@ -204,6 +285,15 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     const stage = r.blueprint.stages[name];
     if (stage === undefined) throw new Error(`the blueprint has no stage ${name}`);
     if (!pickedUp) appendEvent(r.run.dir, { kind: "stage", at: at(), stage: name });
+    if (isDelivery(stage)) {
+      // Picked up once its pull requests are logged, the run waits for their checks again; before, it delivers again.
+      if (pickedUp && from?.checking != null) return { handoff: null, exit: NO_SESSION, checks: from.checking };
+      r.output.err(`hive: run ${r.run.id}: hive puts the run's work up at the stage ${name}, with no session`);
+      const delivered = deliverStage({ run: r.run, stage, home, env: r.env });
+      return delivered.ok
+        ? { handoff: null, exit: NO_SESSION, checks: { stage: name, pulls: delivered.pulls } }
+        : { handoff: null, exit: NO_SESSION, failure: delivered.reason, fromSession: false };
+    }
     const child = stage.worker !== r.foreman;
     const spec = r.spec(stage.worker);
     let message: string;
