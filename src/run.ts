@@ -5,11 +5,13 @@
 // blueprint interpreter (blueprint.ts), which checks first that it can run it.
 // Then it logs the run's start, makes the worktrees, and runs the session, or
 // the blueprint's stages, watching the log for each hand-off. It logs the
-// run's end from the last hand-off: only hive run logs an end, so that a
-// session never moves a run on its own say. A session that exits without a
-// hand-off ends the run as failed.
+// run's end from the last hand-off: only hive run, or hive resume, logs an
+// end, so that a session never moves a run on its own say. A session that
+// exits without a hand-off ends the run as failed. In a blueprint, an
+// interrupt, a terminate or a hangup, passed on to the session, stops the run
+// without an end, for hive resume to pick up.
 
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { checkClone, cloneOf, headCommit, readRepos, repoKey } from "./home.ts";
 import { checkBlueprint, runStages } from "./blueprint.ts";
@@ -110,49 +112,97 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
   }
 
   const run = makeRun(home);
-  const at = () => new Date().toISOString();
-  appendEvent(run.dir, { kind: "start", at: at(), tree: path.resolve(treePath), ask, factory, repositories });
-  const fail = (reason: string, exitCode: number | null = null, signal: string | null = null) => {
-    appendEvent(run.dir, { kind: "end", at: at(), outcome: "failed", reason, exitCode, signal });
-    output.err(`hive: run ${run.id} failed: ${describeEnd(reason, exitCode, signal)}`);
-    return 1;
-  };
+  appendEvent(run.dir, { kind: "start", at: at(), tree: path.resolve(treePath), ask, factory, repositories, pid: process.pid });
 
-  // Once the start is logged, the run ends with an end, whatever goes wrong.
+  // Once the start is logged, the run ends with an end, or in a blueprint stops, whatever goes wrong.
   let ending: Ending;
-  const workDir = path.join(run.dir, "work");
   try {
-    mkdirSync(workDir);
-    for (const repo of repositories) {
-      const dest = path.join(workDir, repo.owner, repo.name);
-      mkdirSync(path.dirname(dest), { recursive: true });
-      const added = addWorktree(repo.clone, repo.commit, dest);
-      if (!added.ok) return fail(added.message);
-    }
-    const spec = {
-      prompt: foreman.prompt,
-      model: foreman.harness.model,
-      cwd: workDir,
-      run: run.id,
-      home,
-      bin: path.join(run.dir, "bin"),
-      hive,
-    };
+    const made = makeWorktrees(run, repositories);
+    if (made !== null) return failRun(run, output, made);
+    const spec = foremanSpec(factory, run, home, hive);
     if (factory.blueprint !== null && first !== null) {
       ending = await runStages({ run, blueprint: factory.blueprint, first, ask, foreman: foreman.name, spec, env, output });
     } else {
-      output.err(`hive: run ${run.id}: the foreman ${foreman.name} is at work in ${workDir}`);
+      output.err(`hive: run ${run.id}: the foreman ${foreman.name} is at work in ${spec.cwd}`);
       const session = startSession({ ...spec, message: ask, stages: false, session: null }, env);
       ending = await watchSession(session, () => foldRun(run.id, readEvents(home, run.id))?.handoff ?? null);
     }
   } catch (error) {
-    return fail(`hive could not run the session: ${(error as Error).message}`);
+    return failRun(run, output, `hive could not run the session: ${(error as Error).message}`);
   }
+  return finishRun(run, ending, output);
+}
+
+const at = () => new Date().toISOString();
+
+/** A run, by its id and its folder. */
+export interface RunFolder {
+  id: string;
+  dir: string;
+}
+
+/** What every launch of the foreman's session in the run shares: its folder is the run's work/. */
+export function foremanSpec(factory: ResolvedFactory, run: RunFolder, home: string, hive: string[]) {
+  const foreman = factory.workers[factory.foreman]!;
+  return {
+    prompt: foreman.prompt,
+    model: foreman.harness.model,
+    cwd: path.join(run.dir, "work"),
+    run: run.id,
+    home,
+    bin: path.join(run.dir, "bin"),
+    hive,
+  };
+}
+
+/**
+ * Makes a detached worktree of each repository at work/<owner>/<name> in the
+ * run's folder, at the commit the run found, and leaves one that is there
+ * already as it is. Gives why one could not be made, or `null`.
+ */
+export function makeWorktrees(run: RunFolder, repositories: RunRepository[]): string | null {
+  const workDir = path.join(run.dir, "work");
+  mkdirSync(workDir, { recursive: true });
+  for (const repo of repositories) {
+    const dest = path.join(workDir, repo.owner, repo.name);
+    if (existsSync(dest)) continue;
+    mkdirSync(path.dirname(dest), { recursive: true });
+    const added = addWorktree(repo.clone, repo.commit, dest);
+    if (!added.ok) return added.message;
+  }
+  return null;
+}
+
+/** Logs the run's end as failed, says so, and gives hive's exit code, 1. */
+export function failRun(
+  run: RunFolder,
+  output: Output,
+  reason: string,
+  exitCode: number | null = null,
+  signal: string | null = null,
+): number {
+  appendEvent(run.dir, { kind: "end", at: at(), outcome: "failed", reason, exitCode, signal });
+  output.err(`hive: run ${run.id} failed: ${describeEnd(reason, exitCode, signal)}`);
+  return 1;
+}
+
+/**
+ * Logs how the run ends from how its last session ended, as done or failed
+ * as its hand-off says, or failed when it gave none, or, when the session was
+ * stopped by a signal hive passed on in a blueprint, that the run stops,
+ * without an end. Says so, and gives hive's exit code: 0 for done, else 1.
+ */
+export function finishRun(run: RunFolder, ending: Ending, output: Output): number {
   const { handoff, exit } = ending;
-  if (ending.failure !== undefined) return fail(ending.failure, exit.code, exit.signal);
+  if (ending.stopped !== undefined) {
+    const { signal, stage } = ending.stopped;
+    appendEvent(run.dir, { kind: "stopped", at: at(), signal, stage });
+    output.err(`hive: run ${run.id} stopped on ${signal} at the stage ${stage}: pick it up with hive resume ${run.id}`);
+    return 1;
+  }
   if (handoff === null) {
-    if (exit.error !== null) return fail(`the session could not start: ${exit.error}`);
-    return fail("the session exited without a hand-off", exit.code, exit.signal);
+    if (exit.error !== null) return failRun(run, output, `the session could not start: ${exit.error}`);
+    return failRun(run, output, "the session exited without a hand-off", exit.code, exit.signal);
   }
   appendEvent(run.dir, {
     kind: "end",
@@ -170,8 +220,11 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
 export interface Ending {
   handoff: HandoffEvent | null;
   exit: SessionExit;
-  /** Why the run ends failed whatever the hand-off says, as when it was stopped between stages. */
-  failure?: string;
+  /**
+   * When a signal hive passed on stopped the session in a blueprint, and no
+   * hand-off ended the run, the signal and the stage the run stops in.
+   */
+  stopped?: { signal: string; stage: string };
 }
 
 /**

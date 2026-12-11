@@ -168,9 +168,51 @@ has entered the stage the hand-off's `next` names, and resumes the session
 there. A hand-off with `next: end` ends the run done, and one of `failed`
 ends it failed, and on either, `hive run` stops the session at once. A
 session that exits without handing off its stage ends the run as failed.
-An interrupt or a terminate sent to `hive run` is passed on to the session,
-and a run sent one goes on to no other stage: when it comes after a hand-off
-that would move the run, the run ends failed, saying so.
+
+An interrupt, a terminate or a hangup sent to `hive run` is passed on to the
+session. In a blueprint, the run then stops, without an end, unless the
+stage's hand-off ended it: `hive run` logs that it stopped, and the stage it
+stopped in, says to pick it up with `hive resume <run>`, and exits 1. That is
+so whether the signal comes while the stage is at work or after it has handed
+off to another stage, which the run then goes on to when it is picked up. A
+run with no blueprint ends failed on one, as a session that exits without a
+hand-off does.
+
+## Resume a run
+
+```sh
+hive resume 20261211T055237Z-a1b2
+```
+
+`hive resume <run>` picks up a blueprint's run whose `hive run` was killed,
+or stopped as above, at the stage its log says it is in, and carries it on to
+its end, as `hive run` would have. It works from the run's log alone: the
+model, the repositories and the ask its start logged, and the stage, the
+hand-off and the foreman's session folded from its events. Nothing is read
+from the tree again, so a tree changed since the run started does not change
+the run. It logs that it has picked the run up, with its pid, and then:
+
+- When the stage the run is in has handed off, it makes the move the hand-off
+  says: it enters the stage the hand-off's `next` names, or ends the run.
+- When it has not, it resumes the foreman's session in that stage, as
+  `--resume=<id>`, with the same options. Its message says the run was
+  stopped and has been picked up, then gives the stage's message again. A
+  session that Claude Code has no record of, as one killed as it started,
+  exits without a hand-off, which ends the run as failed.
+
+It refuses, says why, logs nothing and exits 1, for a run that does not
+exist, that has ended, that has no blueprint, or that is still running. `hive
+run` logs its pid in the run's start, and each session's pid as it starts it,
+and a run is still running while the pid of the hive carrying it on, or of
+its last session, is: one a signal reaches. A pid another process has taken
+since reads as running too, which `hive resume` can't tell apart. So that two
+`hive resume` started at once can't both pick a run up, each claims its
+pickup before it logs it, with an exclusive create of `pickup.<n>` in the
+run's folder, holding its pid, where `<n>` is one more than the pickups the
+log holds. Only one gets it, and the other is refused, as one that comes after
+it is. A claim whose `hive resume` ended before it logged its pickup is named,
+for you to remove. It exits 0 when the run ends done, and 1 when it ends
+failed or stops again.
 
 ## Hand off a run's outcome
 
@@ -226,7 +268,8 @@ line each: its time, its kind and what happened: the run's start, each stage
 of its blueprint it entered, the foreman's session started or resumed there,
 with its id, each hand-off with its status and summary, and in
 a stage, the stage, the next stage and the outputs, a refused hand-off with
-its reasons, and its end. The log is append-only, and a run's state is folded from it.
+its reasons, a stop, with its signal and stage, each `hive resume` that picked
+the run up, with its pid, and its end. The log is append-only, and a run's state is folded from it.
 
 ## Develop
 
