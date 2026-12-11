@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import { REPO, git, gitClone, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
+import type { Clone, Run, TreeFiles } from "./helpers.ts";
+
+const FAKE_CLAUDE = path.join(REPO, "test", "fixtures", "fake-claude");
+
+const FACTORY = `schemaVersion: "0.1"
+name: Test factory
+repositories:
+  - owner: acme
+    name: shop
+  - owner: acme
+    name: docs
+    deferred: true
+  - owner: acme
+    name: wiki
+    deferred: true
+workerDefaults:
+  model: claude-test-model
+`;
+
+const BODY = "You are the foreman.\nDo the work the ask names.\n";
+
+/** The foreman, which needs the deferred acme/docs, with more frontmatter from a row. */
+function foreman(frontmatter = ""): string {
+  return `---\nworkerRole: foreman\nrequiredRepos:\n  - owner: acme\n    name: docs\n${frontmatter}---\n${BODY}`;
+}
+
+const BLUEPRINT = `blueprint:
+  worker: foreman
+  start:
+    to: build
+  stages:
+    build:
+      worker: foreman
+      prompt: Build it.
+      to: end
+`;
+
+interface Setup {
+  home: string;
+  tree: string;
+  /** The folder the fake claude records into. */
+  record: string;
+  clones: Record<"shop" | "docs" | "wiki", Clone>;
+  env: Record<string, string | undefined>;
+}
+
+/** A home with a clone set for each repository but those a row leaves out, a tree, and the fake claude. */
+function setup(t: TestContext, files: TreeFiles = {}, unset: string[] = []): Setup {
+  const home = tempHome(t);
+  const record = tempDir(t);
+  const clones = { shop: gitClone(t), docs: gitClone(t), wiki: gitClone(t) };
+  const env = {
+    HIVE_HOME: home,
+    HIVE_CLAUDE: FAKE_CLAUDE,
+    FAKE_CLAUDE_RECORD: record,
+    FAKE_CLAUDE_EXIT: "3",
+    CLAUDECODE: "1",
+    CLAUDE_CODE_ENTRYPOINT: "cli",
+    CLAUDE_CONFIG_DIR: "/claude/config",
+  };
+  for (const [name, clone] of Object.entries(clones)) {
+    if (unset.includes(name)) continue;
+    const run = runCli(["repo", "set", `acme/${name}`, clone.path], { env });
+    assert.equal(run.code, 0, run.stderr);
+  }
+  const tree = writeTree(t, { "factory.yaml": FACTORY, "workers/foreman/worker.md": foreman(), ...files });
+  return { home, tree, record, clones, env };
+}
+
+function hiveRun(s: Setup, ask = "Add a footer"): Run {
+  return runCli(["run", s.tree, ask], { env: s.env });
+}
+
+/** The one run in the home's runs folder. */
+function onlyRun(s: Setup): string {
+  const runs = readdirSync(path.join(s.home, "runs"));
+  assert.equal(runs.length, 1);
+  return runs[0]!;
+}
+
+test("hive run makes a worktree of each repository it prepares and starts the foreman's session there", (t) => {
+  const s = setup(t);
+  const run = hiveRun(s);
+  assert.equal(run.code, 1, run.stderr);
+  const id = onlyRun(s);
+  const work = path.join(s.home, "runs", id, "work");
+
+  for (const name of ["shop", "docs"] as const) {
+    const worktree = path.join(work, "acme", name);
+    assert.equal(git(worktree, "rev-parse", "HEAD"), s.clones[name].head);
+    assert.equal(git(worktree, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD", `${name}'s worktree is detached`);
+  }
+  assert.equal(existsSync(path.join(work, "acme", "wiki")), false);
+
+  const argv = readFileSync(path.join(s.record, "argv"), "utf8").split("\0").slice(0, -1);
+  assert.deepEqual(argv, [
+    "-p",
+    "Add a footer",
+    "--append-system-prompt",
+    BODY,
+    "--model",
+    "claude-test-model",
+    "--permission-mode",
+    "acceptEdits",
+  ]);
+  assert.equal(readFileSync(path.join(s.record, "cwd"), "utf8").trim(), realpathSync(work));
+  const claudeVars = readFileSync(path.join(s.record, "env"), "utf8")
+    .split("\n")
+    .filter((line) => line.startsWith("CLAUDE"));
+  // Like ocnus, it keeps CLAUDE_CONFIG_DIR, which says where Claude Code's own folder is.
+  assert.deepEqual(claudeVars, ["CLAUDE_CONFIG_DIR=/claude/config"]);
+});
+
+test("hive run leaves out --model when the foreman's resolved model is the harness's default", (t) => {
+  const s = setup(t, { "factory.yaml": FACTORY.replace("  model: claude-test-model\n", '  harness:\n    type: claude-code\n    model: ""\n') });
+  assert.equal(hiveRun(s).code, 1);
+  const argv = readFileSync(path.join(s.record, "argv"), "utf8").split("\0");
+  assert.equal(argv.includes("--model"), false);
+});
+
+const refusals: { name: string; files?: TreeFiles; unset?: string[]; error: RegExp }[] = [
+  {
+    name: "a tree hive validate rejects",
+    files: { "factory.yaml": FACTORY.replace("name: Test factory\n", "") },
+    error: /factory\.yaml: name: is required/,
+  },
+  { name: "a repository with no clone set", unset: ["docs"], error: /no clone is set for acme\/docs/ },
+  {
+    name: "a foreman on another harness",
+    files: { "workers/foreman/worker.md": foreman("harness:\n  type: codex\n  model: gpt\n") },
+    error: /the foreman foreman runs on the codex harness/,
+  },
+  { name: "a blueprint", files: { "factory.yaml": FACTORY + BLUEPRINT }, error: /has a blueprint/ },
+];
+
+for (const row of refusals) {
+  test(`hive run starts nothing on ${row.name}`, (t) => {
+    const s = setup(t, row.files, row.unset);
+    const run = hiveRun(s);
+    assert.equal(run.code, 1);
+    assert.match(run.stderr, row.error);
+    assert.equal(existsSync(path.join(s.home, "runs")), false);
+    assert.deepEqual(readdirSync(s.record), []);
+  });
+}
+
+test("hive run logs the run's start and its failed end, and hive log prints them in order", (t) => {
+  const s = setup(t);
+  const run = hiveRun(s);
+  assert.equal(run.code, 1);
+  const id = onlyRun(s);
+  assert.match(run.stderr, new RegExp(`run ${id} failed: the session exited without a hand-off \\(exit code 3\\)`));
+
+  const events = readFileSync(path.join(s.home, "runs", id, "log.jsonl"), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    events.map((event) => event.kind),
+    ["start", "end"],
+  );
+  assert.equal(events[0].ask, "Add a footer");
+  assert.deepEqual(
+    events[0].repositories.map((repo: { owner: string; name: string; commit: string }) => [repo.name, repo.commit]),
+    [
+      ["shop", s.clones.shop.head],
+      ["docs", s.clones.docs.head],
+    ],
+  );
+  assert.equal(events[0].factory.foreman, "foreman");
+  assert.deepEqual(
+    { outcome: events[1].outcome, reason: events[1].reason, exitCode: events[1].exitCode },
+    { outcome: "failed", reason: "the session exited without a hand-off", exitCode: 3 },
+  );
+
+  const log = runCli(["log", id], { env: s.env });
+  assert.equal(log.stderr, "");
+  assert.equal(log.code, 0);
+  const lines = log.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 2);
+  assert.match(lines[0]!, /^\S+Z {2}start {2}foreman foreman on "Add a footer", in acme\/shop@[0-9a-f]{7} acme\/docs@[0-9a-f]{7}$/);
+  assert.match(lines[1]!, /^\S+Z {2}end {4}failed: the session exited without a hand-off \(exit code 3\)$/);
+});
+
+for (const id of ["20990101T000000Z-abcd", "../runs"]) {
+  test(`hive log names an unknown run in its error: ${id}`, (t) => {
+    const run = runCli(["log", id], { env: { HIVE_HOME: tempHome(t) } });
+    assert.equal(run.code, 1);
+    assert.equal(run.stdout, "");
+    assert.match(run.stderr, new RegExp(`no run ${id.replace(/[.]/g, "\\.")}`));
+  });
+}

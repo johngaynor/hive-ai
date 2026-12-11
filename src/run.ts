@@ -1,0 +1,131 @@
+// A run of the foreman on an ask: the first interpreter. It works from the
+// resolved model alone, never the tree's files, and checks everything it can
+// before it makes anything, so that a run it refuses leaves nothing behind.
+// Then it logs the run's start, makes the worktrees, runs the session, and
+// logs the run's end. Until hand-offs come, every run ends as failed.
+
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { checkClone, cloneOf, headCommit, readRepos, repoKey } from "./home.ts";
+import { runSession } from "./harness/claude-code.ts";
+import { formatError } from "./commands/validate.ts";
+import type { Output } from "./commands/validate.ts";
+import { readTree } from "./loader/read.ts";
+import { DEFAULT_HARNESS, resolve } from "./loader/resolve.ts";
+import type { Repository, ResolvedFactory } from "./model.ts";
+import { addWorktree } from "./runner/worktree.ts";
+import { appendEvent, makeRun } from "./store/log.ts";
+import type { RunRepository } from "./store/log.ts";
+
+export interface RunOptions {
+  home: string;
+  env: NodeJS.ProcessEnv;
+  output: Output;
+}
+
+/** The repositories a run prepares, as SPEC §5.1 says: every one not deferred, and each the foreman requires. */
+export function preparedRepositories(factory: ResolvedFactory): Repository[] {
+  const required = factory.workers[factory.foreman]!.requiredRepos;
+  return factory.repositories.filter(
+    (repo) =>
+      !repo.deferred ||
+      required.some(
+        (entry) => entry.owner === repo.owner && entry.name === repo.name && entry.codeForge === repo.codeForge,
+      ),
+  );
+}
+
+/** Runs the tree's foreman on the ask, and gives hive run's exit code. */
+export async function runForeman(treePath: string, ask: string, options: RunOptions): Promise<number> {
+  const { home, env, output } = options;
+  const result = resolve(readTree(treePath));
+  if (!result.ok) {
+    for (const error of result.errors) output.err(formatError(error));
+    output.err(`hive: ${treePath} is not a valid tree, so nothing was started`);
+    return 1;
+  }
+  const factory = result.factory;
+  const foreman = factory.workers[factory.foreman]!;
+
+  const problems: string[] = [];
+  if (factory.blueprint !== null) {
+    problems.push(`${treePath} has a blueprint, which hive does not run yet: hive run runs the foreman alone`);
+  }
+  if (foreman.harness.type !== DEFAULT_HARNESS) {
+    problems.push(
+      `the foreman ${foreman.name} runs on the ${foreman.harness.type} harness, and hive runs only ${DEFAULT_HARNESS} so far`,
+    );
+  }
+  const repositories: RunRepository[] = [];
+  const seen = new Set<string>();
+  const repos = readRepos(home);
+  for (const repo of preparedRepositories(factory)) {
+    const key = repoKey(repo);
+    if (seen.has(key)) {
+      problems.push(`${key} is declared on more than one forge, and hive keeps one clone for each owner/name`);
+      continue;
+    }
+    seen.add(key);
+    // Its worktree goes at work/<owner>/<name>, so a part such as .. would put it elsewhere.
+    if (!key.split("/").every((part) => part !== "" && part !== "." && part !== "..")) {
+      problems.push(`${key} can't name a folder inside the run's folder`);
+      continue;
+    }
+    const clone = cloneOf(repos, repo);
+    if (clone === undefined) {
+      problems.push(`no clone is set for ${key}: set one with hive repo set ${key} <path>`);
+      continue;
+    }
+    const check = checkClone(clone);
+    if (!check.ok) {
+      problems.push(`the clone set for ${key}: ${check.message}`);
+      continue;
+    }
+    const commit = headCommit(check.path);
+    if (commit === null) {
+      problems.push(`the clone set for ${key}, ${check.path}, has no commit`);
+      continue;
+    }
+    repositories.push({ owner: repo.owner, name: repo.name, clone: check.path, commit });
+  }
+  if (problems.length > 0) {
+    for (const problem of problems) output.err(`hive: ${problem}`);
+    output.err(`hive: nothing was started`);
+    return 1;
+  }
+
+  const run = makeRun(home);
+  const at = () => new Date().toISOString();
+  appendEvent(run.dir, { kind: "start", at: at(), tree: path.resolve(treePath), ask, factory, repositories });
+  const fail = (reason: string, exitCode: number | null = null, signal: string | null = null) => {
+    appendEvent(run.dir, { kind: "end", at: at(), outcome: "failed", reason, exitCode, signal });
+    output.err(`hive: run ${run.id} failed: ${describeEnd(reason, exitCode, signal)}`);
+    return 1;
+  };
+
+  // Once the start is logged, the run ends with an end, whatever goes wrong.
+  let exit;
+  const workDir = path.join(run.dir, "work");
+  try {
+    mkdirSync(workDir);
+    for (const repo of repositories) {
+      const dest = path.join(workDir, repo.owner, repo.name);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      const added = addWorktree(repo.clone, repo.commit, dest);
+      if (!added.ok) return fail(added.message);
+    }
+    output.err(`hive: run ${run.id}: the foreman ${foreman.name} is at work in ${workDir}`);
+    exit = await runSession({ ask, prompt: foreman.prompt, model: foreman.harness.model, cwd: workDir }, env);
+  } catch (error) {
+    return fail(`hive could not run the session: ${(error as Error).message}`);
+  }
+  if (exit.error !== null) return fail(`the session could not start: ${exit.error}`);
+  return fail("the session exited without a hand-off", exit.code, exit.signal);
+}
+
+/** An end's reason, with how the session ended. */
+export function describeEnd(reason: string, exitCode: number | null, signal: string | null): string {
+  if (exitCode !== null) return `${reason} (exit code ${exitCode})`;
+  if (signal !== null) return `${reason} (ended by ${signal})`;
+  return reason;
+}
