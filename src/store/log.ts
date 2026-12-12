@@ -130,7 +130,9 @@ export interface RefusedEvent {
 /**
  * The run stopping at a gate once its stage has handed off, which only hive
  * run, hive resume and hive answer log, with nothing of the run left running.
- * It waits there until a human answers.
+ * It waits there until a human answers. A benchmark's trial logs it too, in
+ * hive benchmark, with what closes it in the same write: its suite's answer,
+ * or the trial's end, so that a trial never waits there.
  */
 export interface GateEvent {
   kind: "gate";
@@ -148,7 +150,9 @@ export interface GateEvent {
 /**
  * A human's answer to the gate the run waits at, which hive answer checked and
  * recorded, or, for what a human did on the forge, as merging a delivery
- * stage's pull requests, hive watch.
+ * stage's pull requests, hive watch; or, by `suite`, the answer a benchmark's
+ * trial took from its suite's `x-hive.answers`, in its own run, with no one
+ * asked.
  */
 export interface AnswerEvent {
   kind: "answer";

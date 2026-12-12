@@ -77,9 +77,14 @@ export function takenEdge(stage: BlueprintStage, answer: Pick<AnswerEvent, "gate
 /**
  * Why the run ends on an answer whose edge goes to `end`, which its end logs:
  * the gate, its stage, the answer, and what the human said with it, in the
- * words answerPart gives a stage the run enters on an answer.
+ * words answerPart gives a stage the run enters on an answer; or, for a
+ * benchmark's trial on its suite's answer, by `suite`, that the trial ends
+ * there, judged on its work so far.
  */
 export function answerEndReason(answer: AnswerEvent): string {
+  if (answer.by === "suite") {
+    return `the trial ends at the gate ${answer.gate} of the stage ${answer.stage}, where its benchmark suite answered ${answer.answer}, whose edge goes to end, and is judged on its work so far`;
+  }
   const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
   return `the human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which takes the run to end. ${said}`;
 }

@@ -309,12 +309,14 @@ export async function runModel(
 
 /**
  * The answer the trial's suite gives the gate `gate` of the stage `stage`,
- * with words that name the suite, or `undefined` when it gives none. Only the
+ * with words that name the suite, or `undefined` when it gives none, or once
+ * the benchmark has been sent a stop signal. Only the
  * answers' own keys are read, so that a stage or gate named as a key every
  * object has, such as `constructor`, has no answer from them.
  */
 function trialAnswer(trial: Trial, stage: string, gate: string): { answer: string; words: string } | undefined {
-  if (trial.answers === undefined) return undefined;
+  // Once the benchmark has been sent a stop signal, its suite answers no gate, so that no session starts after it.
+  if (trial.answers === undefined || (trial.stopping?.() ?? null) !== null) return undefined;
   const { suite, gates } = trial.answers;
   if (!Object.hasOwn(gates, stage) || !Object.hasOwn(gates[stage]!, gate)) return undefined;
   return { answer: gates[stage]![gate]!, words: `given by the benchmark suite ${suite}` };

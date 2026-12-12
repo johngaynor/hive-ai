@@ -12,7 +12,8 @@
 // inputs, the ask and what the run's stages have handed off. When the run
 // comes back to the foreman, its session is told first what those children
 // handed off. A stage the run enters on a human's answers to gates is told
-// each answer and what the human said, whoever runs it.
+// each answer and what the human said, whoever runs it, and on a benchmark's
+// trial's suite's answers, each answer and the suite that gave it.
 
 import { NO_GATES, answerOnlyEdges, declaresOutputs, stageTargets, whenGates } from "../handoff.ts";
 import type { BlueprintStage } from "../model.ts";

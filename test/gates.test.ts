@@ -750,27 +750,56 @@ test("hive resume carries on a run whose answer was logged but which did not go 
   assert.deepEqual(kinds(s, id).slice(6), ["resumed", "stage b", "session resumed", "handoff", "end"]);
 });
 
-test("hive resume ends a run failed, starting no session, when the answer logged takes an edge to end and the run's end was not logged", (t) => {
-  const { s, id } = loggedRun(
-    t,
-    [
-      ...ANSWERED,
-      { kind: "resumed", at, pid: deadPid() },
-      { kind: "stage", at, stage: "b" },
-      { kind: "session", at, worker: "foreman", session: SESSION, mode: "resumed", pid: deadPid() },
-      { kind: "handoff", at, status: "done", stage: "b", next: "end", outputs: "", summary: "Made the change." },
-      { kind: "gate", at, stage: "b", gate: "review", prompt: "Ship the change?", answers: ["approve", "changes"] },
-      { kind: "answer", at, stage: "b", gate: "review", answer: "changes", words: "Not this one." },
-    ],
-    [],
-    { back: "end" },
-  );
-  const resumed = runCli(["resume", id], { env: s.env });
-  assert.equal(resumed.code, 1, resumed.stderr);
-  assert.match(resumed.stderr, new RegExp(`^hive: run ${id} failed: ${TURNED_DOWN}$`, "m"));
-  assert.equal(calls(s), 0);
-  assert.deepEqual(kinds(s, id).slice(-3), ["answer", "resumed", "end"]);
-  const end = loggedEvents(s.home, id).at(-1)!;
-  assert.deepEqual([end.outcome, end.exitCode, end.signal], ["failed", null, null]);
-  assert.match(end.reason as string, new RegExp(`^${TURNED_DOWN}$`));
-});
+const endedOnAnswer: {
+  name: string;
+  /** What the answer's event holds besides its gate and answer. */
+  answer: Record<string, unknown>;
+  code: number;
+  outcome: string;
+  /** The end's reason, as a pattern. */
+  reason: string;
+}[] = [
+  {
+    name: "ends a run failed, starting no session, when the answer logged takes an edge to end",
+    answer: { words: "Not this one." },
+    code: 1,
+    outcome: "failed",
+    reason: TURNED_DOWN,
+  },
+  {
+    // A trial killed between its suite's answer and its end, which a human picks up.
+    name: "ends a benchmark's trial done, starting no session, when its suite's answer logged takes an edge to end",
+    answer: { words: "given by the benchmark suite footer", by: "suite" },
+    code: 0,
+    outcome: "done",
+    reason:
+      "the trial ends at the gate review of the stage b, where its benchmark suite answered changes, whose edge goes to end, and is judged on its work so far",
+  },
+];
+
+for (const row of endedOnAnswer) {
+  test(`hive resume ${row.name} and the run's end was not logged`, (t) => {
+    const { s, id } = loggedRun(
+      t,
+      [
+        ...ANSWERED,
+        { kind: "resumed", at, pid: deadPid() },
+        { kind: "stage", at, stage: "b" },
+        { kind: "session", at, worker: "foreman", session: SESSION, mode: "resumed", pid: deadPid() },
+        { kind: "handoff", at, status: "done", stage: "b", next: "end", outputs: "", summary: "Made the change." },
+        { kind: "gate", at, stage: "b", gate: "review", prompt: "Ship the change?", answers: ["approve", "changes"] },
+        { kind: "answer", at, stage: "b", gate: "review", answer: "changes", ...row.answer } as RunEvent,
+      ],
+      [],
+      { back: "end" },
+    );
+    const resumed = runCli(["resume", id], { env: s.env });
+    assert.equal(resumed.code, row.code, resumed.stderr);
+    assert.match(resumed.stderr, new RegExp(`^hive: run ${id} ${row.outcome}: ${row.reason}$`, "m"));
+    assert.equal(calls(s), 0);
+    assert.deepEqual(kinds(s, id).slice(-3), ["answer", "resumed", "end"]);
+    const end = loggedEvents(s.home, id).at(-1)!;
+    assert.deepEqual([end.outcome, end.exitCode, end.signal], [row.outcome, null, null]);
+    assert.match(end.reason as string, new RegExp(`^${row.reason}$`));
+  });
+}

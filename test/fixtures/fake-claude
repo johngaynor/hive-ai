@@ -35,6 +35,10 @@
 # stopped and stopped.<n>, or, with FAKE_CLAUDE_AFTER_HANDOFF set to exit,
 # exits 0 at once, as a session whose last act is its hand-off does. Otherwise
 # it exits with FAKE_CLAUDE_EXIT, or 0.
+#
+# With FAKE_CLAUDE_<n>_INTERRUPT set for its call <n>, once its block is
+# recorded, it sends SIGINT to the hive that started it, its parent, as a
+# human's Ctrl-C does once the stage has handed off.
 set -e
 record=$FAKE_CLAUDE_RECORD
 call=$(( $(cat "$record/count" 2> /dev/null || echo 0) + 1 ))
@@ -100,6 +104,10 @@ until printf '%s\n' "$block" | hive handoff "$HIVE_RUN" >> "$record/handoff" 2>&
     exit 1
   fi
 done
+eval "interrupt=\${FAKE_CLAUDE_${call}_INTERRUPT:-}"
+if [ -n "$interrupt" ]; then
+  kill -INT "$PPID"
+fi
 if [ "${FAKE_CLAUDE_AFTER_HANDOFF:-wait}" = exit ]; then
   exit 0
 fi

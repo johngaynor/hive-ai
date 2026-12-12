@@ -542,8 +542,9 @@ stage's work down outright, as well as send it back or let it go on:
 On that answer, `hive answer` records it, with the words, then ends the run
 there, as failed. It enters no other stage, starts no session and asks none
 of the stage's other gates. The spec gives `end` no outcome, and a human who
-turns a stage's work down has said no to the run, so a run ended on an answer
-always ends failed. `hive answer` says so, naming the gate, the answer and
+turns a stage's work down has said no to the run, so a run ended on a human's
+answer always ends failed. A benchmark's trial ended on its suite's answer
+ends done, as [Run a benchmark](#run-a-benchmark) says. `hive answer` says so, naming the gate, the answer and
 the words, and exits 1, as for any run that ends failed:
 
 ```
@@ -961,6 +962,7 @@ worker, the foreman or a child run's, and its id, each hand-off with its status 
 a stage, the stage, the next stage, the gates it named and the outputs, a refused hand-off with
 its reasons, a stop, with its signal and stage, a gate, with what it asks
 and the answers it takes, an answer, with the gate and what the human said,
+or for a benchmark's trial, the suite that gave it,
 each `hive resume`, `hive answer` or `hive watch` that picked the run up, with its pid, a
 delivery stage's pull requests, what `hive watch` saw of them on GitHub, as
 a `seen` line with each one's link, state, head and checks, an answer `hive
@@ -1143,8 +1145,10 @@ Benchmark 20261212T055230Z-c3d4 of Footer, kept in /Users/me/.hive/benchmarks/20
 
 An interrupt, a terminate or a hangup is passed on to the session at work,
 as `hive run` passes it, and stops the benchmark once that trial has ended,
-with the trials after it not run. A benchmark that was stopped or killed is
-not picked up again.
+with the trials after it not run. Once it has been sent one, a trial takes no
+answer of its suite's, which would start another session, and ends at the
+gate instead, judged on its work so far. A benchmark that was stopped or
+killed is not picked up again.
 
 It refuses, says why, and runs nothing, for a tree that is not valid, and a
 suite the tree does not declare, naming those it does. It exits 0 when every

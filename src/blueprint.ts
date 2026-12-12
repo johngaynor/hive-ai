@@ -44,7 +44,8 @@
 // once each is answered, to the stage the hand-off named. A suite's answer
 // whose edge goes to `end` ends the trial there, as done, since a trial is
 // judged on its work so far whatever ends it. At a gate its suite gives no
-// answer for, it gives an ending that waits there, which a trial ends at.
+// answer for, it gives an ending that waits there, which a trial ends at, as
+// it does at every gate once hive has passed a stop signal on to the session.
 //
 // A stage marked `x-hive: { deliver: pull-request }` is run by hive itself,
 // with no session (deliver.ts): it puts the run's work up as pull requests and
@@ -306,8 +307,13 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     // once each gate it opened is answered, or to the stage of the edge an answer takes, which ends the asking.
     const handed = r.blueprint.stages[from.stage];
     const taken = from.answer === null || handed === undefined ? null : takenEdge(handed, from.answer);
-    // An answer whose edge goes to end ends the run there, failed, before any other gate is asked or session started.
-    if (taken === END) return { handoff: from.handoff, exit: NO_SESSION, failure: answerEndReason(from.answer!), fromSession: false };
+    // An answer whose edge goes to end ends the run there, failed, before any other gate is asked or session
+    // started; but a trial's, on its suite's answer, done, as the trial would have ended had it gone on.
+    if (taken === END) {
+      return from.answer!.by === "suite"
+        ? { handoff: from.handoff, exit: NO_SESSION, done: answerEndReason(from.answer!) }
+        : { handoff: from.handoff, exit: NO_SESSION, failure: answerEndReason(from.answer!), fromSession: false };
+    }
     const answered = from.answers.map((answer) => answer.gate);
     const gated = taken === null ? atGate(handed, from.handoff, answered) : undefined;
     if (gated !== undefined) return { handoff: from.handoff, exit: NO_SESSION, gate: gated };
@@ -348,7 +354,7 @@ export async function runStages(r: StagesRun): Promise<Ending> {
       r.output.err(`hive: run ${r.run.id}: the foreman ${r.foreman} is at work on the stage ${name} in ${spec.cwd}`);
       // What the children handed off since the foreman's session last ran, which it is told first.
       const caughtUp = childHandoffs(r, events());
-      // The human's answers, when the run entered the stage on them.
+      // The answers, a human's or a trial's suite's, when the run entered the stage on them.
       const answers = answersInto(events());
       const parts = [
         // A session picked up partway through a stage is told so.
@@ -390,7 +396,9 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     const gated = handoff === null ? undefined : atGate(stage, handoff, []);
     let next = handoff?.next;
     if (gated !== undefined) {
-      const answered = takeSuiteAnswers(r, stage, handoff!, gated);
+      // Once hive has passed a signal on, the trial takes no answer of its suite's, which would start more
+      // sessions, and ends at the gate instead, as hive run would wait there.
+      const answered = exit.passed === null ? takeSuiteAnswers(r, stage, handoff!, gated) : { gate: gated };
       if (answered.gate !== undefined) return { ...ending, gate: answered.gate };
       if (answered.done !== undefined) return { ...ending, done: answered.done };
       next = answered.next ?? next;
@@ -431,11 +439,7 @@ function takeSuiteAnswers(
     ]);
     r.output.err(`hive: run ${r.run.id}: the gate ${gate.gate} of the stage ${stage.name} is answered ${given.answer}, ${given.words}`);
     const taken = takenEdge(stage, { gate: gate.gate, answer: given.answer });
-    if (taken === END) {
-      return {
-        done: `the trial ends at the gate ${gate.gate} of the stage ${stage.name}, where its benchmark suite answered ${given.answer}, whose edge goes to end, and is judged on its work so far`,
-      };
-    }
+    if (taken === END) return { done: answerEndReason({ kind: "answer", at, stage: stage.name, gate: gate.gate, ...given, by: "suite" }) };
     if (taken !== null) return { next: taken };
     answered.push(gate.gate);
     gate = atGate(stage, handoff, answered);

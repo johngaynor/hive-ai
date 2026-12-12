@@ -414,6 +414,8 @@ const endings: {
   answers?: Record<string, unknown>[];
   /** A session the trial ran, by its call, and what its message tells it of the suite's answers. */
   told?: { call: number; says: string };
+  /** The call whose session interrupts hive once it has handed off, as a human's Ctrl-C would, which stops the benchmark. */
+  interrupt?: number;
 }[] = [
   {
     name: "a trial that comes to plan's gate ends there, as done",
@@ -443,6 +445,18 @@ const endings: {
     answers: [APPROVED, { ...APPROVED, stage: "review", gate: "ship" }],
   },
   {
+    name: "a trial interrupted as review hands off takes no answer of its suite's, and ends at review's gate",
+    factory: SDLC_FACTORY.replace(
+      "      prompt: Review the change.\n      to:\n",
+      `      prompt: Review the change.\n${SHIP_GATE}        - stage: build\n          when: It is held.\n          x-hive: { answer: { ship: hold } }\n`,
+    ),
+    more: "x-hive: { answers: { review: { ship: hold } } }\n",
+    blocks: ["stage: plan\nstatus: done\nnext: build\ngates: none\nsummary: Planned it.", "stage: build\nstatus: done\nnext: review\nsummary: Built it.", "stage: review\nstatus: done\nnext: end\nsummary: It passes."],
+    interrupt: 3,
+    end: "the trial ends at the gate ship of the stage review, as a benchmark's trial does, and is judged on its work so far",
+    entered: ["plan", "build", "review"],
+  },
+  {
     name: "a trial whose suite answers only review's gate still ends at plan's gate",
     factory: SDLC_FACTORY.replace("      prompt: Review the change.\n", `      prompt: Review the change.\n${REVIEW_GATE}`),
     more: "x-hive: { answers: { review: { check: agree } } }\n",
@@ -470,9 +484,13 @@ for (const row of endings) {
     });
     writeTask(s, "footer", task([`johngaynor/hive-ai@${s.first}`]));
     const originBefore = refs(s.clone.origin);
+    if (row.interrupt !== undefined) s.env[`FAKE_CLAUDE_${row.interrupt}_INTERRUPT`] = "1";
 
     const run = benchmark(s, [{ blocks: row.blocks, judge: reply("fail") }]);
     assert.equal(run.code, 0, run.stderr);
+    // The judge's is the one call after the trial's sessions, so no session started after an interrupt.
+    assert.equal(calls(s), row.blocks.length + 1);
+    assert.deepEqual(result(s).at(-1)!.stopped, row.interrupt === undefined ? null : "SIGINT");
 
     const [id] = trialRuns(s);
     const logged = runEvents(s, id!);
