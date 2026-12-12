@@ -56,7 +56,7 @@ import type { Forge, PullAnswer, PullRef, PullSeen } from "./forge/forge.ts";
 import { listed } from "./handoff.ts";
 import type { ForgeEvent } from "./model.ts";
 import { takeAnswer } from "./commands/answer.ts";
-import { PICKUP_TOKEN, claimPickup, isAlive, nextPickup } from "./commands/resume.ts";
+import { PICKUP_TOKEN, claimPickup, isAlive, nextPickup, passPickup } from "./commands/resume.ts";
 import { thisHive } from "./commands/run.ts";
 import { WAITING_EXIT } from "./run.ts";
 import type { Output } from "./commands/validate.ts";
@@ -250,6 +250,15 @@ async function watchRun(
   if (sent !== null) {
     // The run's pickup is claimed before the send-back is logged, as hive answer claims it before it records an answer,
     // so that two watches, or a watch and hive answer, never both act on what they read.
+    // Anything logged since the pass read the log, as an answer, leaves the send-back to the next pass, which reads it.
+    // What another watch saw changes nothing.
+    const moved = () => readEvents(home, run.id).slice(logged.length).some((event) => event.kind !== "seen");
+    const standDown = () => {
+      output.err(`hive: run ${run.id}: its log changed while hive watch read it, so the next pass looks at it again`);
+      return { kinds: [], waits: true };
+    };
+    // Read again before the claim, as fetching the logs may have taken a while, so that the pickup claimed is the next.
+    if (moved()) return standDown();
     const n = nextPickup(logged);
     const token = randomBytes(16).toString("hex");
     const claimed = claimPickup(dir, run.id, n, token);
@@ -258,12 +267,10 @@ async function watchRun(
       return { kinds: [], waits: true };
     }
     const release = () => rmSync(path.join(dir, `pickup.${n}`), { force: true });
-    // Checked again now that the run is claimed: anything logged since the pass read it, as an answer, leaves the
-    // send-back to the next pass, which reads it. What another watch saw changes nothing.
-    if (readEvents(home, run.id).slice(logged.length).some((event) => event.kind !== "seen")) {
+    // Checked again now that the run is claimed.
+    if (moved()) {
       release();
-      output.err(`hive: run ${run.id}: its log changed while hive watch read it, so the next pass looks at it again`);
-      return { kinds: [], waits: true };
+      return standDown();
     }
     const event: SendBackEvent = { kind: "sendback", at: now.toISOString(), stage: run.stage, reason: sent.reason, pulls: sent.pulls };
     appendEvent(dir, event);
@@ -278,6 +285,7 @@ async function watchRun(
       output.err(`hive: run ${run.id}: hive resume could not be started: ${started.message}: pick it up with hive resume ${run.id}`);
       return { kinds: ["resume"], waits: true };
     }
+    passPickup(dir, n, token, started.pid);
     output.err(`hive: run ${run.id}: hive resume carries it on, pid ${started.pid}, with its output in ${started.log}`);
     return { kinds: ["sendback"], waits: true };
   }

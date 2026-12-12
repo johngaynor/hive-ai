@@ -228,7 +228,10 @@ ${pulls.join("\n\n")}`;
 ${files.join("\n")}
 
 Settle each one by editing it: keep what the run's change does and what the
-default branch has done since, and take out every conflict marker.`;
+default branch has done since, and take out every conflict marker. hive
+checks that no marker is left before it commits. A file git left no marker
+in, as a binary file, or one changed on one side and removed on the other,
+holds one side alone: leave in it what both sides need, or remove it.`;
   return `# Sent back from the stage ${sendBack.stage}: a conflict
 
 hive watch saw ${sendBack.pulls.length === 1 ? "a pull request" : "pull requests"} this run put up at the stage ${sendBack.stage} in

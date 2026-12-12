@@ -24,14 +24,16 @@
 // pickup before it logs a send-back, and hands the claim to the hive resume
 // it starts, by a token it writes in the claim file and passes in
 // HIVE_PICKUP_TOKEN, which that hive resume takes in place of a claim of its
-// own, and keeps from the sessions it starts. A run that waits on the forge
+// own, and keeps from the sessions it starts, or gives up when it picks
+// nothing up. A handed claim whose process ended before it took it is taken
+// over, since nothing was picked up on it. A run that waits on the forge
 // once its last carrier left it there is not running, though that carrier's
 // pid runs, as a hive watch that carried the run on in its own process does.
 
 import { checkBlueprint, runStages } from "../blueprint.ts";
 import { describeEnd, failRun, finishRun, makeWorktrees, workerSpec } from "../run.ts";
 import type { Ending } from "../run.ts";
-import { closeSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { UnknownRunError, appendEvent, foldRun, readEvents, runDir } from "../store/log.ts";
 import type { RunEvent, RunState } from "../store/log.ts";
@@ -98,14 +100,21 @@ export const PICKUP_TOKEN = "HIVE_PICKUP_TOKEN";
  * claim to another process, a token on the next line. Gives `null` when it is
  * claimed, or why it can't be.
  */
-export function claimPickup(dir: string, id: string, n: number, token?: string): string | null {
+export function claimPickup(dir: string, id: string, n: number, token?: string, retakeable = true): string | null {
   const file = path.join(dir, `pickup.${n}`);
   let fd: number;
   try {
     fd = openSync(file, "wx");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const pid = Number.parseInt(readFileSync(file, "utf8"), 10);
+    const [first, handed] = readFileSync(file, "utf8").split("\n");
+    const pid = Number.parseInt(first!, 10);
+    // A claim handed on by hive watch that its hive resume never took, which ended, picked up nothing: it logs its
+    // pickup as soon as it takes the claim, and takes it without the token. So it is taken over.
+    if (Number.isInteger(pid) && !isAlive(pid) && handed !== undefined && handed !== "" && retakeable) {
+      rmSync(file, { force: true });
+      return claimPickup(dir, id, n, token, false);
+    }
     if (Number.isInteger(pid) && !isAlive(pid)) {
       return `run ${id} was claimed by hive resume, pid ${pid}, which ended before it logged its pickup: remove ${file} to pick it up`;
     }
@@ -117,6 +126,38 @@ export function claimPickup(dir: string, id: string, n: number, token?: string):
     closeSync(fd);
   }
   return null;
+}
+
+/**
+ * Puts the pid of the hive resume a claim was handed to in its file, beside
+ * the token, while the file is still as this process wrote it, so that the
+ * claim names a process that runs while that hive resume takes it, and is
+ * taken over once it has ended without taking it.
+ */
+export function passPickup(dir: string, n: number, token: string, pid: number): void {
+  const file = path.join(dir, `pickup.${n}`);
+  try {
+    if (readFileSync(file, "utf8") === `${process.pid}\n${token}\n`) writeFileSync(file, `${pid}\n${token}\n`);
+  } catch {
+    // Taken already, or given up: there is nothing to pass on.
+  }
+}
+
+/** Removes each claim of the run's that holds the token, as a hive resume does that was handed it and picks nothing up. */
+function giveUpPickup(dir: string, token: string): void {
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((name) => /^pickup\.\d+$/.test(name));
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    try {
+      if (readFileSync(path.join(dir, name), "utf8").split("\n")[1] === token) rmSync(path.join(dir, name), { force: true });
+    } catch {
+      // Gone already.
+    }
+  }
 }
 
 /**
@@ -146,6 +187,32 @@ export function nextPickup(events: readonly RunEvent[]): number {
 
 /** Picks the run up and carries it on, and gives hive's exit code: 0 for done, WAITING_EXIT at a gate, else 1. */
 export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv, output: Output): Promise<number> {
+  // The token of a pickup hive watch claimed and handed on is for this hive alone, not for the sessions it starts.
+  const { [PICKUP_TOKEN]: given, ...rest } = env;
+  const token = given === undefined || given === "" ? null : given;
+  if (token === null) return pickUp(id, home, rest, null, output);
+  // A claim handed on that this hive does not take, as when it refuses the run or fails before it, is given up, so
+  // that hive resume, or the next pass of hive watch, can claim the run.
+  let took = false;
+  try {
+    return await pickUp(id, home, rest, token, output, () => (took = true));
+  } finally {
+    if (!took && /^\d{8}T\d{6}Z-[0-9a-f]{4}$/.test(id)) giveUpPickup(runDir(home, id), token);
+  }
+}
+
+/**
+ * Picks the run up as runResume says, taking the claim handed on with
+ * `token` when it is given, and calling `taken` once it holds the claim.
+ */
+async function pickUp(
+  id: string,
+  home: string,
+  env: NodeJS.ProcessEnv,
+  token: string | null,
+  output: Output,
+  taken: () => void = () => {},
+): Promise<number> {
   let events: RunEvent[];
   try {
     events = readEvents(home, id);
@@ -172,17 +239,16 @@ export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv
   }
 
   const run = { id, dir: runDir(home, id) };
-  // The token of a pickup hive watch claimed and handed on is for this hive alone, not for the sessions it starts.
-  const { [PICKUP_TOKEN]: token, ...rest } = env;
   const n = nextPickup(events);
-  const handed = token !== undefined && token !== "" && takePickup(run.dir, n, token);
+  const handed = token !== null && takePickup(run.dir, n, token);
   const claimed = handed ? null : claimPickup(run.dir, id, n);
   if (claimed !== null) {
     output.err(`hive: ${claimed}`);
     output.err(`hive: run ${id} was not picked up`);
     return 1;
   }
-  return carryOn(state, home, rest, output);
+  taken();
+  return carryOn(state, home, env, output);
 }
 
 /**

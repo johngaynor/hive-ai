@@ -810,7 +810,9 @@ conflict first, it sends the run back:
 3. It starts `hive resume <run>` in a process of its own, with its output
    in `runs/<run>/resume.<n>.log`, hands it the claim, and goes on to the
    other runs in the same pass, so that one run's session never holds the
-   others up. A hive that carried the run on before, as a `hive watch` that
+   others up. A claim that hive resume does not take, as when it refuses
+   the run, it gives up, and one whose hive resume ended before it took it
+   is taken over. A hive that carried the run on before, as a `hive watch` that
    took `closed` back to build in its own process, has left the run waiting
    on GitHub since, so its pid, still running, does not keep `hive resume`
    from it.
@@ -824,13 +826,18 @@ conflict first, it sends the run back:
    that the session settles the conflict markers by editing the files, with
    no git of its own. When the run comes back to the delivery stage, its
    next commit concludes the merge, and goes up on the same branch and pull
-   request, with no rebase and no forced push. A file that still holds a
-   conflict marker ends the run failed there, naming the file, with nothing
-   committed: hive does not take the session's word that it settled it.
+   request, with no rebase and no forced push. A file changed since the
+   head the run was sent back at, in any repository the send-back names,
+   that still holds a conflict marker ends the run failed there, naming the
+   file, with nothing committed or pushed in any repository: hive does not
+   take the session's word that it settled it, whatever it did with git. A
+   conflict git leaves no marker in, as in a binary file, or a file changed
+   on one side and removed on the other, is settled by what the session
+   leaves in the file, which hive can't check.
 
 Each `gh` call hive makes is stopped after 5 minutes, and each git command
-after 10, so that a forge or a remote that stops answering never holds a
-pass, or a run, for good.
+that reaches a remote, makes a worktree or merges, after 10, so that a forge
+or a remote that stops answering never holds a pass, or a run, for good.
 
 A run is sent back once for a reason at a pull request's head: when the same
 head still fails, the run waits, and `hive log` shows the send-back:

@@ -211,31 +211,45 @@ function merging(worktree: string): boolean {
   return gitIn(worktree, ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).ok;
 }
 
+/** The paths git printed with -z, NUL-separated, as they are, with no quoting of non-ASCII names. */
+function paths(stdout: string): string[] {
+  return stdout.split("\0").filter((name) => name !== "");
+}
+
 /** The files in conflict in the worktree's merge, from its root, as git's index has them. */
 function unmerged(worktree: string): GitStep<{ files: string[] }> {
-  const listed = gitIn(worktree, ["diff", "--name-only", "--diff-filter=U"]);
-  return listed.ok ? { ok: true, files: listed.stdout.split("\n").filter((line) => line !== "") } : listed;
+  const listed = gitIn(worktree, ["diff", "-z", "--name-only", "--diff-filter=U"]);
+  return listed.ok ? { ok: true, files: paths(listed.stdout) } : listed;
 }
 
 /** A line git writes to open or close a conflict: seven < or > at its start, then a space or its end. */
 const CONFLICT_MARKER = /^(<{7}|>{7})( |$)/m;
 
 /**
- * The files of the worktree's merge under way that still hold a conflict
- * marker, from its root, or `[]` when no merge is under way, so that a
- * delivery stage never commits a conflict the session left unsettled.
+ * The files in the worktree that hold a conflict marker, from its root, among
+ * every file that differs from the commit `since`, as the head a run was sent
+ * back on a conflict at, whether committed since, staged or not, or new and
+ * not ignored: so that a delivery stage never commits a conflict the session
+ * left unsettled, whatever it did with git's index or commits. Gives why a
+ * file could not be read.
  */
-export function unsettled(worktree: string): GitStep<{ files: string[] }> {
-  if (!merging(worktree)) return { ok: true, files: [] };
-  const listed = unmerged(worktree);
-  if (!listed.ok) return listed;
-  const files = listed.files.filter((file) => {
+export function unsettled(worktree: string, since: string): GitStep<{ files: string[] }> {
+  const changed = gitIn(worktree, ["diff", "-z", "--name-only", since]);
+  if (!changed.ok) return changed;
+  const untracked = gitIn(worktree, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  if (!untracked.ok) return untracked;
+  const files: string[] = [];
+  for (const file of new Set([...paths(changed.stdout), ...paths(untracked.stdout)])) {
+    let text: string;
     try {
-      return CONFLICT_MARKER.test(readFileSync(path.join(worktree, file), "utf8"));
-    } catch {
-      // A file the session removed holds no marker.
-      return false;
+      text = readFileSync(path.join(worktree, file), "utf8");
+    } catch (error) {
+      // A file removed since holds no marker, nor does a submodule, which git lists as a folder.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "EISDIR") continue;
+      return { ok: false, message: `${path.join(worktree, file)} could not be read for conflict markers: ${(error as Error).message}` };
     }
-  });
+    if (CONFLICT_MARKER.test(text)) files.push(file);
+  }
   return { ok: true, files };
 }
