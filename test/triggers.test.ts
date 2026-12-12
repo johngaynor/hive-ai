@@ -150,6 +150,7 @@ test("a due schedule starts a run of the foreman in a process of its own, with t
     "Started by the automation nightly, on the schedule nightly, @daily, for its fire time 2026-12-11T00:00:00.000Z.",
   );
   assert.deepEqual(start.trigger, {
+    tree: "nightly",
     automation: "nightly",
     provider: "schedule",
     event: "cron_fired",
@@ -269,6 +270,12 @@ function rewrite(s: Setup, text: string): void {
 
 const stops: { name: string; change: (s: Setup) => void; gap: boolean; restore: (s: Setup) => void }[] = [
   {
+    name: "a tree that was not valid while passes ran, then valid again",
+    change: (s) => rewrite(s, "---\nnot: [closed\n---\n"),
+    gap: true,
+    restore: (s) => rewrite(s, scheduled()),
+  },
+  {
     name: "an automation disabled while a pass ran, then enabled again",
     change: (s) => rewrite(s, scheduled('"@daily"', "enabled: false\n")),
     gap: true,
@@ -289,7 +296,7 @@ for (const row of stops) {
     await pass(s, SEEN);
     assert.equal((await pass(s, DAY_AFTER)).result.started.length, 1);
     row.change(s);
-    if (row.gap) assert.deepEqual((await pass(s, "2026-12-12T12:00:00Z")).result, { started: [], ok: true });
+    if (row.gap) assert.deepEqual((await pass(s, "2026-12-12T12:00:00Z")).result.started, []);
     row.restore(s);
     const back = await pass(s, "2026-12-14T12:00:00Z");
     assert.deepEqual(back.result, { started: [], ok: true }, back.err);
@@ -331,8 +338,28 @@ test("a fire claimed by a hive that ended before it logged the fire is named, fo
   assert.equal(due.result.ok, false);
   assert.deepEqual(due.result.started, []);
   assert.ok(
-    due.err.includes(`its fire time 2026-12-11T00:00:00.000Z was claimed by hive, pid ${dead}, which ended before it logged the fire: remove ${file} to fire it`),
+    due.err.includes(`its fire time 2026-12-11T00:00:00.000Z was claimed by hive, pid ${dead}, which started no run for it and did not log the fire: remove ${file} to fire it`),
     due.err,
   );
   assert.deepEqual(runs(s), []);
+});
+
+test("a fire whose run started but which was not logged, as on a log that could not be written then, is logged from the run's start, once, and starts no second run", async (t) => {
+  const s = setup(t);
+  await pass(s, SEEN);
+  const first = await pass(s, DAY_AFTER);
+  assert.equal(first.result.started.length, 1);
+  await settle(s);
+  // The fired event is taken out, as if it could not be written, so that only the claim, of this process, and the run's start are left.
+  const log = path.join(s.home, "triggers", "log.jsonl");
+  const lines = readFileSync(log, "utf8").trim().split("\n");
+  writeFileSync(log, `${lines.filter((line) => JSON.parse(line).kind !== "fired").join("\n")}\n`);
+  const run = first.result.started[0]!.run;
+  const again = await pass(s, "2026-12-11T00:05:00Z");
+  assert.deepEqual(again.result, { started: [], ok: true }, again.err);
+  assert.match(again.err, new RegExp(`: run ${run} was started for its fire time 2026-12-11T00:00:00\\.000Z, and its fire, which was not logged then, is logged now$`, "m"));
+  const fired = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((event) => event.kind === "fired");
+  assert.deepEqual(fired.map((event) => [event.due, event.run, event.fires]), [["2026-12-11T00:00:00.000Z", run, 1]]);
+  assert.deepEqual(await pass(s, "2026-12-11T00:06:00Z"), { result: { started: [], ok: true }, err: "" });
+  assert.deepEqual(runs(s), [run]);
 });

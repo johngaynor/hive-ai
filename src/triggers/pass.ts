@@ -26,10 +26,13 @@
 // A fire is claimed before its run starts, so that of two passes that find it
 // due at once, only one starts a run, and logged once the run has started, or
 // with why it could not start, so that a pass after it finds the fire done. A
-// claim whose claimant ended without logging its fire is named, for a human to
-// remove. A tree that does not resolve it names with its errors, and what goes
-// wrong with one automation, as a file call that fails, it names, and goes on
-// with the others.
+// claim whose claimant, a hive that ended or this one, did not log its fire,
+// as when the log could not be written, is settled from the runs: a run
+// started for the fire is logged as its fire, and with none, the claim is
+// named, for a human to remove. A tree that does not resolve it names with its
+// errors, and logs its schedules gone, and what goes wrong with one
+// automation, as a file call that fails, it names, and goes on with the
+// others.
 
 import { isAlive } from "../commands/resume.ts";
 import { parseCron, firesIn } from "../cron.ts";
@@ -38,12 +41,13 @@ import { readTree } from "../loader/read.ts";
 import { resolve } from "../loader/resolve.ts";
 import type { InlineSchedule, ResolvedAutomation, ResolvedFactory, Trigger } from "../model.ts";
 import { startRun } from "../run.ts";
-import type { StartTrigger } from "../store/log.ts";
+import { listRuns, readEvents } from "../store/log.ts";
+import type { RunEvent, StartTrigger } from "../store/log.ts";
 import { readTrees } from "../trees.ts";
 import { formatError } from "../commands/validate.ts";
 import type { Output } from "../commands/validate.ts";
 import { appendIntake, claim, ofSchedule, readIntake, scheduleHistory } from "./log.ts";
-import type { IntakeEvent, ScheduleId } from "./log.ts";
+import type { Claimed, IntakeEvent, ScheduleId } from "./log.ts";
 import { scheduleLabel, supportOf } from "./support.ts";
 
 /**
@@ -90,6 +94,12 @@ export async function triggerPass(
       for (const error of resolved.errors) output.err(`hive: ${tree}: ${formatError(error)}`);
       output.err(`hive: the tree ${tree}, ${folder}, is not a valid tree, so none of its automations ran`);
       result.ok = false;
+      // None of its schedules ran, so each is seen anew once the tree is valid again, rather than fired late for the time it was not.
+      try {
+        logGone(home, tree, intake, new Set(), now);
+      } catch (error) {
+        output.err(`hive: ${tree}: ${(error as Error).message}`);
+      }
       continue;
     }
     const factory = resolved.factory;
@@ -157,8 +167,9 @@ interface PassContext {
  * Fires one schedule of an automation, when a fire of it has come due since
  * its last, and gives the run it started, `null` when it started none, as for
  * a schedule seen for the first time or a fire another pass claimed, or
- * `false` when the fire came due and its run could not be started. A file
- * call that fails, it throws, for the pass to name.
+ * `false` when the fire came due and its run could not be started, or its
+ * claim is left for a human. A file call that fails, it throws, for the pass
+ * to name.
  */
 async function fire(
   tree: string,
@@ -194,17 +205,97 @@ async function fire(
   const fires = firesIn(parsed.schedule, new Date(anchor), now);
   if (fires.last === null) return null;
   const due = fires.last.toISOString();
-  const claimed = claim(home, JSON.stringify([tree, automation.name, schedule.name, due]));
-  if (!claimed.ok) {
-    // Another pass that runs now has it, and logs its fire. One that ended without logging it is named.
-    if (claimed.pid === null || isAlive(claimed.pid)) return null;
-    output.err(
-      `${named}: its fire time ${due} was claimed by hive, pid ${claimed.pid}, which ended before it logged the fire: remove ${claimed.file} to fire it`,
-    );
-    return false;
+  const key = JSON.stringify([tree, automation.name, schedule.name, due]);
+  const claimed = claim(home, key);
+  if (!claimed.ok) return settleClaim(home, key, id, schedule.cron, due, claimed, named, output);
+  firing.add(key);
+  try {
+    return await fireClaimed(tree, folder, factory, automation, trigger, { id, due, anchor, count: fires.count, named }, context);
+  } finally {
+    firing.delete(key);
   }
+}
 
+/** The fires this process is firing now, by their claim's key, so that a pass that runs at once in this process leaves each to the pass that claimed it. */
+const firing = new Set<string>();
+
+/**
+ * Settles a fire whose claim another holds: gives `null` when another pass
+ * fires it now, or has logged it since this pass read the log, or once it has
+ * logged a fire whose run was started, as the run's start shows, but whose
+ * fire was not logged then. Gives `false`, naming the claim for a human to
+ * remove, when its claimant, this process or one that ended, started no run
+ * for it and did not log it.
+ */
+function settleClaim(
+  home: string,
+  key: string,
+  id: ScheduleId,
+  cron: string,
+  due: string,
+  claimed: Extract<Claimed, { ok: false }>,
+  named: string,
+  output: Output,
+): string | false | null {
+  if (firing.has(key)) return null;
+  // A claim whose pid is not written yet is one being made now.
+  if (claimed.pid === null || (claimed.pid !== process.pid && isAlive(claimed.pid))) return null;
+  // The log is read again: the claimant may have logged the fire since this pass read it.
+  if (readIntake(home).some((event) => event.kind === "fired" && ofSchedule(event, id) && event.due === due)) return null;
+  const started = startedFor(home, id, due);
+  if (started !== null) {
+    appendIntake(home, { kind: "fired", at: new Date().toISOString(), ...id, cron, due, fires: started.fires, run: started.run });
+    output.err(`${named}: run ${started.run} was started for its fire time ${due}, and its fire, which was not logged then, is logged now`);
+    return null;
+  }
+  output.err(
+    `${named}: its fire time ${due} was claimed by hive, pid ${claimed.pid}, which started no run for it and did not log the fire: remove ${claimed.file} to fire it`,
+  );
+  return false;
+}
+
+/** The run started for the schedule's fire time `due`, and how many fire times it stands for, as its start logs them, or `null` when none was. */
+function startedFor(home: string, id: ScheduleId, due: string): { run: string; fires: number } | null {
+  for (const run of listRuns(home)) {
+    let start: RunEvent | undefined;
+    try {
+      start = readEvents(home, run)[0];
+    } catch {
+      // A run whose log can't be read is passed over.
+      continue;
+    }
+    const trigger = start?.kind === "start" ? start.trigger : undefined;
+    if (trigger?.tree === id.tree && trigger.automation === id.automation && trigger.schedule === id.schedule && trigger.due === due) {
+      return { run, fires: trigger.fires };
+    }
+  }
+  return null;
+}
+
+/** What fire() found of a fire it has claimed. */
+interface ClaimedFire {
+  id: ScheduleId;
+  due: string;
+  anchor: string;
+  count: number;
+  named: string;
+}
+
+/** Starts the run of a fire this process has claimed, hands it to its hive resume, and logs the fire, as fire() gives. */
+async function fireClaimed(
+  tree: string,
+  folder: string,
+  factory: ResolvedFactory,
+  automation: ResolvedAutomation,
+  trigger: Trigger,
+  claimedFire: ClaimedFire,
+  context: PassContext,
+): Promise<string | false> {
+  const { home, env, output, now, hive } = context;
+  const { id, due, anchor, count, named } = claimedFire;
+  const schedule = trigger.schedule as InlineSchedule;
   const start: StartTrigger = {
+    tree,
     automation: automation.name,
     provider: trigger.provider,
     event: trigger.event,
@@ -212,7 +303,7 @@ async function fire(
     schedule: schedule.name,
     cron: schedule.cron,
     due,
-    fires: fires.count,
+    fires: count,
   };
   const ask = askOf(automation, start, anchor, now);
   let started: Awaited<ReturnType<typeof startRun>>;
@@ -222,7 +313,7 @@ async function fire(
     // A file call that fails, as on a repos.json hive can't read, refuses the run as a problem found does.
     started = { started: false, problems: [(error as Error).message] };
   }
-  const logged = { kind: "fired", at: now.toISOString(), ...id, cron: schedule.cron, due, fires: fires.count } as const;
+  const logged = { kind: "fired", at: now.toISOString(), ...id, cron: schedule.cron, due, fires: count } as const;
   if (!started.started) {
     appendIntake(home, { ...logged, run: null, refused: started.problems });
     for (const problem of started.problems) output.err(`hive: ${problem}`);
@@ -232,7 +323,7 @@ async function fire(
   const { run } = started;
   // The run is handed on first, so that a log that can't be written leaves no run with nothing carrying it on.
   const detached = detachResume(hive, home, env, run, 1);
-  const late = fires.count > 1 ? `, late, for ${fires.count} fire times` : "";
+  const late = count > 1 ? `, late, for ${count} fire times` : "";
   output.err(`${named}: started run ${run.id} for its fire time ${due}${late}`);
   if (!detached.ok) output.err(`hive: run ${run.id}: ${detached.message}, so nothing carries it on: pick it up with hive resume ${run.id}`);
   appendIntake(home, { ...logged, run: run.id });

@@ -944,7 +944,9 @@ with the run, or with why its start was refused, a `skipped` event, a
 remove` log. Before a run starts, its fire is claimed with an exclusive
 create in `HIVE_HOME/triggers/claims/`, so that of two passes that find it
 due at once, only one starts it, and a pass after it finds it done. A claim
-whose `hive` ended before it logged the fire is named, with its file, for
+whose fire was not logged, as when its `hive` ended first, or the log could
+not be written, is settled from the runs: a run started for the fire is
+logged as its fire, and with none, the claim is named, with its file, for
 you to remove, and its fire starts nothing until you do.
 
 A schedule seen for the first time fires nothing, so that listing a tree
@@ -952,7 +954,7 @@ does not fire every `@daily` of it at once. A schedule is seen anew, and
 fires nothing for the time it was not run, when its tree is listed in
 another folder, or taken off the list and listed again, when its cron
 changes, and when a pass found it not run, as with its automation disabled,
-and logged it as `gone`. Fire times that came due with no pass between
+or its tree not valid, and logged it as `gone`. Fire times that came due with no pass between
 them, as while no `hive watch` ran, or the machine was off, start one run,
 late, and not one for each of them: its ask and its start say it is late,
 for how many fire times, and when it was picked up. A fire picked up more

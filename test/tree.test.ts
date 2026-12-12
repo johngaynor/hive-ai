@@ -41,7 +41,10 @@ test("hive tree set lists each tree in HIVE_HOME, in place of the one listed und
   );
 });
 
-const refused: { name: string; args: (t: TestContext) => string[]; error: RegExp; trees?: string }[] = [
+/** trees.json as hive writes it, with shop listed. */
+const SHOP = `${JSON.stringify({ shop: MINIMAL }, null, 2)}\n`;
+
+const refused: { name: string; args: (t: TestContext) => string[]; error: RegExp; trees?: string; unloggable?: true }[] = [
   {
     name: "a folder that is not a valid tree, with why",
     args: (t) => ["set", "broken", writeTree(t, { "factory.yaml": "schemaVersion: \"0.1\"\nname: Broken\n" })],
@@ -66,6 +69,20 @@ const refused: { name: string; args: (t: TestContext) => string[]; error: RegExp
     trees: '{"shop":',
     error: /^hive: .+trees\.json is not JSON hive can read: .+\nhive: shop was not removed\n$/,
   },
+  {
+    name: "a set whose change the intake log can't record, and puts the list back as it was",
+    args: () => ["set", "nightly", MINIMAL],
+    trees: SHOP,
+    unloggable: true,
+    error: /^hive: EISDIR.+\nhive: nightly was not listed, since the intake log could not record it\n$/,
+  },
+  {
+    name: "a remove whose change the intake log can't record, and puts the list back as it was",
+    args: () => ["remove", "shop"],
+    trees: SHOP,
+    unloggable: true,
+    error: /^hive: EISDIR.+\nhive: shop was not removed, since the intake log could not record it\n$/,
+  },
 ];
 
 for (const row of refused) {
@@ -76,12 +93,16 @@ for (const row of refused) {
       mkdirSync(home, { recursive: true });
       writeFileSync(file, row.trees);
     }
+    // A folder where the intake log goes can't be appended to.
+    const log = path.join(home, "triggers", "log.jsonl");
+    if (row.unloggable) mkdirSync(log, { recursive: true });
     const run = runCli(["tree", ...row.args(t)], { env: { HIVE_HOME: home } });
     assert.equal(run.code, 1);
     assert.equal(run.stdout, "");
     assert.match(run.stderr, row.error);
     assert.equal(existsSync(file) ? readFileSync(file, "utf8") : undefined, row.trees);
-    assert.equal(existsSync(path.join(home, "triggers")), false);
+    if (row.unloggable) assert.deepEqual(readdirSync(log), []);
+    else assert.equal(existsSync(path.join(home, "triggers")), false);
   });
 }
 

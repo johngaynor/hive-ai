@@ -334,6 +334,7 @@ const refusals: {
     start: {
       pid: undefined,
       trigger: {
+        tree: "nightly",
         automation: "nightly",
         provider: "schedule",
         event: "cron_fired",

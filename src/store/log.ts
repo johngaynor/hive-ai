@@ -55,6 +55,8 @@ export interface StartEvent {
 
 /** The trigger that started a run: an automation's schedule, which came due. */
 export interface StartTrigger {
+  /** The tree's name on this machine, as hive tree set listed it. */
+  tree: string;
   /** The automation, by its folder's name. */
   automation: string;
   provider: string;
@@ -68,7 +70,8 @@ export interface StartTrigger {
   due: string;
   /**
    * How many fire times the run stands for: 1, or more for a late fire, which
-   * stands for each that came due while no hive watch ran.
+   * stands for each that came due with no pass of hive watch between them, as
+   * while no hive watch ran.
    */
   fires: number;
 }

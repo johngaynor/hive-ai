@@ -352,7 +352,8 @@ with its output in runs/<run>/resume.1.log. Each fire starts one run, which
 the pass claims in HIVE_HOME/triggers/claims/ and logs in
 HIVE_HOME/triggers/log.jsonl. A schedule seen for the first time fires
 nothing, as does one seen anew: one whose tree was listed again, whose cron
-changed, or that a pass found not run, as with its automation disabled.
+changed, or that a pass found not run, as with its automation disabled,
+or its tree not valid.
 Fire times that came due with no pass between them, as while no hive watch
 ran, start one run, late, for all of them. An automation hive does not take
 yet, as one of another provider, or of a stage, is named, with why, and
@@ -367,7 +368,9 @@ inside a run's session, where HIVE_RUN is set. When gh is not signed in, it
 changes no run that waits on GitHub.
 
 Exits 0, 1 when it is refused, a pass could not ask GitHub or read a run's
-log, a listed tree is not valid, or a run that came due could not be
+log, a listed tree is not valid, a run that came due could not be started, a
+fire's claim is left for a human to remove, or a file call for an automation
+failed, as on an intake log that can't be written, even once its run has
 started, and 2 on a usage error, as a HIVE_WATCH_INTERVAL that is not a
 positive number of seconds.
 `;

@@ -26,33 +26,65 @@ export function runTreeSet(name: string, folder: string, home: string, output: O
     return 1;
   }
   const real = realpathSync(path.resolve(folder));
+  let before: string | undefined;
   try {
-    // Listed again in the same folder, the tree's schedules go on as they were.
-    if (readTrees(home)[name] !== real) appendIntake(home, { kind: "listed", at: new Date().toISOString(), tree: name, folder: real });
+    const trees = readTrees(home);
+    before = Object.hasOwn(trees, name) ? trees[name] : undefined;
     setTree(home, name, real);
   } catch (error) {
     output.err(`hive: ${(error as Error).message}`);
     output.err(`hive: ${name} was not listed`);
     return 1;
   }
+  // Listed again in the same folder, the tree's schedules go on as they were, and nothing is logged.
+  if (before !== real && !logListed(home, name, real, before, output)) return 1;
   output.out(`${name}: ${real}`);
   return 0;
 }
 
 /** Takes the tree off the list and returns 0, or says why it can't and returns 1. */
 export function runTreeRemove(name: string, home: string, output: Output): number {
+  let before: string;
   try {
-    if (!Object.hasOwn(readTrees(home), name)) {
+    const trees = readTrees(home);
+    if (!Object.hasOwn(trees, name)) {
       output.err(`hive: no tree is listed as ${name}, so nothing was removed`);
       return 1;
     }
-    appendIntake(home, { kind: "listed", at: new Date().toISOString(), tree: name, folder: null });
+    before = trees[name]!;
     removeTree(home, name);
   } catch (error) {
     output.err(`hive: ${(error as Error).message}`);
     output.err(`hive: ${name} was not removed`);
     return 1;
   }
+  if (!logListed(home, name, null, before, output)) return 1;
   output.out(`${name}: removed`);
   return 0;
+}
+
+/**
+ * Logs, once the list has changed, that the tree `name` is listed in
+ * `folder`, or, with `null`, taken off the list. When the log can't be
+ * written, it puts the list back as it was, with the tree in `before`, or not
+ * listed when that is undefined, says so, and gives `false`.
+ */
+function logListed(home: string, name: string, folder: string | null, before: string | undefined, output: Output): boolean {
+  try {
+    appendIntake(home, { kind: "listed", at: new Date().toISOString(), tree: name, folder });
+    return true;
+  } catch (error) {
+    output.err(`hive: ${(error as Error).message}`);
+  }
+  const what = folder === null ? "removed" : "listed";
+  try {
+    if (before === undefined) removeTree(home, name);
+    else setTree(home, name, before);
+  } catch (error) {
+    output.err(`hive: ${(error as Error).message}`);
+    output.err(`hive: ${name} was ${what}, but the intake log could not record it, and the list could not be put back as it was`);
+    return false;
+  }
+  output.err(`hive: ${name} was not ${what}, since the intake log could not record it`);
+  return false;
 }
