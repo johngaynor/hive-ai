@@ -202,11 +202,15 @@ Where the stage it is in has a gate, it goes on only once the gate is
 answered: a run killed after the stage handed off, before its gate was
 logged, it puts at the gate, and exits 3, and one whose answer was logged
 but which did not go on, as when hive answer or hive watch was killed, it
-carries on, at a delivery stage too: merged ends the run done.
+carries on, at a delivery stage too: merged ends the run done. A run that
+hive watch sent back from its delivery stage, on a failed check or a
+conflict, it carries on to the stage of the edge that names it under
+x-hive: forge, under that stage's cap, as hive watch starts it to do.
 
 It refuses, says why, and changes nothing, for a run that does not exist,
 has ended, has no blueprint, waits at a gate for hive answer, waits for the
-checks of its delivery stage's pull requests with no answer logged, or is
+checks of its delivery stage's pull requests with no answer or send-back
+logged, or is
 still running: one whose hive, or whose last session, the foreman's or a child
 run's, has a pid that is still
 running. A pid another process
@@ -286,13 +290,24 @@ it saw last. Then, for each run:
   session runs in the pass.
 - When every pull request was merged, it records the answer merged, which
   ends the run as done.
+- Otherwise, when a pull request is in conflict with its default branch,
+  or a check on its newest commit failed once none still runs, it sends the
+  run back, once for each head: it logs a sendback event, with each failed
+  check's name, link and the last 200 lines of its log, and starts hive
+  resume on the run in a process of its own, with its output in
+  runs/<run>/resume.<n>.log, which enters the stage of the edge that names
+  check-failed or conflict under x-hive: forge. For a conflict, it merges
+  the default branch into the worktree first, and leaves the conflicts for
+  the session to settle; the delivery stage's next commit concludes the
+  merge, with no rebase and no forced push. The pass goes on to the other
+  runs meanwhile.
 - Otherwise, once every check on each pull request's newest commit has
   passed, or no check has shown on it for 3 minutes, it opens the stage's
   gate, which hive waiting then lists with the pull requests.
 
 Each answer is logged as by hive watch, with what GitHub showed, and the
-gate is logged first when it has not opened. A run whose answer is logged
-but did not go on it names, for hive resume. hive watch never merges a pull
+gate is logged first when it has not opened. A run whose answer or
+send-back is logged but did not go on it names, for hive resume. hive watch never merges a pull
 request, and hive answer refuses merged and closed.
 
 With --once it runs one pass. Otherwise it runs a pass every

@@ -18,6 +18,8 @@
 #   GitHub names an error for one repository. With FAKE_GH_GRAPHQL set to
 #   fail, it exits 1 with nothing on stdout, as gh does when it can't reach
 #   GitHub.
+# - run view --job <id> --log-failed prints the record folder's log.<id>, as
+#   gh prints a failed job's log, or exits 1 when there is none.
 set -e
 record=$FAKE_GH_RECORD
 call=$(( $(cat "$record/count" 2> /dev/null || echo 0) + 1 ))
@@ -89,6 +91,12 @@ case "$1 $2" in
       echo "{\"data\":{$data}}"
     fi
     exit "$code" ;;
+  "run view")
+    if [ "$3" != --job ] || [ ! -f "$record/log.$4" ]; then
+      echo "failed to get run log: no job $4" >&2
+      exit 1
+    fi
+    cat "$record/log.$4" ;;
   *)
     echo "fake gh: no such command: $*" >&2
     exit 1 ;;

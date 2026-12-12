@@ -1,6 +1,6 @@
 // hive log <run>: prints a run's events, one line each, in the order they
-// were logged, with what hive watch saw on the forge and the answers it
-// recorded marked as its own.
+// were logged, with what hive watch saw on the forge, the answers it
+// recorded marked as its own, and the runs it sent back.
 
 import type { RunEvent } from "../store/log.ts";
 import { UnknownRunError, readEvents } from "../store/log.ts";
@@ -65,6 +65,13 @@ export function formatEvent(event: RunEvent): string {
       return line(
         `at ${event.stage}: ${event.pulls.map((pull) => `${pull.url} ${pull.state}, head ${pull.head.slice(0, 7)}, checks ${pull.checks}`).join("; ")}`,
       );
+    case "sendback": {
+      const pulls = event.pulls.map((pull) => {
+        const at = `${pull.url} at ${pull.head.slice(0, 7)}`;
+        return pull.failed.length === 0 ? at : `${at}, failed ${pull.failed.map((check) => `${check.name} ${check.url}`).join(", ")}`;
+      });
+      return line(`${event.reason} at ${event.stage}: ${pulls.join("; ")}`);
+    }
     case "end":
       return line(`${event.outcome}: ${describeEnd(event.reason, event.exitCode, event.signal)}`);
   }

@@ -1,7 +1,8 @@
 // The local runner: a run's sessions work in git worktrees on this machine,
 // made from the clones `hive repo set` records, each on the run's branch. A
 // delivery stage commits each worktree's change there, and pushes the branch
-// to the clone's origin, never forced.
+// to the clone's origin, never forced. A run sent back on a conflict has its
+// default branch merged in, never rebased, for its session to settle.
 
 import { spawnSync } from "node:child_process";
 
@@ -135,4 +136,32 @@ export function ahead(worktree: string, base: string): GitStep<{ ahead: number }
 export function push(worktree: string, branch: string): GitStep<object> {
   const pushed = gitIn(worktree, ["push", "--quiet", "origin", `refs/heads/${branch}:refs/heads/${branch}`]);
   return pushed.ok ? { ok: true } : pushed;
+}
+
+/**
+ * Merges the default branch `base` of the worktree's `origin` into its
+ * branch, for a run sent back on a conflict: fetches it into
+ * `refs/remotes/origin/<base>`, then runs `git merge --no-commit --no-ff`,
+ * so that the merge is left under way, for the session to settle its
+ * conflicts by editing files, and for the delivery stage's next commit to
+ * conclude it. Never rebases. Gives the files in conflict, from the
+ * worktree's root, `[]` when it merged clean, or why it failed.
+ */
+export function mergeBase(worktree: string, base: string): GitStep<{ files: string[] }> {
+  const fetched = gitIn(worktree, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+  if (!fetched.ok) return fetched;
+  const result = spawnSync("git", ["-C", worktree, "merge", "--no-commit", "--no-ff", "--quiet", `refs/remotes/origin/${base}`], {
+    encoding: "utf8",
+    env: noninteractive(worktree, process.env),
+  });
+  if (result.error !== undefined) return { ok: false, message: `could not run git merge in ${worktree}: ${result.error.message}` };
+  // git merge exits 1 when it stops on conflicts, and leaves the merge under way.
+  const unmerged = gitIn(worktree, ["diff", "--name-only", "--diff-filter=U"]);
+  if (!unmerged.ok) return unmerged;
+  const files = unmerged.stdout.split("\n").filter((line) => line !== "");
+  if (result.status !== 0 && files.length === 0) {
+    const said = result.stderr.trim() || result.stdout.trim() || `exit code ${result.status}`;
+    return { ok: false, message: `git merge origin/${base} failed in ${worktree}: ${said}` };
+  }
+  return { ok: true, files };
 }

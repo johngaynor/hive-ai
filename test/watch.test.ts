@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { REPO, deliveryEnv, git, githubClone, loggedEvents, runCli, startCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
 import type { GithubClone, Run } from "./helpers.ts";
 import { foldRun, readEvents } from "../src/store/log.ts";
+import { isAlive } from "../src/commands/resume.ts";
 
 const FAKE_CLAUDE = path.join(REPO, "test", "fixtures", "fake-claude");
 
@@ -126,6 +127,10 @@ interface PullFile {
   /** The statusCheckRollup's state, or `null` for no rollup, as on a commit with no check. */
   checks: string | null;
   head?: string;
+  /** Its mergeable, as CONFLICTING. */
+  mergeable?: string;
+  /** The rollup's contexts' nodes, each check on its head. */
+  contexts?: Record<string, unknown>[];
 }
 
 /** Sets what the fake gh's GraphQL gives for a pull request. */
@@ -134,7 +139,8 @@ function setPull(s: Setup, name: "shop" | "docs", number: number, pull: PullFile
     url: `https://github.com/acme/${name}/pull/${number}`,
     state: pull.state,
     headRefOid: pull.head ?? "c0ffee0000000000000000000000000000000000",
-    statusCheckRollup: pull.checks === null ? null : { state: pull.checks },
+    mergeable: pull.mergeable ?? "MERGEABLE",
+    statusCheckRollup: pull.checks === null ? null : { state: pull.checks, contexts: { nodes: pull.contexts ?? [] } },
   };
   writeFileSync(path.join(s.record.gh, `pull.acme.${name}.${number}.json`), JSON.stringify(json));
 }
@@ -184,7 +190,7 @@ test("hive watch asks GitHub about the pull requests of every waiting run in one
   for (const [id, url] of [[shop, "https://github.com/acme/shop/pull/1"], [docs, "https://github.com/acme/docs/pull/2"]] as const) {
     const seen = loggedEvents(s.home, id).at(-1)!;
     assert.equal(seen.kind, "seen");
-    assert.deepEqual(seen.pulls, [{ url, state: "open", head: "c0ffee0000000000000000000000000000000000", checks: "running" }]);
+    assert.deepEqual(seen.pulls, [{ url, state: "open", head: "c0ffee0000000000000000000000000000000000", checks: "running", conflict: false, failed: [] }]);
     assert.equal(stateOf(s, id).status, "checking");
     const log = runCli(["log", id], { env: s.env });
     assert.match(log.stdout, new RegExp(`^\\S+Z {2}seen {5}at deliver: ${url} open, head c0ffee0, checks running$`, "m"));
@@ -251,7 +257,6 @@ const gates: {
   opens: boolean;
 }[] = [
   { name: "running", checks: "PENDING", opens: false },
-  { name: "failed", checks: "FAILURE", opens: false },
   { name: "passed", checks: "SUCCESS", opens: true },
   { name: "none, first seen now", checks: null, opens: false },
   { name: "none, first seen 4 minutes ago", checks: null, firstSeen: 4 * 60 * 1000, opens: true },
@@ -266,7 +271,7 @@ for (const row of gates) {
     setPull(s, "shop", 1, { state: "OPEN", checks: row.checks, head });
     if (row.firstSeen !== undefined) {
       const at = new Date(Date.now() - row.firstSeen).toISOString();
-      const event = { kind: "seen", at, stage: "deliver", pulls: [{ url, state: "open", head, checks: "none" }] };
+      const event = { kind: "seen", at, stage: "deliver", pulls: [{ url, state: "open", head, checks: "none", conflict: false, failed: [] }] };
       appendFileSync(path.join(s.home, "runs", id, "log.jsonl"), `${JSON.stringify(event)}\n`);
     }
 
@@ -449,4 +454,195 @@ test("hive answer changes at the delivery stage's gate sends the run back to bui
   assert.equal(state.status, "checking");
   assert.deepEqual(state.checking!.pulls.map((pull) => pull.url), [url]);
   mergedNothing(s);
+});
+
+/** A check run of GitHub Actions on a pull request's head, as the rollup's contexts give it. */
+function actionsCheck(name: string, id: number, status: string, conclusion: string | null): Record<string, unknown> {
+  return {
+    __typename: "CheckRun",
+    databaseId: id,
+    name,
+    status,
+    conclusion,
+    detailsUrl: `https://github.com/acme/shop/actions/runs/7/job/${id}`,
+    checkSuite: { app: { slug: "github-actions" } },
+  };
+}
+
+/** The message the fake claude's call `n` was started with, its last argument. */
+function messageOf(s: Setup, n: number): string {
+  return readFileSync(path.join(s.record.claude, `argv.${n}`), "utf8").split("\0").at(-2)!;
+}
+
+/** Resolves once the run sent back is at its delivery stage again, waiting on its new pull requests, and its hive resume has exited. */
+async function backAtDelivery(s: Setup, id: string): Promise<void> {
+  await waitFor(() => kindsOf(s, id).filter((kind) => kind === "pulls").length === 2, "the run back at its delivery stage");
+  // Its pickup is the run's first, after hive run.
+  const resume = path.join(s.home, "runs", id, "resume.1.log");
+  await waitFor(() => existsSync(resume) && readFileSync(resume, "utf8").includes("hive watch asks to merge them"), "its hive resume to exit");
+}
+
+/** Resolves once the run has ended. */
+async function ended(s: Setup, id: string): Promise<void> {
+  await waitFor(() => stateOf(s, id).end !== null, "the run's end");
+}
+
+const failedChecks: {
+  name: string;
+  checks: string;
+  contexts: Record<string, unknown>[];
+  sendsBack: boolean;
+}[] = [
+  {
+    name: "a check failed, with none running",
+    checks: "FAILURE",
+    contexts: [actionsCheck("tests", 11, "COMPLETED", "FAILURE"), actionsCheck("lint", 12, "COMPLETED", "SUCCESS")],
+    sendsBack: true,
+  },
+  {
+    name: "one check failed beside one still running",
+    checks: "FAILURE",
+    contexts: [actionsCheck("tests", 11, "COMPLETED", "FAILURE"), actionsCheck("lint", 12, "IN_PROGRESS", null)],
+    sendsBack: false,
+  },
+];
+
+for (const row of failedChecks) {
+  test(`hive watch, when ${row.name}, ${row.sendsBack ? "sends the run back to build once for that head, with the check's name, link and log tail" : "does nothing yet"}`, async (t) => {
+    const s = setup(t, [["acme/shop/footer.html"], ["acme/shop/footer.html"]]);
+    const id = deliver(s);
+    const head = git(s.clones.shop.origin, "rev-parse", `hive/${id}`);
+    // 250 lines of the failed job's log, of which build is given the last 200.
+    writeFileSync(path.join(s.record.gh, "log.11"), Array.from({ length: 250 }, (_, i) => `tests\tnpm test\tline ${i + 1}`).join("\n") + "\n");
+    setPull(s, "shop", 1, { state: "OPEN", checks: row.checks, head, contexts: row.contexts });
+    // GitHub has the pull request open on the run's branch.
+    writeFileSync(path.join(s.record.gh, "open.json"), JSON.stringify([{ url: "https://github.com/acme/shop/pull/1", number: 1 }]));
+    const before = kindsOf(s, id).length;
+
+    const watched = watch(s);
+    assert.equal(watched.code, 0, watched.stderr);
+    if (!row.sendsBack) {
+      assert.deepEqual(kindsOf(s, id).slice(before), ["seen"]);
+      assert.equal(stateOf(s, id).status, "checking");
+      assert.ok(!ghCalls(s).some((call) => call[0] === "run"));
+      return;
+    }
+    const sent = loggedEvents(s.home, id)[before + 1]!;
+    assert.equal(sent.kind, "sendback");
+    const url = "https://github.com/acme/shop/pull/1";
+    const link = "https://github.com/acme/shop/actions/runs/7/job/11";
+    const pulls = sent.pulls as { url: string; head: string; failed: { name: string; url: string; log: string }[] }[];
+    assert.deepEqual(pulls.map((pull) => [pull.url, pull.head, pull.failed.map((check) => [check.name, check.url])]), [[url, head, [["tests", link]]]]);
+    const tail = pulls[0]!.failed[0]!.log.split("\n");
+    assert.equal(tail.length, 200);
+    assert.deepEqual([tail[0], tail.at(-1)], ["tests\tnpm test\tline 51", "tests\tnpm test\tline 250"]);
+    assert.ok(ghCalls(s).some((call) => call.join(" ") === "run view --job 11 --log-failed --repo acme/shop"));
+    assert.match(watched.stderr, new RegExp(`run ${id}: hive watch saw a check fail on ${url}, so it sends the run back`));
+
+    // The detached hive resume enters build, whose message holds the check's name, link and log tail, and delivers again.
+    await backAtDelivery(s, id);
+    const kinds = kindsOf(s, id);
+    assert.deepEqual(kinds.slice(kinds.indexOf("sendback")), ["sendback", "resumed", "stage", "session", "handoff", "stage", "pulls"]);
+    const message = messageOf(s, 2);
+    for (const said of ["Sent back from the stage deliver: a check failed", "### tests", link, "line 250"]) assert.ok(message.includes(said), said);
+    assert.ok(!message.includes("line 50\n"), message);
+    const log = runCli(["log", id], { env: s.env });
+    assert.match(log.stdout, new RegExp(`^\\S+Z {2}sendback {2}check-failed at deliver: ${url} at ${head.slice(0, 7)}, failed tests ${link}$`, "m"));
+
+    assert.deepEqual(stateOf(s, id).checking!.pulls.map((pull) => pull.url), [url]);
+    // GitHub still shows the same head failing: the next pass sends nothing back.
+    const again = watch(s);
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(kindsOf(s, id).filter((kind) => kind === "sendback").length, 1);
+    assert.equal(stateOf(s, id).status, "checking");
+    mergedNothing(s);
+  });
+}
+
+test("hive watch sends a run in conflict back to build, with main merged into its worktree, and deliver concludes the merge without forcing", async (t) => {
+  const s = setup(t, [["acme/shop/footer.html"], ["acme/shop/footer.html"]]);
+  const id = deliver(s);
+  const branch = `hive/${id}`;
+  const old = git(s.clones.shop.origin, "rev-parse", branch);
+  // main gets its own footer.html, which conflicts with the run's.
+  writeFileSync(path.join(s.clones.shop.path, "footer.html"), "The footer from main.\n");
+  const plain = ["-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+  git(s.clones.shop.path, "add", "footer.html");
+  git(s.clones.shop.path, ...plain, "commit", "-q", "-m", "a footer on main");
+  git(s.clones.shop.path, "push", "-q", "origin", "main");
+  const main = git(s.clones.shop.origin, "rev-parse", "main");
+  setPull(s, "shop", 1, { state: "OPEN", checks: "PENDING", head: old, mergeable: "CONFLICTING" });
+  writeFileSync(path.join(s.record.gh, "open.json"), JSON.stringify([{ url: "https://github.com/acme/shop/pull/1", number: 1 }]));
+
+  const watched = watch(s);
+  assert.equal(watched.code, 0, watched.stderr);
+  const url = "https://github.com/acme/shop/pull/1";
+  assert.match(watched.stderr, new RegExp(`run ${id}: hive watch saw ${url} in conflict with its default branch, so it sends the run back`));
+  await backAtDelivery(s, id);
+
+  // build was told the file in conflict, and worked in the merge of main, with its markers.
+  const message = messageOf(s, 2);
+  for (const said of ["Sent back from the stage deliver: a conflict", "- acme/shop/footer.html", "uncommitted"]) assert.ok(message.includes(said), said);
+  const footer = git(s.clones.shop.origin, "show", `${branch}:footer.html`);
+  for (const part of ["<<<<<<<", "The footer from main.", "Written by call 1.", ">>>>>>>", "Written by call 2."]) assert.ok(footer.includes(part), footer);
+
+  // deliver's next commit concludes the merge: two parents, the old head and main's.
+  const [, ...parents] = git(s.clones.shop.origin, "rev-list", "--parents", "-n", "1", branch).split(" ");
+  assert.deepEqual(parents, [old, main]);
+  // The old head is an ancestor of the branch's new one, so the push was not forced.
+  git(s.clones.shop.origin, "merge-base", "--is-ancestor", old, branch);
+  assert.deepEqual(stateOf(s, id).checking!.pulls.map((pull) => pull.url), [url]);
+  const log = runCli(["log", id], { env: s.env });
+  assert.match(log.stdout, new RegExp(`^\\S+Z {2}sendback {2}conflict at deliver: ${url} at ${old.slice(0, 7)}$`, "m"));
+  mergedNothing(s);
+});
+
+test("hive watch's send-back counts against build's cap, and a run past it ends failed, naming the stage", async (t) => {
+  const factory = FACTORY.replace("      prompt: Make the change.\n", "      prompt: Make the change.\n      x-hive: { maxEntries: 1 }\n");
+  assert.notEqual(factory, FACTORY);
+  const s = setup(t, [["acme/shop/footer.html"]], factory);
+  const id = deliver(s);
+  writeFileSync(path.join(s.record.gh, "log.11"), "tests\tnpm test\tfailed\n");
+  setPull(s, "shop", 1, { state: "OPEN", checks: "FAILURE", contexts: [actionsCheck("tests", 11, "COMPLETED", "FAILURE")] });
+
+  const watched = watch(s);
+  assert.equal(watched.code, 0, watched.stderr);
+  await ended(s, id);
+  const state = stateOf(s, id);
+  assert.equal(state.status, "failed");
+  assert.equal(state.end!.reason, "the stage build has been entered 1 time, its cap, so the run did not enter it again");
+  assert.deepEqual(kindsOf(s, id).slice(-3), ["sendback", "resumed", "end"]);
+});
+
+test("hive watch moves the other runs on in the same pass while a run it sent back has its session at work", async (t) => {
+  const s = setup(t, [["acme/shop/footer.html"], ["acme/docs/footer.html"]]);
+  const shop = deliver(s);
+  const docs = deliver(s);
+  setPull(s, "shop", 1, { state: "OPEN", checks: "FAILURE", contexts: [actionsCheck("tests", 11, "COMPLETED", "FAILURE")] });
+  setPull(s, "docs", 2, { state: "MERGED", checks: "SUCCESS" });
+  const pid = path.join(s.record.claude, "pid.3");
+  // shop's build, sent back, works until it is killed.
+  t.after(() => {
+    if (existsSync(pid)) {
+      try {
+        process.kill(Number(readFileSync(pid, "utf8")));
+      } catch {
+        // It has ended already.
+      }
+    }
+  });
+
+  const watched = watch(s, { FAKE_CLAUDE_3_WAIT: "1" });
+  assert.equal(watched.code, 0, watched.stderr);
+  // The watch has exited, docs has ended done, and shop's build session still runs.
+  assert.equal(stateOf(s, docs).status, "done");
+  await waitFor(() => existsSync(pid) && readFileSync(pid, "utf8").trim() !== "", "shop's build session");
+  const session = Number(readFileSync(pid, "utf8"));
+  assert.ok(isAlive(session));
+  assert.equal(stateOf(s, shop).end, null);
+  assert.equal(stateOf(s, shop).stage, "build");
+
+  process.kill(session);
+  await ended(s, shop);
+  assert.equal(stateOf(s, shop).status, "failed");
 });

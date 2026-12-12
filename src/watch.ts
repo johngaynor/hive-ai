@@ -16,26 +16,43 @@
 //    does, or takes it to a stage, whose session runs in the pass, and from
 //    which it may come back to wait on GitHub again. When the gate has not
 //    opened yet, it is logged first.
-// 3. Otherwise, with the gate not open, it opens the gate once the checks on
+// 3. Otherwise, a pull request in conflict with its default branch, or one
+//    whose checks failed once none still runs, sends the run back, the
+//    conflict first: it logs a `sendback` event, with each failed check's
+//    name, link and the end of its log, then starts hive resume on the run
+//    detached, in a process of its own, with its output in
+//    runs/<run>/resume.<n>.log, and goes on to the other runs. hive resume
+//    enters the stage of the delivery stage's edge that names the reason
+//    under `x-hive.forge`, under that stage's cap, as blueprint.ts says. A
+//    run is sent back once for a reason at a pull request's head: at the same
+//    head, it waits.
+// 4. Otherwise, with the gate not open, it opens the gate once the checks on
 //    each pull request's newest commit have passed, or no check has shown on
 //    it for NO_CHECKS_MS, as on a repository that runs none: the fold then
 //    reads waiting, so hive waiting lists it and hive answer takes its other
 //    answers.
 //
-// A run whose current entry has an answer that did not go on, as when hive
-// answer or the watch was killed, is left for hive resume, which the pass
-// names. Nothing here merges a pull request: the watch only reads the forge.
+// A run whose current entry has an answer or a send-back that did not go on,
+// as when hive answer or the watch was killed, is left for hive resume,
+// which the pass names. A run that a send-back's hive resume carries on
+// still waits on the forge, as it comes back to its delivery stage. Nothing
+// here merges a pull request: the watch only reads the forge.
 
+import { spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import path from "node:path";
 import { isDelivery } from "./blueprint.ts";
 import { forgeFor } from "./forge/forge.ts";
 import type { Forge, PullAnswer, PullRef, PullSeen } from "./forge/forge.ts";
 import { listed } from "./handoff.ts";
+import type { ForgeEvent } from "./model.ts";
 import { takeAnswer } from "./commands/answer.ts";
-import { isAlive } from "./commands/resume.ts";
+import { isAlive, nextPickup } from "./commands/resume.ts";
+import { thisHive } from "./commands/run.ts";
 import { WAITING_EXIT } from "./run.ts";
 import type { Output } from "./commands/validate.ts";
 import { UnknownRunError, appendEvent, foldRun, listRuns, readEvents, runDir } from "./store/log.ts";
-import type { GateEvent, Pull, RunEvent, RunState, SeenEvent } from "./store/log.ts";
+import type { GateEvent, Pull, RunEvent, RunState, SeenEvent, SendBackEvent, SentBackPull } from "./store/log.ts";
 
 /** How long no check may show on a pull request's newest commit before the watch takes it that the repository runs none. */
 export const NO_CHECKS_MS = 3 * 60 * 1000;
@@ -43,8 +60,8 @@ export const NO_CHECKS_MS = 3 * 60 * 1000;
 /** What a pass did with a run. */
 export interface WatchMove {
   run: string;
-  /** The gate opened, the answer merged or closed recorded, or the run left for hive resume. */
-  kind: "gate" | "merged" | "closed" | "resume";
+  /** The gate opened, the answer merged or closed recorded, the run sent back, or the run left for hive resume. */
+  kind: "gate" | "merged" | "closed" | "sendback" | "resume";
 }
 
 export interface WatchPassResult {
@@ -75,6 +92,8 @@ interface Watched {
 export async function watchPass(home: string, env: NodeJS.ProcessEnv, output: Output, now: () => Date = () => new Date()): Promise<WatchPassResult> {
   const moves: WatchMove[] = [];
   let ok = true;
+  // Whether a run that a send-back's hive resume carries on will come back to wait on the forge.
+  let sentBack = false;
   const watched: Watched[] = [];
   for (const id of listRuns(home)) {
     let events: RunEvent[];
@@ -88,7 +107,11 @@ export async function watchPass(home: string, env: NodeJS.ProcessEnv, output: Ou
       continue;
     }
     const state = foldRun(id, events);
-    if (state === null || state.end !== null || state.checking === null) continue;
+    if (state === null || state.end !== null) continue;
+    if (state.checking === null) {
+      if (carriedOnFromSendBack(events, state)) sentBack = true;
+      continue;
+    }
     if (state.answer !== null) {
       // Carried on by a hive that runs now, the run goes on by itself.
       const pickedUp = events.findLastIndex((event) => event.kind === "resumed") > events.lastIndexOf(state.answer);
@@ -96,6 +119,17 @@ export async function watchPass(home: string, env: NodeJS.ProcessEnv, output: Ou
       output.err(
         `hive: run ${id}: its answer ${state.answer.answer} to the gate ${state.answer.gate} is logged, and it did not go on: pick it up with hive resume ${id}`,
       );
+      moves.push({ run: id, kind: "resume" });
+      continue;
+    }
+    if (state.sendBack !== null) {
+      // The send-back's hive resume carries the run on by itself.
+      const pickedUp = events.findLastIndex((event) => event.kind === "resumed") > events.lastIndexOf(state.sendBack);
+      if (pickedUp && state.pid !== null && isAlive(state.pid)) {
+        sentBack = true;
+        continue;
+      }
+      output.err(`hive: run ${id}: it was sent back on ${state.sendBack.reason}, and did not go on: pick it up with hive resume ${id}`);
       moves.push({ run: id, kind: "resume" });
       continue;
     }
@@ -107,7 +141,7 @@ export async function watchPass(home: string, env: NodeJS.ProcessEnv, output: Ou
     }
     watched.push({ id, state, events, stage: state.checking.stage, pulls: state.checking.pulls, forge });
   }
-  if (watched.length === 0) return { moves, waiting: false, ok };
+  if (watched.length === 0) return { moves, waiting: sentBack, ok };
 
   // Signed out, the pass changes nothing.
   const forge = watched[0]!.forge;
@@ -121,7 +155,7 @@ export async function watchPass(home: string, env: NodeJS.ProcessEnv, output: Ou
     return { moves, waiting: true, ok: false };
   }
 
-  let waiting = false;
+  let waiting = sentBack;
   let from = 0;
   for (const run of watched) {
     const answers = asked.answers.slice(from, from + run.pulls.length);
@@ -200,6 +234,24 @@ async function watchRun(
     return { kind: answer, waits: taken.code === WAITING_EXIT };
   }
 
+  const sent = sendBackOf(run, seen);
+  if (sent !== null) {
+    const event: SendBackEvent = { kind: "sendback", at: now.toISOString(), stage: run.stage, reason: sent.reason, pulls: sent.pulls };
+    appendEvent(dir, event);
+    const what =
+      sent.reason === "conflict"
+        ? `${listed(sent.pulls.map((pull) => pull.url))} in conflict with its default branch`
+        : `a check fail on ${listed(sent.pulls.map((pull) => pull.url))}`;
+    output.err(`hive: run ${run.id}: hive watch saw ${what}, so it sends the run back`);
+    const started = resumeDetached(home, run.id, [...run.events, event], env);
+    if (!started.ok) {
+      output.err(`hive: run ${run.id}: hive resume could not be started: ${started.message}: pick it up with hive resume ${run.id}`);
+      return { kind: "resume", waits: true };
+    }
+    output.err(`hive: run ${run.id}: hive resume carries it on, pid ${started.pid}, with its output in ${started.log}`);
+    return { kind: "sendback", waits: true };
+  }
+
   if (!open && seen.every((pull) => pull.checks === "passed" || noChecksFor(seens, pull, now))) {
     openGate();
     output.err(`hive: run ${run.id}: the checks of its pull requests passed, so it waits at the gate ${name} of the stage ${run.stage} to be merged`);
@@ -222,4 +274,78 @@ function noChecksFor(seens: SeenEvent[], pull: PullSeen, now: Date): boolean {
     else since = null;
   }
   return since !== null && now.getTime() - Date.parse(since) >= NO_CHECKS_MS;
+}
+
+/**
+ * What the watch sends the run back on, from what it sees, or `null`: the
+ * pull requests open in conflict with their default branch, else those whose
+ * checks failed, once none still runs, with each failed check's log, leaving
+ * out each one the run was sent back for already, for the same reason, at
+ * the same head.
+ */
+function sendBackOf(run: Watched, seen: PullSeen[]): { reason: ForgeEvent; pulls: SentBackPull[] } | null {
+  const before = run.events.filter((event): event is SendBackEvent => event.kind === "sendback");
+  const fresh = (reason: ForgeEvent, pull: PullSeen) =>
+    !before.some((event) => event.reason === reason && event.pulls.some((sent) => sent.url === pull.url && sent.head === pull.head));
+  const pick = (reason: ForgeEvent, holds: (pull: PullSeen) => boolean) =>
+    seen.flatMap((pull, i) => (pull.state === "open" && holds(pull) && fresh(reason, pull) ? [{ pull, ref: run.pulls[i]! }] : []));
+  const conflicts = pick("conflict", (pull) => pull.conflict === true);
+  if (conflicts.length > 0) {
+    return { reason: "conflict", pulls: conflicts.map(({ pull, ref }) => ({ owner: ref.owner, name: ref.name, url: pull.url, head: pull.head, failed: [] })) };
+  }
+  const failed = pick("check-failed", (pull) => pull.checks === "failed");
+  if (failed.length === 0) return null;
+  return {
+    reason: "check-failed",
+    pulls: failed.map(({ pull, ref }) => ({
+      owner: ref.owner,
+      name: ref.name,
+      url: pull.url,
+      head: pull.head,
+      failed: run.forge.failedLogs({ owner: ref.owner, name: ref.name, number: ref.number }, pull.failed ?? []),
+    })),
+  };
+}
+
+/**
+ * Starts `hive resume <run>` in a process of its own, which outlives the
+ * watch, with its output in runs/<run>/resume.<n>.log, where <n> is the
+ * pickup it claims. Gives its pid and that file, or why it could not start.
+ */
+function resumeDetached(
+  home: string,
+  id: string,
+  events: RunEvent[],
+  env: NodeJS.ProcessEnv,
+): { ok: true; pid: number; log: string } | { ok: false; message: string } {
+  const log = path.join(runDir(home, id), `resume.${nextPickup(events)}.log`);
+  const [command, ...args] = thisHive();
+  let fd: number;
+  try {
+    fd = openSync(log, "a");
+  } catch (error) {
+    return { ok: false, message: `${log} could not be opened: ${(error as Error).message}` };
+  }
+  try {
+    const child = spawn(command!, [...args, "resume", id], { detached: true, stdio: ["ignore", fd, fd], env: { ...env, HIVE_HOME: home } });
+    // A spawn that fails says so on its own: the run is left for hive resume, which the next pass names.
+    child.on("error", () => {});
+    child.unref();
+    if (child.pid === undefined) return { ok: false, message: `${command} did not start` };
+    return { ok: true, pid: child.pid, log };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Whether a run that is in none of its delivery stage's entries is carried on
+ * by the hive resume a send-back started, which still runs: it comes back to
+ * wait on the forge.
+ */
+function carriedOnFromSendBack(events: RunEvent[], state: RunState): boolean {
+  const sent = events.findLastIndex((event) => event.kind === "sendback");
+  if (sent === -1) return false;
+  const resumed = events.findLastIndex((event) => event.kind === "resumed");
+  return resumed > sent && state.pid !== null && isAlive(state.pid);
 }

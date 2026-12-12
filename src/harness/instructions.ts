@@ -12,11 +12,13 @@
 // inputs, the ask and what the run's stages have handed off. When the run
 // comes back to the foreman, its session is told first what those children
 // handed off. A stage the run enters on a human's answers to gates is told
-// each answer and what the human said, whoever runs it.
+// each answer and what the human said, whoever runs it. A stage hive watch
+// sends the run back to, on a failed check or a conflict, is told what
+// failed, or which files conflict.
 
 import { NO_GATES, answerOnlyEdges, declaresOutputs, stageTargets, whenGates } from "../handoff.ts";
 import type { BlueprintStage } from "../model.ts";
-import type { AnswerEvent, HandoffEvent } from "../store/log.ts";
+import type { AnswerEvent, HandoffEvent, SendBackEvent } from "../store/log.ts";
 
 /** The command, as the session's Bash tool may run it. */
 export const HANDOFF_TOOL = "Bash(hive handoff:*)";
@@ -183,6 +185,61 @@ export function answerPart(answers: readonly AnswerEvent[]): string {
     return `The human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which ${what}. ${said}`;
   });
   return `## The human's ${answers.length === 1 ? "answer" : "answers"}\n\n${lines.join("\n")}`;
+}
+
+/** The files in conflict in one repository's worktree, from the run's work folder, as `acme/shop/footer.html`. */
+export interface Conflicted {
+  repo: string;
+  files: string[];
+}
+
+/**
+ * What a stage hive watch sent the run back to is told: for a failed check,
+ * each pull request's failed checks, with each one's name, link and the end
+ * of its log; for a conflict, the pull requests, the files in conflict, that
+ * the merge of the default branch is under way, and to settle its markers and
+ * leave it uncommitted.
+ */
+export function forgePart(sendBack: SendBackEvent, conflicted: readonly Conflicted[] = []): string {
+  const at = (pull: SendBackEvent["pulls"][number]) => `${pull.url}, at ${pull.head.slice(0, 7)}`;
+  if (sendBack.reason === "check-failed") {
+    const pulls = sendBack.pulls.map((pull) => {
+      const checks =
+        pull.failed.length === 0
+          ? ["GitHub shows its checks failed, and named no check hive can read: its page says more."]
+          : pull.failed.map((check) => `### ${check.name}\n\n${check.url}\n\nThe end of its log:\n\n\`\`\`\n${check.log}\n\`\`\``);
+      return [`## ${at(pull)}`, ...checks].join("\n\n");
+    });
+    return `# Sent back from the stage ${sendBack.stage}: a check failed
+
+hive watch saw a check fail on ${sendBack.pulls.length === 1 ? "a pull request" : "pull requests"} this run put up at the stage
+${sendBack.stage}, so the run is back here to fix it. Fix what made each check
+below fail, then hand the stage off: when the run comes back to the stage
+${sendBack.stage}, hive puts the fix up on the same branch and pull request.
+
+${pulls.join("\n\n")}`;
+  }
+  const files = conflicted.flatMap((repo) => repo.files.map((file) => `- ${repo.repo}/${file}`));
+  const settle =
+    files.length === 0
+      ? "The merge went through with no file in conflict, so there is nothing to settle."
+      : `The merge stopped on conflicts in these files, from this session's folder:
+
+${files.join("\n")}
+
+Settle each one by editing it: keep what the run's change does and what the
+default branch has done since, and take out every conflict marker.`;
+  return `# Sent back from the stage ${sendBack.stage}: a conflict
+
+hive watch saw ${sendBack.pulls.length === 1 ? "a pull request" : "pull requests"} this run put up at the stage ${sendBack.stage} in
+conflict with its default branch: ${sendBack.pulls.map(at).join("; ")}. hive has
+started a merge of the default branch into the worktree, and left it under
+way. ${settle}
+
+Leave the merge as it is, uncommitted, and run no git command that changes
+it: when the run comes back to the stage ${sendBack.stage}, hive's next commit
+there concludes the merge, and puts it up on the same branch and pull request,
+with no rebase and no forced push.`;
 }
 
 /** The ask, as the first message a session gets in a run gives it. */

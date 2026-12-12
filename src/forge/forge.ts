@@ -2,7 +2,9 @@
 // stage puts each changed repository's branch up on the forge its OFS
 // `codeForge` names, through the back end forgeFor gives. GitHub is the one
 // back end so far, run with `gh` (github.ts). hive watch asks it, in one
-// call, what became of the pull requests of every run that waits on it.
+// call, what became of the pull requests of every run that waits on it, and
+// for a check that failed, the end of its log, which the stage the run is
+// sent back to is given.
 
 import { github } from "./github.ts";
 
@@ -37,6 +39,28 @@ export interface PullRef {
  */
 export type ChecksSeen = "passed" | "running" | "failed" | "none";
 
+/** A check that failed on a pull request's newest commit, the newest run of it. */
+export interface FailedCheck {
+  name: string;
+  /** Its page on the forge. */
+  url: string;
+  /** For a check run of GitHub Actions, its job's id, whose log the forge's tool gives, or `null`. */
+  job: number | null;
+  /** For a check run of another app, its id, whose title and summary the forge gives, or `null`, as for a commit status. */
+  checkRun: number | null;
+}
+
+/** A failed check with the end of its log, as failedLogs gives it. */
+export interface FailedLog {
+  name: string;
+  url: string;
+  /** The last LOG_LINES lines of its log, or what the forge says of it, or why hive could not read it. */
+  log: string;
+}
+
+/** How many lines of a failed check's log the stage the run is sent back to is given: the last ones. */
+export const LOG_LINES = 200;
+
 /** What the forge shows of a pull request. */
 export interface PullSeen {
   url: string;
@@ -44,6 +68,16 @@ export interface PullSeen {
   /** The commit at its head. */
   head: string;
   checks: ChecksSeen;
+  /**
+   * Whether it is in conflict with the branch it goes into. Absent in a
+   * `seen` event an earlier hive logged.
+   */
+  conflict?: boolean;
+  /**
+   * When its checks failed, each check that failed, else `[]`. Absent in a
+   * `seen` event an earlier hive logged.
+   */
+  failed?: FailedCheck[];
 }
 
 /** What the forge showed of one pull request, or why it could not say. */
@@ -66,6 +100,17 @@ export interface Forge {
    * one's alone. Fails as a whole only when the forge could not be asked.
    */
   pulls(refs: PullRef[]): ForgeResult<{ answers: PullAnswer[] }>;
+  /**
+   * The end of each failed check's log, its last LOG_LINES lines, in the
+   * order given. A log the forge could not give says why in its place, so
+   * that this never fails.
+   */
+  failedLogs(ref: PullRef, checks: FailedCheck[]): FailedLog[];
+}
+
+/** The last LOG_LINES lines of a log, without the blank lines at its end. */
+export function logTail(log: string): string {
+  return log.replace(/\s+$/, "").split("\n").slice(-LOG_LINES).join("\n");
 }
 
 /** The back end for the forge a repository's `codeForge` names, or `null` when hive has none for it. */

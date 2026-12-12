@@ -6,8 +6,8 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import type { PullSeen } from "../forge/forge.ts";
-import type { ResolvedFactory } from "../model.ts";
+import type { FailedLog, PullSeen } from "../forge/forge.ts";
+import type { ForgeEvent, ResolvedFactory } from "../model.ts";
 
 /** A repository the run prepares, as the run found it when it started. */
 export interface RunRepository {
@@ -196,6 +196,33 @@ export interface SeenEvent {
   pulls: PullSeen[];
 }
 
+/** A pull request a send-back names: one in conflict, or one whose checks failed. */
+export interface SentBackPull {
+  owner: string;
+  name: string;
+  url: string;
+  /** The commit at its head, for which the run is sent back once for the reason. */
+  head: string;
+  /** For check-failed, each check that failed, with the end of its log; `[]` for a conflict. */
+  failed: FailedLog[];
+}
+
+/**
+ * hive watch sending a run back from its delivery stage, on a failed check
+ * or a conflict, to the stage the edge that names it under `x-hive.forge`
+ * goes to, which hive resume then enters. Logged in the delivery stage's
+ * entry.
+ */
+export interface SendBackEvent {
+  kind: "sendback";
+  at: string;
+  /** The delivery stage. */
+  stage: string;
+  reason: ForgeEvent;
+  /** The pull requests in conflict, or whose checks failed, in the order the stage's `pulls` event gives them. */
+  pulls: SentBackPull[];
+}
+
 /**
  * The run's end, which only hive run logs, or what carries a run on, as hive
  * resume, hive answer and hive watch: an agent never moves a run on its own
@@ -225,6 +252,7 @@ export type RunEvent =
   | AnswerEvent
   | PullsEvent
   | SeenEvent
+  | SendBackEvent
   | EndEvent;
 
 /** A run's state, folded from its events. */
@@ -264,6 +292,12 @@ export interface RunState {
   answers: AnswerEvent[];
   /** The last answer to a gate of the current entry, or `null` when there is none yet. */
   answer: AnswerEvent | null;
+  /**
+   * hive watch's send-back in the current entry, a delivery stage's, which
+   * hive resume takes, or `null`. Once the run enters the stage it is sent
+   * back to, it is no longer the current entry's.
+   */
+  sendBack: SendBackEvent | null;
   end: EndEvent | null;
 }
 
@@ -376,7 +410,10 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
   const answers = entry.filter((event): event is AnswerEvent => event.kind === "answer");
   const asked = entry.findLastIndex((event) => event.kind === "gate");
   const gate = asked === -1 ? null : (entry[asked] as GateEvent);
-  const answered = gate !== null && entry.slice(asked + 1).some((event) => event.kind === "answer" && event.gate === gate.gate);
+  const sendBack = entry.findLast((event): event is SendBackEvent => event.kind === "sendback") ?? null;
+  // A send-back after a delivery stage's gate opened, as on a conflict once its checks passed, takes the run on from it.
+  const answered =
+    gate !== null && entry.slice(asked + 1).some((event) => (event.kind === "answer" && event.gate === gate.gate) || event.kind === "sendback");
   const waiting = gate !== null && !answered && end === null ? { stage: gate.stage, gate: gate.gate } : null;
   const answer = answers.at(-1) ?? null;
   // A delivery stage's pull requests, once logged in the current entry, are what the run waits on until it ends.
@@ -399,6 +436,7 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
     checking,
     answers,
     answer,
+    sendBack,
     end,
   };
 }

@@ -9,9 +9,17 @@
 // in them is read as GraphQL. gh prints GitHub's answer even when it names an
 // error for one repository, then exits 1, so the answer is read whatever gh
 // exits with, and an error fails only its own pull request.
+//
+// It reads, too, whether each pull request is in conflict with its base, and
+// each check on its newest commit, the newest run of each by its name, so
+// that a failed check is named, with its link, only once none still runs. A
+// failed job of GitHub Actions has its log read with `gh run view --job
+// <id> --log-failed`, and another app's check run its title and summary,
+// with `gh api`.
 
 import { spawnSync } from "node:child_process";
-import type { ChecksSeen, Forge, ForgeResult, PullAnswer, PullRef, PullRequest, PullSeen } from "./forge.ts";
+import { logTail } from "./forge.ts";
+import type { ChecksSeen, FailedCheck, FailedLog, Forge, ForgeResult, PullAnswer, PullRef, PullRequest, PullSeen } from "./forge.ts";
 
 /** The command to run: HIVE_GH, or `gh`. */
 export function ghCommand(env: NodeJS.ProcessEnv): string {
@@ -22,8 +30,15 @@ export function ghCommand(env: NodeJS.ProcessEnv): string {
 /** How many pull requests one GraphQL call asks about. */
 export const PULLS_PER_CALL = 100;
 
-/** The fields asked of each pull request. */
-const PULL_FIELDS = "url state headRefOid statusCheckRollup { state }";
+/** How many of the checks on a pull request's newest commit are asked about: the last ones. */
+export const CHECKS_PER_PULL = 100;
+
+/** The fields asked of each pull request: its state, its head, whether it is in conflict, and its checks. */
+const PULL_FIELDS =
+  "url state headRefOid mergeable statusCheckRollup { state " +
+  `contexts(last: ${CHECKS_PER_PULL}) { nodes { __typename ` +
+  "... on CheckRun { databaseId name status conclusion detailsUrl checkSuite { app { slug } } } " +
+  "... on StatusContext { context state targetUrl } } } }";
 
 /** The query that asks about `count` pull requests, aliased p0, p1 and so on, each from its variables o<i>, n<i> and p<i>. */
 export function pullsQuery(count: number): string {
@@ -49,6 +64,60 @@ export function checksOf(rollup: unknown): ChecksSeen {
   if (state === "SUCCESS") return "passed";
   if (state === "FAILURE" || state === "ERROR") return "failed";
   return "running";
+}
+
+/** The conclusions of a check run that GitHub counts as failed. */
+const FAILED_CONCLUSIONS = ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"];
+
+/** A check on a pull request's newest commit, as hive reads it: whether it still runs, and when it failed, what it is. */
+interface CheckSeen {
+  key: string;
+  /** Its id, which orders runs of the same check: the newest has the greatest. `-1` for a commit status, which GitHub gives once. */
+  order: number;
+  running: boolean;
+  failed: FailedCheck | null;
+}
+
+/** What a node of a statusCheckRollup's contexts says of its check, or `null` for one hive can't read. */
+function checkOf(node: unknown): CheckSeen | null {
+  if (node === null || typeof node !== "object") return null;
+  const n = node as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === "string" ? value : "");
+  if (n.__typename === "CheckRun") {
+    const id = typeof n.databaseId === "number" ? n.databaseId : null;
+    const app = text(((n.checkSuite as { app?: { slug?: unknown } } | null)?.app)?.slug);
+    const failed = FAILED_CONCLUSIONS.includes(text(n.conclusion));
+    return {
+      key: `run ${app} ${text(n.name)}`,
+      order: id ?? -1,
+      running: n.status !== "COMPLETED",
+      failed: failed
+        ? { name: text(n.name), url: text(n.detailsUrl), job: app === "github-actions" ? id : null, checkRun: app === "github-actions" ? null : id }
+        : null,
+    };
+  }
+  if (n.__typename === "StatusContext") {
+    const state = text(n.state);
+    return {
+      key: `status ${text(n.context)}`,
+      order: -1,
+      running: state === "PENDING" || state === "EXPECTED",
+      failed: state === "FAILURE" || state === "ERROR" ? { name: text(n.context), url: text(n.targetUrl), job: null, checkRun: null } : null,
+    };
+  }
+  return null;
+}
+
+/** The newest run of each check a statusCheckRollup's contexts give, in the order GitHub gives them. */
+function newestChecks(rollup: unknown): CheckSeen[] {
+  const nodes = (rollup as { contexts?: { nodes?: unknown } } | null | undefined)?.contexts?.nodes;
+  const newest = new Map<string, CheckSeen>();
+  for (const check of (Array.isArray(nodes) ? nodes : []).map(checkOf)) {
+    if (check === null) continue;
+    const had = newest.get(check.key);
+    if (had === undefined || check.order >= had.order) newest.set(check.key, check);
+  }
+  return [...newest.values()];
 }
 
 interface GraphqlError {
@@ -88,13 +157,19 @@ export function readPulls(stdout: string, count: number): PullAnswer[] | null {
       answers.push({ ok: false, message: typeof said === "string" ? said : "GitHub gave no answer for it" });
       continue;
     }
+    // A failed check reads as running while another still runs, so that the run is sent back only once each has ended.
+    const checks = newestChecks(pull.statusCheckRollup);
+    let seen = unchecked ? "running" : checksOf(pull.statusCheckRollup);
+    if (seen === "failed" && checks.some((check) => check.running)) seen = "running";
     answers.push({
       ok: true,
       seen: {
         url: String(pull.url),
         state,
         head: typeof pull.headRefOid === "string" ? pull.headRefOid : "",
-        checks: unchecked ? "running" : checksOf(pull.statusCheckRollup),
+        checks: seen,
+        conflict: pull.mergeable === "CONFLICTING",
+        failed: seen === "failed" ? checks.flatMap((check) => (check.failed === null ? [] : [check.failed])) : [],
       },
     });
   }
@@ -106,7 +181,8 @@ export function github(env: NodeJS.ProcessEnv): Forge {
   const command = ghCommand(env);
   const quiet = { ...env, GH_PROMPT_DISABLED: "1" };
   const gh = (args: string[], cwd?: string): ForgeResult<{ stdout: string }> => {
-    const result = spawnSync(command, args, { encoding: "utf8", env: quiet, cwd });
+    // A failed job's log can run to megabytes, before it is cut to its end.
+    const result = spawnSync(command, args, { encoding: "utf8", env: quiet, cwd, maxBuffer: 64 * 1024 * 1024 });
     const shown = `${command} ${args.join(" ")}`;
     if (result.error !== undefined) return { ok: false, message: `could not run ${shown}: ${result.error.message}` };
     if (result.status !== 0) {
@@ -170,6 +246,21 @@ export function github(env: NodeJS.ProcessEnv): Forge {
         answers.push(...read);
       }
       return { ok: true, answers };
+    },
+    failedLogs(ref: PullRef, checks: FailedCheck[]) {
+      const repo = `${ref.owner}/${ref.name}`;
+      return checks.map((check): FailedLog => {
+        let read: ForgeResult<{ stdout: string }>;
+        if (check.job !== null) {
+          read = gh(["run", "view", "--job", String(check.job), "--log-failed", "--repo", repo]);
+        } else if (check.checkRun !== null) {
+          read = gh(["api", `repos/${repo}/check-runs/${check.checkRun}`, "--jq", '[.output.title // "", .output.summary // ""] | join("\n\n")']);
+        } else {
+          read = { ok: false, message: "it is a commit status, which keeps no log hive can read: its link says more" };
+        }
+        const log = read.ok ? logTail(read.stdout) : `hive could not read its log: ${read.message}`;
+        return { name: check.name, url: check.url, log: log === "" ? "Its log is empty." : log };
+      });
     },
   };
 }

@@ -663,11 +663,10 @@ them, beside the runs that wait at a gate:
 do `hive answer`, as its gate is not open yet, and `hive handoff`, as hive
 runs the stage itself. `hive watch` watches the checks and the merge, as
 [Watch the pull requests](#watch-the-pull-requests) says: it opens the gate
-once the checks pass, and ends the run on a merge or a close. Hive does not
-take the forge's edges yet: a failed check or a conflict leaves the run
-waiting. A run picked up at the stage before its pull requests were logged,
-as when `hive run` was killed there, delivers again, which is safe to
-repeat.
+once the checks pass, sends the run back on a failed check or a conflict,
+and ends the run on a merge or a close. A run picked up at the stage before
+its pull requests were logged, as when `hive run` was killed there, delivers
+again, which is safe to repeat.
 
 ## Watch the pull requests
 
@@ -685,9 +684,11 @@ what carries it on.
 Each pass asks GitHub about all the pull requests in one `gh api graphql`
 call, up to 100 to a call, with each one's owner, name and number passed as
 variables of the query. It reads each one's state, the commit at its head,
-and what the checks on that commit came to, from its `statusCheckRollup`,
-which counts only the newest run of each check: passed, running, failed, or
-none. GitHub's error for one pull request, as for a repository it can't
+whether it is in conflict with its default branch (`mergeable`), and what
+the checks on that commit came to, from its `statusCheckRollup`, which
+counts only the newest run of each check: passed, running, failed, or none.
+Failed is read as running while any check still runs, and names each check
+that failed, with its link. GitHub's error for one pull request, as for a repository it can't
 find, is that one's alone, and its run is asked about again at the next
 pass. In each run's log, it logs what it saw as a `seen` event, only when
 that differs from what it saw last in the stage's current entry. Then, for
@@ -700,7 +701,10 @@ each run:
    which the run may come back to wait on GitHub again.
 2. When every pull request was merged, it records the answer `merged`,
    which ends the run as done.
-3. Otherwise, once every check on each pull request's newest commit has
+3. Otherwise, when a pull request is in conflict with its default branch,
+   or its checks failed once none still runs, it sends the run back, as
+   [A failed check or a conflict](#a-failed-check-or-a-conflict) says.
+4. Otherwise, once every check on each pull request's newest commit has
    passed, or no check has shown on it for 3 minutes, as on a repository
    that runs none, it opens the stage's gate.
 
@@ -740,7 +744,8 @@ hive: run 20261211T055237Z-a1b2 done: the human answered the gate merge of the s
 
 A run whose answer is logged but did not go on, as when the watch was
 killed, it names, for `hive resume`, which carries it on from the answer,
-and ends it done on `merged`. `hive watch` refuses, and changes nothing,
+and ends it done on `merged`, and so it does a run whose send-back did not
+go on. `hive watch` refuses, and changes nothing,
 when it is run from inside a run's session, where `HIVE_RUN` is set, and a
 session may not run it, as it may not run `hive answer`. When `gh` is not
 signed in, it says so, says to run `gh auth login`, and changes nothing. It
@@ -749,6 +754,50 @@ run's log.
 
 Keeping `hive watch` running across restarts, or starting it at login, is
 not hive's yet: run it when a run waits.
+
+### A failed check or a conflict
+
+The delivery stage names the stage that fixes what the forge says of its
+pull requests, on an edge marked under `x-hive: forge`, as `examples/sdlc`
+sends both back to build:
+
+```yaml
+- stage: build
+  when: A check failed on a pull request, or it conflicts with its default branch.
+  x-hive: { forge: [check-failed, conflict] }
+```
+
+When `hive watch` sees a pull request in conflict with its default branch,
+or a failed check on its newest commit once no check there still runs, the
+conflict first, it sends the run back:
+
+1. It logs a `sendback` event. For a failed check, it holds each failed
+   check's name, its link and the last 200 lines of its log: `gh run view
+   --job <id> --log-failed` for a job of GitHub Actions, or the check run's
+   title and summary for another app's.
+2. It starts `hive resume <run>` in a process of its own, with its output
+   in `runs/<run>/resume.<n>.log`, and goes on to the other runs in the same
+   pass, so that one run's session never holds the others up.
+3. `hive resume` enters the stage the edge names. The entry counts against
+   that stage's cap, as any entry does, and a run past it ends failed,
+   naming the stage. The stage's message says what failed: each check's
+   name, link and log tail, or for a conflict, the files in conflict.
+4. For a conflict, hive first fetches the default branch and runs `git merge
+   --no-commit` of it in the worktree, so that the session settles the
+   conflict markers by editing the files, with no git of its own. When the
+   run comes back to the delivery stage, its next commit concludes the
+   merge, and goes up on the same branch and pull request, with no rebase
+   and no forced push.
+
+A run is sent back once for a reason at a pull request's head: when the same
+head still fails, the run waits, and `hive log` shows the send-back:
+
+```
+2026-12-11T07:02:31.884Z  sendback  check-failed at deliver: https://github.com/johngaynor/hive-ai/pull/31 at 4f2a9c1, failed tests https://github.com/johngaynor/hive-ai/actions/runs/7/job/11
+```
+
+A pull request that is only behind its default branch, with no conflict, is
+not sent back.
 
 ## Let a session run commands
 

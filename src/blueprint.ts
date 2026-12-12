@@ -47,22 +47,31 @@
 // unless an answer to its gate is logged: then it takes that answer's edge,
 // to end, or to a stage it enters, as when changes sends it back to build,
 // whose hand-off brings it back here to deliver again, on the same branch and
-// pull request.
+// pull request. One picked up with hive watch's send-back logged, on a failed
+// check or a conflict, enters the stage of the edge that names it under
+// `x-hive.forge`, checked against that stage's cap as any entry is, and that
+// stage is told what failed. For a conflict, hive first merges the default
+// branch into each worktree in conflict, never rebasing, and leaves the merge
+// under way, for the session to settle by editing files and for this stage's
+// next commit to conclude.
 
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { deliverStage } from "./deliver.ts";
 import { answerEndReason, answersInto, nextGate, takenEdge } from "./gates.ts";
 import { NO_GATES, listed, namedGates, whenGates } from "./handoff.ts";
 import { startSession } from "./harness/claude-code.ts";
 import type { SessionExit, SessionId, SessionSpec } from "./harness/claude-code.ts";
-import { answerPart, askPart, catchUpPart, childMessage, stagePart } from "./harness/instructions.ts";
+import { answerPart, askPart, catchUpPart, childMessage, forgePart, stagePart } from "./harness/instructions.ts";
+import type { Conflicted } from "./harness/instructions.ts";
 import { DEFAULT_HARNESS } from "./loader/resolve.ts";
-import type { BlueprintScope, BlueprintStage, ResolvedWorker } from "./model.ts";
+import type { BlueprintScope, BlueprintStage, ForgeEvent, ResolvedWorker } from "./model.ts";
+import { mergeBase } from "./runner/worktree.ts";
 import { watchSession } from "./run.ts";
 import type { Ending } from "./run.ts";
 import type { Output } from "./commands/validate.ts";
 import { appendEvent, foldRun, readEvents } from "./store/log.ts";
-import type { HandoffEvent, RunEvent, RunState } from "./store/log.ts";
+import type { HandoffEvent, RunEvent, RunState, SendBackEvent } from "./store/log.ts";
 
 /** Where the next stage of a hand-off of `done` is `end`, the run ends. */
 const END = "end";
@@ -157,6 +166,11 @@ export const DELIVERY_ANSWERS = ["merged", "closed"];
 
 /** What the forge may say of a delivery stage's pull requests, each of which takes one edge. */
 const FORGE_EVENTS = ["check-failed", "conflict"] as const;
+
+/** The stage a delivery stage's edge taken on what the forge says goes to, or `null` when no edge names it. */
+export function forgeEdge(stage: BlueprintStage, event: ForgeEvent): string | null {
+  return stage.to.find((edge) => (edge.forge ?? []).includes(event))?.stage ?? null;
+}
 
 /**
  * Why hive can't run a delivery stage, which has no hand-off to go on from,
@@ -254,7 +268,9 @@ const NO_SESSION: SessionExit = { code: null, signal: null, error: null, passed:
  * with no session, and why the run ends failed there as `failure`, or as
  * `done` for merged at a delivery stage, or, at a delivery stage, with no
  * session, with the pull requests it opened, which it logs, as `checks`, or
- * why it could not as `failure`. Neither the run's end,
+ * why it could not as `failure`. A run picked up on hive watch's send-back
+ * that may not enter the stage, as at its cap, or whose merge of the default
+ * branch failed, ends failed, with why as `failure`. Neither the run's end,
  * nor its stop, nor its gate is logged here.
  */
 export async function runStages(r: StagesRun): Promise<Ending> {
@@ -268,6 +284,8 @@ export async function runStages(r: StagesRun): Promise<Ending> {
   let name: string;
   // Whether the session goes on in the stage it was in, rather than entering a stage.
   let pickedUp = false;
+  // hive watch's send-back the run was picked up on, which the stage it enters is told.
+  let sentBack: SendBackEvent | null = null;
   const delivery = from?.stage == null ? undefined : r.blueprint.stages[from.stage];
   if (from === undefined || from.stage === null) {
     name = r.first;
@@ -284,6 +302,17 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     name = taken;
     const capped = capReached(r, name);
     if (capped !== null) return { handoff: null, exit: NO_SESSION, failure: capped, fromSession: false };
+  } else if ((from.sendBack ?? null) !== null && delivery !== undefined && isDelivery(delivery)) {
+    // hive watch sent the run back on a failed check or a conflict: the edge that names it, which checkBlueprint
+    // has checked is there, goes to the stage that fixes it, entered as any stage is, under its cap.
+    const taken = forgeEdge(delivery, from.sendBack!.reason);
+    if (taken === null || taken === END) {
+      return { handoff: null, exit: NO_SESSION, failure: `the delivery stage ${delivery.name} has no edge to a stage taken on ${from.sendBack!.reason}`, fromSession: false };
+    }
+    name = taken;
+    const capped = capReached(r, name);
+    if (capped !== null) return { handoff: null, exit: NO_SESSION, failure: capped, fromSession: false };
+    sentBack = from.sendBack;
   } else if (from.handoff !== null) {
     // The stage handed off before the run stopped: make the move it says, as the loop below does,
     // once each gate it opened is answered, or to the stage of the edge an answer takes, which ends the asking.
@@ -317,6 +346,14 @@ export async function runStages(r: StagesRun): Promise<Ending> {
         ? { handoff: null, exit: NO_SESSION, checks: { stage: name, pulls: delivered.pulls } }
         : { handoff: null, exit: NO_SESSION, failure: delivered.reason, fromSession: false };
     }
+    // The stage the run was sent back to is told what failed; for a conflict, once the default branch is merged in.
+    let forge: string[] = [];
+    if (sentBack !== null) {
+      const merged = sentBack.reason === "conflict" ? mergeDefaults(r, from!, sentBack) : { ok: true as const, conflicted: [] };
+      if (!merged.ok) return { handoff: null, exit: NO_SESSION, failure: merged.reason, fromSession: false };
+      forge = [forgePart(sentBack, merged.conflicted)];
+      sentBack = null;
+    }
     const child = stage.worker !== r.foreman;
     const spec = r.spec(stage.worker);
     let message: string;
@@ -325,7 +362,7 @@ export async function runStages(r: StagesRun): Promise<Ending> {
       // A child run is a fresh session, whether the run enters its stage or is picked up in it: one cut off
       // partway has nothing worth carrying on for another worker's fresh context.
       r.output.err(`hive: run ${r.run.id}: the worker ${stage.worker} is at work on the stage ${name}, as a child run, in ${spec.cwd}`);
-      message = childMessage(r.run.id, stage, r.ask, handoffs(events()), answersInto(events()));
+      message = [childMessage(r.run.id, stage, r.ask, handoffs(events()), answersInto(events())), ...forge].join("\n\n");
       id = { id: randomUUID(), resume: false };
     } else {
       r.output.err(`hive: run ${r.run.id}: the foreman ${r.foreman} is at work on the stage ${name} in ${spec.cwd}`);
@@ -339,6 +376,7 @@ export async function runStages(r: StagesRun): Promise<Ending> {
         ...(caughtUp.length > 0 ? [catchUpPart(caughtUp)] : []),
         stagePart(r.run.id, stage),
         ...(answers.length > 0 ? [answerPart(answers)] : []),
+        ...forge,
         // A session that has not started yet is given the ask.
         ...(started ? [] : [askPart(r.ask)]),
       ];
@@ -376,6 +414,24 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     const capped = capReached(r, name);
     if (capped !== null) return { ...ending, failure: capped, fromSession: false };
   }
+}
+
+/**
+ * Merges the default branch into the worktree of each repository whose pull
+ * request a conflict's send-back names, as mergeBase does, and gives the
+ * files in conflict in each, or why it could not.
+ */
+function mergeDefaults(r: StagesRun, from: RunState, sendBack: SendBackEvent): { ok: true; conflicted: Conflicted[] } | { ok: false; reason: string } {
+  const conflicted: Conflicted[] = [];
+  for (const pull of sendBack.pulls) {
+    const key = `${pull.owner}/${pull.name}`;
+    const base = from.start.repositories.find((repo) => repo.owner === pull.owner && repo.name === pull.name)?.base ?? null;
+    if (base === null) return { ok: false, reason: `${key}'s worktree is on no branch cut from its origin's default branch, so hive can't merge it in` };
+    const merged = mergeBase(path.join(r.run.dir, "work", pull.owner, pull.name), base);
+    if (!merged.ok) return { ok: false, reason: `hive could not merge ${key}'s default branch in, for the conflict of ${pull.url}: ${merged.message}` };
+    conflicted.push({ repo: key, files: merged.files });
+  }
+  return { ok: true, conflicted };
 }
 
 /**
