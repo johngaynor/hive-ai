@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { readTree } from "../src/loader/read.ts";
 import { resolve } from "../src/loader/resolve.ts";
-import type { ResolvedFactory, ResolvedWorker } from "../src/model.ts";
+import type { ResolvedFactory, ResolvedScorer, ResolvedWorker } from "../src/model.ts";
 import { runCli, writeTree } from "./helpers.ts";
 import type { TreeFiles } from "./helpers.ts";
 
@@ -325,8 +325,185 @@ blueprint:
         },
       },
     },
+    scorers: {},
+    benchmarks: {},
   } satisfies ResolvedFactory);
 });
+
+/** A commit's full SHA, as a task pins it. */
+const SHA = "f6ce0ad7de6344586a81e022cb64c1229ff657a6";
+
+test("hive resolve prints each scorer, with its target, labels and rubric, and each suite, with its tasks' pins in both forms", (t) => {
+  const root = writeTree(t, {
+    "factory.yaml": `${HEAD}workerDefaults:\n  model: m\n`,
+    "workers/foreman/worker.md": worker(""),
+    "scorers/rigour/scorer.md": `---
+name: Rigour
+workers: [foreman]
+labels:
+  - value: good
+    score: 1
+    description: Checked closely.
+  - value: poor
+    score: 0
+passingScore: 0.5
+samplingRate: 20
+---
+Judge how closely the work was checked.\r
+`,
+    "benchmarks/footer/suite.yaml": `name: Footer
+scopeMode: task
+correctnessScorer:
+  model: judge
+configurations:
+  - name: sonnet
+    workers:
+      - worker: foreman
+        model: sonnet
+  - name: codex
+    workers:
+      - worker: foreman
+        harness:
+          type: codex
+          model: gpt
+          auth: null
+tasks: [two, one]
+`,
+    "benchmarks/footer/tasks/one.yaml": `title: One
+prompt: Add a footer.
+successCriteria: The README ends with a footer.
+tags: [docs]
+startingRepoRefs:
+  - github:acme/shop@${SHA}
+  - codeForge: gitlab
+    owner: acme/team
+    repo: docs
+    ref: ${SHA.toUpperCase()}
+`,
+    "benchmarks/footer/tasks/two.yaml": `title: Two
+prompt: Add a header.
+successCriteria: The README starts with a header.
+startingRepoRefs:
+  - gitlab:acme/team/sub/docs@${SHA}
+`,
+  });
+  const run = runCli(["resolve", root]);
+  assert.equal(run.code, 0, run.stderr);
+  const model = JSON.parse(run.stdout) as ResolvedFactory;
+  assert.deepEqual(model.scorers, {
+    rigour: {
+      slug: "rigour",
+      name: "Rigour",
+      description: null,
+      target: { workers: ["foreman"] },
+      labels: [
+        { value: "good", score: 1, description: "Checked closely." },
+        { value: "poor", score: 0, description: null },
+      ],
+      passingScore: 0.5,
+      samplingRate: 20,
+      model: "",
+      runner: null,
+      secrets: [],
+      mcpServers: {},
+      rubric: "Judge how closely the work was checked.\n",
+    },
+  } satisfies ResolvedFactory["scorers"]);
+  assert.deepEqual(model.benchmarks, {
+    footer: {
+      slug: "footer",
+      name: "Footer",
+      description: null,
+      target: { scopeMode: "task" },
+      correctnessScorer: { model: "judge", runner: null },
+      configurations: [
+        { name: "sonnet", workers: [{ worker: "foreman", model: "sonnet", harness: null }] },
+        { name: "codex", workers: [{ worker: "foreman", model: null, harness: { type: "codex", model: "gpt", auth: null } }] },
+      ],
+      tasks: [
+        {
+          slug: "two",
+          title: "Two",
+          prompt: "Add a header.",
+          successCriteria: "The README starts with a header.",
+          tags: [],
+          startingRepoRefs: [{ codeForge: "gitlab", owner: "acme/team/sub", name: "docs", commit: SHA }],
+        },
+        {
+          slug: "one",
+          title: "One",
+          prompt: "Add a footer.",
+          successCriteria: "The README ends with a footer.",
+          tags: ["docs"],
+          startingRepoRefs: [
+            { codeForge: "github", owner: "acme", name: "shop", commit: SHA },
+            { codeForge: "gitlab", owner: "acme/team", name: "docs", commit: SHA.toUpperCase() },
+          ],
+        },
+      ],
+    },
+  } satisfies ResolvedFactory["benchmarks"]);
+});
+
+/** scorerDefaults with every setting, beside workerDefaults with a model a scorer must not take. */
+const SCORER_DEFAULTS = `workerDefaults:
+  model: worker-model
+scorerDefaults:
+  model: judge
+  runner: local
+  secrets: [A]
+  mcpServers:
+    docs:
+      url: https://docs.example.com/mcp
+`;
+
+/** A scorer's scorer.md, with more frontmatter from a row. */
+function scorer(frontmatter: string): string {
+  return `---\nname: Rigour\nscopeMode: task\nlabels:\n  - value: good\n    score: 1\n  - value: poor\n    score: 0\npassingScore: 0.5\n${frontmatter}---\nJudge it.\n`;
+}
+
+const scorerInheritance: { name: string; defaults: string; frontmatter: string; scorer: Partial<ResolvedScorer> }[] = [
+  {
+    name: "an omitted field inherits from scorerDefaults",
+    defaults: SCORER_DEFAULTS,
+    frontmatter: "",
+    scorer: { model: "judge", runner: "local", secrets: ["A"], mcpServers: { docs: { url: "https://docs.example.com/mcp" } } },
+  },
+  {
+    name: "no model is taken from workerDefaults, so one set at neither level is empty",
+    defaults: DEFAULTS_MODEL,
+    frontmatter: "",
+    scorer: { model: "", runner: null, secrets: [], mcpServers: {}, samplingRate: 100 },
+  },
+  {
+    name: "a value set on the scorer overrides",
+    defaults: SCORER_DEFAULTS,
+    frontmatter: "model: sonnet\nrunner: remote\nsecrets: [B]\nmcpServers:\n  tools:\n    command: tools\n",
+    scorer: { model: "sonnet", runner: "remote", secrets: ["B"], mcpServers: { tools: { command: "tools" } } },
+  },
+  { name: "runner: null inherits", defaults: SCORER_DEFAULTS, frontmatter: "runner: null\n", scorer: { runner: "local" } },
+  {
+    name: "secrets: [] and mcpServers: {} clear",
+    defaults: SCORER_DEFAULTS,
+    frontmatter: "secrets: []\nmcpServers: {}\n",
+    scorer: { secrets: [], mcpServers: {} },
+  },
+];
+
+for (const row of scorerInheritance) {
+  test(`resolve a scorer: ${row.name}`, (t) => {
+    const model = resolveFiles(t, {
+      "factory.yaml": factory(row.defaults),
+      "workers/foreman/worker.md": worker(""),
+      "scorers/rigour/scorer.md": scorer(row.frontmatter),
+      "runners/local.yaml": "type: local\n",
+      "runners/remote.yaml": "type: local\n",
+    });
+    const resolved = model.scorers.rigour!;
+    const picked = Object.fromEntries(Object.keys(row.scorer).map((key) => [key, resolved[key as keyof ResolvedScorer]]));
+    assert.deepEqual(picked, row.scorer);
+  });
+}
 
 /** A blueprint of a stage, a, and a nested scope, b, with a stage, inner, each with the x-hive `caps` gives it. */
 function cappedBlueprint(caps: { blueprint?: string; a?: string; inner?: string }): string {

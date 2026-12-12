@@ -15,6 +15,15 @@
 // - networkPolicy has no place in workerDefaults: a worker inherits the
 //   top-level networkPolicy of factory.yaml.
 //
+// Each scorer's settings cascade from scorerDefaults to the scorer, SPEC §4's
+// second chain, by the same rules: an omitted field inherits, and so does
+// `runner: null`; secrets and mcpServers replace the inherited ones whole.
+// A scorer never takes a model from workerDefaults: one set at neither level
+// is "", which leaves it to Claude Code, as it does for a worker.
+//
+// Scorers and suites are keyed by their folder's name, their slug, which is
+// a stable path; each keeps its name, which is its identity in OFS.
+//
 // Each record of the model, such as workers by name, is made with
 // Object.fromEntries, which defines every name as the record's own property,
 // so that a name the tree gives, such as __proto__, is kept as an entry rather
@@ -40,10 +49,16 @@ import type {
   HarnessAuth,
   McpServer,
   NetworkPolicy,
+  RepoPin,
   Repository,
   RequiredRepo,
   ResolvedFactory,
+  ResolvedScorer,
+  ResolvedSuite,
   ResolvedWorker,
+  ScorerTarget,
+  SuiteTarget,
+  WorkerOverride,
 } from "../model.ts";
 
 /** The harness `model: <id>` selects. */
@@ -51,6 +66,9 @@ export const DEFAULT_HARNESS = "claude-code";
 
 /** How many times a run may enter a stage, when neither the stage nor the blueprint sets `x-hive.maxEntries`. */
 export const DEFAULT_MAX_ENTRIES = 5;
+
+/** The share of eligible runs a scorer scores, as a percentage, when it sets no samplingRate. */
+export const DEFAULT_SAMPLING_RATE = 100;
 
 export type ResolveResult = { ok: true; factory: ResolvedFactory } | { ok: false; errors: TreeError[] };
 
@@ -121,6 +139,8 @@ export function resolve(tree: Tree): ResolveResult {
       foreman: foreman!,
       workers: Object.fromEntries(workers),
       blueprint,
+      scorers: Object.fromEntries(tree.scorers.map((file) => [file.slug, scorerOf(file, factory.scorerDefaults ?? {})])),
+      benchmarks: Object.fromEntries(tree.benchmarks.map((suite) => [suite.slug, suiteOf(suite)])),
     },
   };
 }
@@ -142,7 +162,7 @@ interface RawAuth {
 
 interface RawSettings {
   model?: string | null;
-  harness?: RawHarness;
+  harness?: RawHarness | null;
   runner?: string | null;
   secrets?: string[];
   mcpServers?: Record<string, McpServer>;
@@ -168,6 +188,7 @@ interface RawFactory {
   repositories: { owner: string; name: string; codeForge?: string; deferred?: boolean }[];
   networkPolicy?: NetworkPolicy | null;
   workerDefaults: RawSettings;
+  scorerDefaults?: RawScorerSettings;
   blueprint?: { worker: string; "x-hive"?: RawHive } & RawScope;
 }
 
@@ -204,6 +225,50 @@ interface RawStage {
   "x-hive"?: RawHive;
 }
 
+/** The settings scorerDefaults, or a scorer, may set. */
+interface RawScorerSettings {
+  model?: string;
+  runner?: string | null;
+  secrets?: string[];
+  mcpServers?: Record<string, McpServer>;
+}
+
+interface RawScorer extends RawScorerSettings {
+  name: string;
+  description?: string | null;
+  workers?: string[];
+  stages?: string[];
+  scopeMode?: "task";
+  labels: { value: string; score: number; description?: string | null }[];
+  passingScore: number;
+  samplingRate?: number;
+}
+
+interface RawSuite {
+  name: string;
+  description?: string | null;
+  worker?: string;
+  stage?: string;
+  scopeMode?: "task";
+  correctnessScorer?: { runner?: string; model?: string };
+  configurations?: { name: string; workers?: RawWorkerOverride[] }[];
+  tasks?: string[];
+}
+
+interface RawWorkerOverride {
+  worker: string;
+  model?: string;
+  harness?: { type: string; model: string; auth?: RawAuth | null };
+}
+
+interface RawTask {
+  title: string;
+  prompt: string;
+  successCriteria: string;
+  tags?: string[];
+  startingRepoRefs?: (string | { codeForge: string; owner: string; repo: string; ref: string })[];
+}
+
 /** What a worker inherits, resolved for the level above it. */
 interface Settings {
   harness: Harness;
@@ -217,11 +282,14 @@ interface Settings {
 // ---------------------------------------------------------------------------
 // The rules
 
-/** The harness a level gets from the one above it and its own `model` or `harness`. */
-function overrideHarness(above: Harness, level: RawSettings): Harness {
+/**
+ * The harness a level gets from the one above it and its own `model` or
+ * `harness`. A suite's configuration overrides a worker's harness with it too.
+ */
+export function overrideHarness(above: Harness, level: RawSettings): Harness {
   if (typeof level.model === "string") return { ...above, type: DEFAULT_HARNESS, model: level.model };
   const harness = level.harness;
-  if (harness === undefined) return { ...above };
+  if (harness == null) return { ...above };
   const resolved = { ...above };
   if (typeof harness.type === "string") resolved.type = harness.type;
   // An empty model is kept: it defers to the harness's own default.
@@ -262,6 +330,87 @@ function serversOf(servers: Record<string, McpServer>): Record<string, McpServer
 function requiredRepo(entry: { owner: string; name: string; codeForge?: string }, repositories: readonly Repository[]): RequiredRepo {
   const declared = repositories.find((repo) => repo.owner === entry.owner && repo.name === entry.name);
   return { owner: entry.owner, name: entry.name, codeForge: entry.codeForge ?? declared?.codeForge ?? null };
+}
+
+// ---------------------------------------------------------------------------
+// Scorers and benchmarks
+
+/** A scorer, with its settings inherited from scorerDefaults. */
+function scorerOf(file: Tree["scorers"][number], defaults: RawScorerSettings): ResolvedScorer {
+  const raw = file.frontmatter as RawScorer;
+  let target: ScorerTarget;
+  if (raw.workers !== undefined) target = { workers: [...raw.workers] };
+  else if (raw.stages !== undefined) target = { stages: [...raw.stages] };
+  else target = { scopeMode: "task" };
+  return {
+    slug: file.slug,
+    name: raw.name,
+    description: raw.description ?? null,
+    target,
+    labels: raw.labels.map((label) => ({ value: label.value, score: label.score, description: label.description ?? null })),
+    passingScore: raw.passingScore,
+    samplingRate: raw.samplingRate ?? DEFAULT_SAMPLING_RATE,
+    model: raw.model ?? defaults.model ?? "",
+    runner: raw.runner ?? defaults.runner ?? null,
+    secrets: [...(raw.secrets ?? defaults.secrets ?? [])],
+    mcpServers: serversOf(raw.mcpServers ?? defaults.mcpServers ?? {}),
+    rubric: file.rubric,
+  };
+}
+
+/** A suite, with its tasks in the order it lists them. */
+function suiteOf(suite: Tree["benchmarks"][number]): ResolvedSuite {
+  const raw = suite.data as RawSuite;
+  let target: SuiteTarget;
+  if (raw.worker !== undefined) target = { worker: raw.worker };
+  else if (raw.stage !== undefined) target = { stage: raw.stage };
+  else target = { scopeMode: "task" };
+  // Validation has found a file for each task the suite lists.
+  const files = new Map(suite.tasks.map((task) => [task.slug, task]));
+  return {
+    slug: suite.slug,
+    name: raw.name,
+    description: raw.description ?? null,
+    target,
+    correctnessScorer: { model: raw.correctnessScorer?.model ?? null, runner: raw.correctnessScorer?.runner ?? null },
+    configurations: (raw.configurations ?? []).map((configuration) => ({
+      name: configuration.name,
+      workers: (configuration.workers ?? []).map(overrideOf),
+    })),
+    tasks: (raw.tasks ?? []).map((slug) => {
+      const task = files.get(slug)!.data as RawTask;
+      return {
+        slug,
+        title: task.title,
+        prompt: task.prompt,
+        successCriteria: task.successCriteria,
+        tags: [...(task.tags ?? [])],
+        startingRepoRefs: (task.startingRepoRefs ?? []).map(pinOf),
+      };
+    }),
+  };
+}
+
+function overrideOf(raw: RawWorkerOverride): WorkerOverride {
+  if (raw.harness === undefined) return { worker: raw.worker, model: raw.model!, harness: null };
+  const harness: NonNullable<WorkerOverride["harness"]> = { type: raw.harness.type, model: raw.harness.model };
+  if (raw.harness.auth !== undefined) harness.auth = raw.harness.auth === null ? null : authOf(raw.harness.auth);
+  return { worker: raw.worker, model: null, harness };
+}
+
+/**
+ * A task's pinned repository, from its shorthand,
+ * `<forge>:<owner>/<repo>@<commit>`, where the owner may hold a `/` and the
+ * name is what follows the last one, or from its object form.
+ */
+function pinOf(ref: string | { codeForge: string; owner: string; repo: string; ref: string }): RepoPin {
+  if (typeof ref !== "string") return { codeForge: ref.codeForge, owner: ref.owner, name: ref.repo, commit: ref.ref };
+  // The schema's pattern holds no : or @ in the forge, the owner or the name.
+  const colon = ref.indexOf(":");
+  const at = ref.lastIndexOf("@");
+  const path = ref.slice(colon + 1, at);
+  const slash = path.lastIndexOf("/");
+  return { codeForge: ref.slice(0, colon), owner: path.slice(0, slash), name: path.slice(slash + 1), commit: ref.slice(at + 1) };
 }
 
 // ---------------------------------------------------------------------------

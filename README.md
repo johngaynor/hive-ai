@@ -28,15 +28,29 @@ The first builds `dist/`, and the second puts the `hive` command on your PATH.
 hive validate examples/minimal
 ```
 
-`hive validate <tree>` reads the tree's `factory.yaml` and each
-`workers/<name>/worker.md`, and checks them against the OFS v0.1 schemas,
-which are pinned in `schemas/ofs-0.1/`, and the spec's cross-file rules, such
-as that exactly one worker is the foreman, and that every stage of a
-blueprint can reach `end`, and hive's own `x-hive` keys on a blueprint and
-its stages, as [below](#run-a-blueprint-of-several-stages) says. It prints each error as `<file>: <field>: <message>`
-and exits 1, or says the tree is valid and exits 0. Other resource files, such
-as `runners/` and `automations/`, are not checked yet: it says so when a tree
-has them.
+`hive validate <tree>` reads the tree's `factory.yaml`, each
+`workers/<name>/worker.md`, each `scorers/<slug>/scorer.md`, and each
+`benchmarks/<suite>/suite.yaml` with its `tasks/<task>.yaml`, and checks them
+against the OFS v0.1 schemas, which are pinned in `schemas/ofs-0.1/`, and the
+spec's cross-file rules, such as that exactly one worker is the foreman, and
+that every stage of a blueprint can reach `end`, and hive's own `x-hive` keys
+on a blueprint and its stages, as [below](#run-a-blueprint-of-several-stages)
+says. It prints each error as `<file>: <field>: <message>` and exits 1, or
+says the tree is valid and exits 0. Other resource files, such as `runners/`
+and `automations/`, are not checked yet: it says so when a tree has them.
+
+The rules of sections 5.7 and 5.8 of the spec are checked for scorers and
+benchmarks. A scorer has a rubric, the body after its frontmatter. It scores
+exactly one of `workers` that exist, `stages` of the blueprint, which needs
+one, or `scopeMode: task`. Its `name` is used by no other scorer, its labels'
+values are each used once, and at least one label scores at or above its
+`passingScore`, and one below it. A runner it, or `scorerDefaults`, names
+has its file in `runners/`. A suite benchmarks exactly one of a `worker` that
+exists, a `stage` of the blueprint, or `scopeMode: task`, and its `name` is
+used by no other suite. Each task its `tasks` lists has its file in its
+folder's `tasks/`, and each file there is listed. Its configurations' names
+are each used once, and each worker they override exists. A task pins each
+repository it starts from to a commit's full 40-character SHA.
 
 `examples/minimal` is the smallest tree hive takes: a `factory.yaml` with one
 repository and an empty model on the `claude-code` harness, which leaves the
@@ -51,8 +65,9 @@ hive resolve examples/minimal
 `hive resolve <tree>` checks the tree as `hive validate` does, and refuses it
 with the same errors when it is not valid. Otherwise it prints, as JSON, the
 one factory model the rest of hive works from: the repositories, each worker
-with its prompt and its settings, and the blueprint, with each stage's prompt
-read in from its file and its cap on entries, `maxEntries`.
+with its prompt and its settings, the blueprint, with each stage's prompt
+read in from its file and its cap on entries, `maxEntries`, each scorer, and
+each benchmark suite.
 
 Each worker's settings are inherited from `workerDefaults` as section 4 of the
 spec says. An omitted field inherits. `null` inherits on `model`, `runner`,
@@ -64,6 +79,27 @@ replaces the inherited one, and `[]` or `{}` clears it, as
 top-level `networkPolicy` of `factory.yaml`. `model: <id>`, at any level,
 selects `<id>` on the `claude-code` harness, and keeps a `reasoningLevel` or
 `auth` set above it.
+
+Scorers are keyed by their folder's name, their slug, and keep their `name`,
+which is their identity in OFS. Each has what it scores, as `target`, its
+labels, its `passingScore`, its `samplingRate`, which is 100 when it is
+omitted, and its rubric. Its `model`, `runner`, `secrets` and `mcpServers`
+are inherited from `scorerDefaults`, by the rules above: an omitted field
+inherits, `runner: null` inherits, and `secrets` or `mcpServers` replaces the
+inherited one, with `[]` or `{}` clearing it. A scorer never takes a model
+from `workerDefaults`: one that neither it nor `scorerDefaults` sets is `""`,
+which leaves it to Claude Code.
+
+Benchmark suites are keyed by their slug too, and keep their `name`. Each has
+what it benchmarks, as `target`, its `correctnessScorer`, its
+configurations, and its tasks, in the order its `tasks` lists them. Each
+task's `startingRepoRefs`, in the shorthand `<forge>:<owner>/<repo>@<commit>`
+or the object form, becomes `{ codeForge, owner, name, commit }`, where an
+owner may hold a `/`, and the name is what follows the last one.
+
+`examples/sdlc` has a scorer, `review-rigour`, which scores its review stage,
+and a suite, `footer`, which runs one task through the whole blueprint at a
+pinned commit of hive-ai, on two models of the foreman.
 
 ## Hive's home
 
