@@ -539,6 +539,27 @@ const versions: {
     changed: true,
   },
   {
+    name: "an automation of the tree that the clone ignores",
+    place: (s) => {
+      mkdirSync(path.join(s.tree, "automations", "nightly"), { recursive: true });
+      writeFileSync(
+        path.join(s.tree, "automations", "nightly", "automation.md"),
+        "---\ntriggers:\n  - provider: schedule\n    event: cron_fired\n    schedule:\n      cron: \"@daily\"\n---\nCheck the build.\n",
+      );
+      return commitTree(s, () => writeFileSync(path.join(s.tree, ".gitignore"), "automations/\n"));
+    },
+    changed: true,
+  },
+  {
+    name: "a webhook source of the tree that the clone ignores",
+    place: (s) => {
+      mkdirSync(path.join(s.tree, "webhooks"));
+      writeFileSync(path.join(s.tree, "webhooks", "sentry.yaml"), "secretName: SENTRY_TOKEN\n");
+      return commitTree(s, () => writeFileSync(path.join(s.tree, ".gitignore"), "webhooks/sentry.yaml\n"));
+    },
+    changed: true,
+  },
+  {
     name: "a file of the tree named like a pattern, beside an ignored file the pattern would match",
     place: (s) => {
       writeFileSync(path.join(s.tree, "factory.yaml"), FACTORY.replace("      prompt: Make the change.\n", "      prompt:\n        file: prompts/[ab].md\n"));

@@ -1,6 +1,6 @@
 // The resolved factory model: one OFS tree as hive works from it, with each
-// worker's settings inherited from workerDefaults, and each scorer's from
-// scorerDefaults, as SPEC §4 says. The loader makes it, and everything after
+// worker's settings inherited from workerDefaults, each automation's from its
+// worker, and each scorer's from scorerDefaults, as SPEC §4 says. The loader makes it, and everything after
 // the loader reads it, never the tree's files.
 
 export interface ResolvedFactory {
@@ -14,6 +14,16 @@ export interface ResolvedFactory {
   workers: Record<string, ResolvedWorker>;
   /** `null` when factory.yaml declares no blueprint. */
   blueprint: BlueprintScope | null;
+  /**
+   * Every automation in automations/, by its folder's name; `{}` when there
+   * are none. A model an earlier hive logged has no such key.
+   */
+  automations: Record<string, ResolvedAutomation>;
+  /**
+   * Every webhook source in webhooks/, by its file's name without .yaml; `{}`
+   * when there are none. A model an earlier hive logged has no such key.
+   */
+  webhooks: Record<string, ResolvedWebhook>;
   /**
    * Every scorer in scorers/, by its folder's name, its slug; `{}` when there
    * are none. A model an earlier hive logged has no such key.
@@ -181,6 +191,64 @@ export interface BlueprintGate {
    * A model a hive before gates logged in a run's start has no such key.
    */
   answers: string[] | null;
+}
+
+/** What an automation's runs start: a worker's session, or a stage of the blueprint. */
+export type AutomationTarget = { worker: string } | { stage: string };
+
+export interface ResolvedAutomation {
+  /** Its folder's name in automations/. */
+  name: string;
+  displayName: string | null;
+  /** Whether it starts runs; `true` when it is omitted. */
+  enabled: boolean;
+  /** The worker it names, or the foreman when it names none, or its stage. */
+  target: AutomationTarget;
+  /** What starts a run of it, in the order it lists them; at least one. */
+  triggers: Trigger[];
+  /** The body of its automation.md, after the frontmatter: the prompt each run it starts is given. */
+  prompt: string;
+  /**
+   * The settings of each run it starts: its worker's, with its own `model`
+   * or `harness`, `runner`, `secrets` and `mcpServers` over them by the rules
+   * of SPEC §4, and its `requiredRepos` added to the worker's, each once. An
+   * automation of a stage sets none of them, and takes its stage's worker's
+   * settings as they are.
+   */
+  settings: Pick<ResolvedWorker, "harness" | "runner" | "networkPolicy" | "secrets" | "mcpServers" | "commands" | "requiredRepos">;
+}
+
+export interface Trigger {
+  /** Such as `github`, `schedule` or `webhook`. The runtime defines what each takes. */
+  provider: string;
+  /** Such as `pull_request_opened`, `cron_fired` or `received`. */
+  event: string;
+  /** What an event must match, each key ANDed with the others; `{}` when it sets none, which any event matches. */
+  filter: Record<string, unknown>;
+  /** The schedule of a `schedule`, `cron_fired` trigger; `null` on any other. */
+  schedule: InlineSchedule | null;
+}
+
+export interface InlineSchedule {
+  /** Its identity within its automation, or `null` for the one schedule of an automation that may omit it. */
+  name: string | null;
+  /** A five-field cron expression, in UTC, or a descriptor such as `@daily`, as written. */
+  cron: string;
+}
+
+export interface ResolvedWebhook {
+  /** Its file's name in webhooks/, without .yaml. */
+  name: string;
+  /** How a delivery is authenticated; `token` when it is omitted. */
+  authMode: "token" | "url-token" | "signature";
+  /** How a signature is checked, with `authMode: signature`; `null` with any other. */
+  signatureScheme: string | null;
+  /** The name of the secret that holds the token or the signing secret, never the secret itself. */
+  secretName: string;
+  /** The header that carries the sender's id for a delivery, or `null` when it names none. */
+  deliveryIdHeader: string | null;
+  /** Whether it takes deliveries; `true` when it is omitted. */
+  enabled: boolean;
 }
 
 /** What a scorer judges: the sessions of some workers, the entries of some stages, or a whole run. */

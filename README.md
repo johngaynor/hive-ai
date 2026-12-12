@@ -29,15 +29,32 @@ hive validate examples/minimal
 ```
 
 `hive validate <tree>` reads the tree's `factory.yaml`, each
-`workers/<name>/worker.md`, each `scorers/<slug>/scorer.md`, and each
+`workers/<name>/worker.md`, each `automations/<name>/automation.md`, each
+`webhooks/<name>.yaml`, each `scorers/<slug>/scorer.md`, and each
 `benchmarks/<suite>/suite.yaml` with its `tasks/<task>.yaml`, and checks them
 against the OFS v0.1 schemas, which are pinned in `schemas/ofs-0.1/`, and the
 spec's cross-file rules, such as that exactly one worker is the foreman, and
 that every stage of a blueprint can reach `end`, and hive's own `x-hive` keys
 on a blueprint and its stages, as [below](#run-a-blueprint-of-several-stages)
 says. It prints each error as `<file>: <field>: <message>` and exits 1, or
-says the tree is valid and exits 0. Other resource files, such as `runners/`
-and `automations/`, are not checked yet: it says so when a tree has them.
+says the tree is valid and exits 0. Runners, in `runners/`, are not checked
+yet: it says so when a tree has them.
+
+The rules of sections 5.4 and 5.6 of the spec are checked for automations
+and webhook sources. An automation has at least one trigger, and targets
+either a `worker` that exists, the foreman when it names none, or a `stage`
+of the blueprint, which needs one. An automation of a stage declares no
+`worker`, and none of the settings a run of its own would take: `model`,
+`harness`, `runner`, `secrets`, `mcpServers` and `requiredRepos`. A runner
+it names has its file in `runners/`, and each of its `requiredRepos` is a
+repository `factory.yaml` declares. A `schedule` goes only on a trigger of
+`provider: schedule` and `event: cron_fired`, which needs one, with a `cron`
+of five fields or a descriptor such as `@daily`. At most one of an
+automation's schedules omits its `name`, and no two of them share one. A
+webhook source has a `secretName`, and a `signatureScheme` with `authMode:
+signature`, and only then. Its `deliveryIdHeader`, when it has one, is an
+HTTP header's name, and not one that carries credentials: `Authorization`,
+`Proxy-Authorization`, `Cookie` or `Set-Cookie`, in any case.
 
 The rules of sections 5.7 and 5.8 of the spec are checked for scorers and
 benchmarks. A scorer has a rubric, the body after its frontmatter. It scores
@@ -66,8 +83,8 @@ hive resolve examples/minimal
 with the same errors when it is not valid. Otherwise it prints, as JSON, the
 one factory model the rest of hive works from: the repositories, each worker
 with its prompt and its settings, the blueprint, with each stage's prompt
-read in from its file and its cap on entries, `maxEntries`, each scorer, and
-each benchmark suite.
+read in from its file and its cap on entries, `maxEntries`, each automation,
+each webhook source, each scorer, and each benchmark suite.
 
 Each worker's settings are inherited from `workerDefaults` as section 4 of the
 spec says. An omitted field inherits. `null` inherits on `model`, `runner`,
@@ -79,6 +96,26 @@ replaces the inherited one, and `[]` or `{}` clears it, as
 top-level `networkPolicy` of `factory.yaml`. `model: <id>`, at any level,
 selects `<id>` on the `claude-code` harness, and keeps a `reasoningLevel` or
 `auth` set above it.
+
+Automations are keyed by their folder's name, which is their identity in OFS.
+Each has its `displayName`, whether it is `enabled`, which it is when it is
+omitted, what its runs start, as `target`, its triggers, and its prompt, the
+body after its frontmatter. A target is `{ worker }`, the foreman when it
+names none, or `{ stage }`. Each trigger has its `provider`, its `event`, its
+`filter`, `{}` when it sets none, and its `schedule`, with its `name`, `null`
+when it omits one, and its `cron`, or `null` on a trigger that is not a
+schedule's. Its `settings`, those of each run it starts, are inherited from
+its worker's, by the rules above, as section 4 of the spec says: its `model`
+or `harness`, `runner`, `secrets` and `mcpServers` are over the worker's,
+and its `requiredRepos` are added to the worker's, each once. An automation
+of a stage takes the settings of the stage's worker as they are.
+
+Webhook sources are keyed by their file's name, without `.yaml`. Each has
+its `authMode`, `token` when it is omitted, its `signatureScheme`, its
+`secretName`, which names the secret and never holds it, its
+`deliveryIdHeader`, each `null` when it sets none, and whether it is
+`enabled`, which it is when it is omitted. Nothing runs an automation or
+takes a webhook's deliveries yet.
 
 Scorers are keyed by their folder's name, their slug, and keep their `name`,
 which is their identity in OFS. Each has what it scores, as `target`, its
