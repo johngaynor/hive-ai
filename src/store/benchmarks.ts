@@ -137,19 +137,53 @@ export function readBenchmarkEvents(dir: string): BenchmarkEvent[] {
     .split("\n")
     .filter((line) => line !== "")
     .map((line, i) => {
+      let event: unknown;
       try {
-        return JSON.parse(line) as BenchmarkEvent;
+        event = JSON.parse(line);
       } catch {
-        throw new Error(`${file}:${i + 1}: not an event hive can read`);
+        event = undefined;
       }
+      if (!isEvent(event)) throw new Error(`${file}:${i + 1}: not an event hive can read`);
+      return event;
     });
+}
+
+const isString = (value: unknown): value is string => typeof value === "string";
+const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString);
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Whether a line's JSON is an event of a kind hive logs, with the fields its fold and hive compare read. */
+function isEvent(value: unknown): value is BenchmarkEvent {
+  if (!isRecord(value) || !isString(value.at)) return false;
+  const trial = () => isString(value.task) && (value.configuration === null || isString(value.configuration));
+  switch (value.kind) {
+    case "start":
+      return (
+        isRecord(value.suite) && isString(value.suite.slug) && isString(value.suite.name) && isString(value.tree) &&
+        (value.commit === null || isString(value.commit)) && (value.changed === null || typeof value.changed === "boolean") &&
+        isStrings(value.tasks) && isStrings(value.configurations)
+      );
+    case "trial":
+      return trial() && isString(value.run);
+    case "notrun":
+      return trial() && isString(value.reason);
+    case "verdict":
+      return trial() && isString(value.run) && (value.verdict === "pass" || value.verdict === "fail") && isString(value.reason);
+    case "unjudged":
+      return trial() && isString(value.run) && isString(value.reason);
+    case "end":
+      return value.stopped === null || isString(value.stopped);
+    default:
+      return false;
+  }
 }
 
 export class UnknownResultError extends Error {}
 
 /**
  * The kept result `id` in the home's benchmarks/, folded from its events, or
- * an UnknownResultError when there is none, or its log has no start.
+ * an UnknownResultError when there is none, its log can't be read, or it
+ * has no start.
  */
 export function readResult(home: string, id: string): BenchmarkState {
   const unknown = () => new UnknownResultError(`no benchmark result ${id} in ${benchmarksDir(home)}`);
@@ -160,7 +194,8 @@ export function readResult(home: string, id: string): BenchmarkState {
     events = readBenchmarkEvents(path.join(benchmarksDir(home), id));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw unknown();
-    throw error;
+    // A line that is no event, or a log that is there but can't be opened, as when the result's folder is a file.
+    throw new UnknownResultError(`benchmark result ${id} can't be read: ${(error as Error).message}`);
   }
   const state = foldBenchmark(id, events);
   if (state === null) throw new UnknownResultError(`benchmark ${id} in ${benchmarksDir(home)} logged no start, so it has no result`);

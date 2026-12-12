@@ -480,8 +480,9 @@ with how it ended in each:
 then each result's pass rate, as <passed>/<trials> passed. A trial that did
 not pass, however it ended, is not counted as passed.
 
-It refuses, and says why, for an id with no result, and for results of
-different suites, as each one's start names its suite.
+It refuses, and says why, for an id with no result, a result whose log
+can't be read or has no start, and results of different suites, as each
+one's start names its suite.
 
 Exits 0 with the comparison, 1 when it refuses, and 2 on a usage error.
 `;

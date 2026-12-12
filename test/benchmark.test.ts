@@ -888,26 +888,60 @@ test("hive compare names how each trial ended, or that it never did, and counts 
   );
 });
 
-const compareRefusals: { name: string; args: (home: string) => string[]; says: RegExp }[] = [
+const compareRefusals: { name: string; args: string[]; code: number; says: RegExp }[] = [
   {
     name: "two results of different suites",
-    args: () => ["compare", "20261212T100000Z-aaaa", "20261212T110000Z-cccc"],
+    args: ["compare", "20261212T100000Z-aaaa", "20261212T110000Z-cccc"],
+    code: 1,
     says: /^hive: 20261212T100000Z-aaaa is a result of the suite Footer, and 20261212T110000Z-cccc of the suite Header, so they can't be compared\n$/,
   },
   {
     name: "an id the home keeps no result for",
-    args: () => ["compare", "20261212T100000Z-aaaa", "20261212T120000Z-dddd"],
+    args: ["compare", "20261212T100000Z-aaaa", "20261212T120000Z-dddd"],
+    code: 1,
     says: /^hive: no benchmark result 20261212T120000Z-dddd in .*\/benchmarks\n$/,
   },
   {
-    name: "an id that is no result's id, which is never made a path",
-    args: () => ["compare", "../20261212T100000Z-aaaa", "20261212T100000Z-aaaa"],
+    name: "an id that is no result's id, though a result's log is where it leads, which is never made a path",
+    args: ["compare", "../20261212T100000Z-aaaa", "20261212T100000Z-aaaa"],
+    code: 1,
     says: /^hive: no benchmark result \.\.\/20261212T100000Z-aaaa in .*\/benchmarks\n$/,
   },
   {
     name: "a result whose log has no start",
-    args: () => ["compare", "20261212T100000Z-aaaa", "20261212T130000Z-eeee"],
+    args: ["compare", "20261212T100000Z-aaaa", "20261212T130000Z-eeee"],
+    code: 1,
     says: /^hive: benchmark 20261212T130000Z-eeee in .*\/benchmarks logged no start, so it has no result\n$/,
+  },
+  {
+    name: "a result whose log ends in a line cut short",
+    args: ["compare", "20261212T100000Z-aaaa", "20261212T140000Z-ffff"],
+    code: 1,
+    says: /^hive: benchmark result 20261212T140000Z-ffff can't be read: .*\/20261212T140000Z-ffff\/log\.jsonl:2: not an event hive can read\n$/,
+  },
+  {
+    name: "a result whose log has a line that is JSON but no event",
+    args: ["compare", "20261212T100000Z-aaaa", "20261212T150000Z-0000"],
+    code: 1,
+    says: /^hive: benchmark result 20261212T150000Z-0000 can't be read: .*\/log\.jsonl:1: not an event hive can read\n$/,
+  },
+  {
+    name: "a result whose start names no suite",
+    args: ["compare", "20261212T100000Z-aaaa", "20261212T160000Z-1111"],
+    code: 1,
+    says: /^hive: benchmark result 20261212T160000Z-1111 can't be read: .*\/log\.jsonl:1: not an event hive can read\n$/,
+  },
+  {
+    name: "a result whose folder is a file",
+    args: ["compare", "20261212T100000Z-aaaa", "20261212T170000Z-2222"],
+    code: 1,
+    says: /^hive: benchmark result 20261212T170000Z-2222 can't be read: ENOTDIR: .*\n$/,
+  },
+  {
+    name: "one result, a usage error",
+    args: ["compare", "20261212T100000Z-aaaa"],
+    code: 2,
+    says: /^hive: compare takes two results\n\nUsage: hive compare <result> <result>\n/,
   },
 ];
 
@@ -917,15 +951,19 @@ for (const row of compareRefusals) {
     writeResult(home, "20261212T100000Z-aaaa", [startOf("Footer", ["footer"])]);
     writeResult(home, "20261212T110000Z-cccc", [startOf("Header", ["footer"])]);
     writeResult(home, "20261212T130000Z-eeee", [{ kind: "end", at: AT, stopped: null }]);
-    const run = runCli(row.args(home), { env: { HIVE_HOME: home } });
-    assert.equal(run.code, 1);
+    // Where ../20261212T100000Z-aaaa would lead, a result of the same suite, which only the id's check keeps out.
+    mkdirSync(path.join(home, "20261212T100000Z-aaaa"), { recursive: true });
+    writeFileSync(path.join(home, "20261212T100000Z-aaaa", "log.jsonl"), `${JSON.stringify(startOf("Footer", ["footer"]))}\n`);
+    writeResult(home, "20261212T140000Z-ffff", [startOf("Footer", ["footer"])]);
+    writeFileSync(path.join(home, "benchmarks", "20261212T140000Z-ffff", "log.jsonl"), '{"kind":"trial","at"', { flag: "a" });
+    mkdirSync(path.join(home, "benchmarks", "20261212T150000Z-0000"));
+    writeFileSync(path.join(home, "benchmarks", "20261212T150000Z-0000", "log.jsonl"), "null\n");
+    const { suite: _suite, ...noSuite } = startOf("Footer", ["footer"]);
+    writeResult(home, "20261212T160000Z-1111", [noSuite]);
+    writeFileSync(path.join(home, "benchmarks", "20261212T170000Z-2222"), "not a folder\n");
+    const run = runCli(row.args, { env: { HIVE_HOME: home } });
+    assert.equal(run.code, row.code);
     assert.equal(run.stdout, "");
     assert.match(run.stderr, row.says);
   });
 }
-
-test("hive compare takes two results, and says so on a usage error", () => {
-  const run = runCli(["compare", "20261212T100000Z-aaaa"]);
-  assert.equal(run.code, 2);
-  assert.match(run.stderr, /^hive: compare takes two results\n\nUsage: hive compare <result> <result>\n/);
-});

@@ -1160,8 +1160,9 @@ Two results of the suite Footer, side by side:
   second  1/1 passed
 ```
 
-It refuses, and says why, for an id with no result, and for two results of
-different suites, as each one's start names its suite. It exits 0 with the
+It refuses, and says why, for an id with no result, a result whose log
+can't be read or has no start, and two results of different suites, as each
+one's start names its suite. It exits 0 with the
 comparison, 1 when it refuses, and 2 on a usage error.
 
 ## Develop
