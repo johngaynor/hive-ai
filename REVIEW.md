@@ -12,6 +12,7 @@ The review step reads it from `main`, never from the branch under review, so a c
 - `src/commands/watch.ts`
 - `src/deliver.ts`
 - `src/forge/`
+- `src/gates.ts`
 - `src/handoff.ts`
 - `src/harness/`
 - `src/runner/`
@@ -25,12 +26,14 @@ The `package.json` file says what each checkout installs, what it runs on instal
 The commands `hive answer` and `hive watch`, in `src/commands/answer.ts` and `src/commands/watch.ts`, each refuse to run inside a run's session, where `HIVE_RUN` is set, so that only a human answers a gate.
 The delivery stage, in `src/deliver.ts`, commits, pushes and opens pull requests.
 The forge, in `src/forge/`, runs `gh` against GitHub.
+The gate check, in `src/gates.ts`, checks a gate's answer before it is recorded, and refuses a delivery stage's `merged` or `closed` from anyone but `hive watch`, so that only a merge or a close on GitHub ends a delivery.
 The hand-off check, in `src/handoff.ts`, checks a hand-off against its stage before anything is recorded.
 The harness, in `src/harness/`, starts `claude` with its permission mode, its allowed and denied commands, its environment and the `hive` shim.
 The runner, in `src/runner/`, runs git on the machine's clones, with a push that is never forced and git kept from asking.
 The watch, in `src/watch.ts`, records what it reads on GitHub as a human's answer to a delivery gate.
 
-The rest of the core, such as `src/blueprint.ts`, `src/gates.ts`, `src/store/` and `src/loader/`, is not on the list: it acts on what has been checked already, or only reads.
+The rest of the core, such as `src/blueprint.ts`, `src/store/` and `src/loader/`, is not on the list: it acts on what has been checked already, or only reads.
+That holds for `src/home.ts` too, which runs git only to read a clone, with `git rev-parse`.
 Docs, example trees and tests are not on it either, so a change to them alone is never high-tier.
 A new path goes at its sorted place in the list, one a line.
 
@@ -57,7 +60,8 @@ The first four each break a rule in the Rules section of `CLAUDE.md`, and each o
 
 - `package-lock.json`
 
-The defect pass reports nothing in these paths, which npm writes: `package-lock.json` follows the sensitive `package.json`, where a change to the dependencies is read.
+The defect pass reports nothing in these paths, which no one writes by hand: npm writes `package-lock.json`.
+A change to the dependencies is read in the sensitive `package.json`, but a change to the lockfile alone, such as a version moved within its range, is not reported, though `npm ci` installs what the lockfile pins.
 Each item is one path from the repo's root, and matches as a prefix, as a sensitive path does.
 A new path goes at its sorted place in the list, one a line.
 
