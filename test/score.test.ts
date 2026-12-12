@@ -143,6 +143,8 @@ interface Setup {
   id: string;
   /** The run's worktree of hive-ai, with a change and a new file. */
   worktree: string;
+  /** The global git config hive runs with, which would turn a porcelain diff into something that is not a patch. */
+  gitConfig: string;
 }
 
 /**
@@ -163,7 +165,7 @@ function setup(t: TestContext, scorers: Record<string, string>, events: RunEvent
   const clone = gitClone(t);
   const worktree = path.join(run.dir, "work", "johngaynor", "hive-ai");
   const branch = `hive/${run.id}`;
-  git(clone.path, "worktree", "add", "--quiet", "-b", branch, worktree, clone.head);
+  git(clone.path, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "-b", branch, worktree, clone.head);
   writeFileSync(path.join(worktree, "README.md"), "A repository, with a footer.\n");
   writeFileSync(path.join(worktree, "footer.html"), "<footer>Made by hive</footer>\n");
   const repository: RunRepository = {
@@ -182,20 +184,30 @@ function setup(t: TestContext, scorers: Record<string, string>, events: RunEvent
   for (const [session, lines] of Object.entries(TRANSCRIPTS)) {
     writeFileSync(path.join(projects, `${session}.jsonl`), `${lines.join("\n")}\n`);
   }
-  return { home, tree, record, claude, id: run.id, worktree };
+  // hive runs with this as its whole git config, not the machine's: an external diff tool, no a/ and b/ prefixes, and color.
+  const gitConfig = path.join(tempDir(t), "gitconfig");
+  writeFileSync(gitConfig, "[diff]\n\texternal = echo EXTERNAL\n\tnoprefix = true\n\tmnemonicPrefix = true\n[color]\n\tui = always\n");
+  return { home, tree, record, claude, id: run.id, worktree, gitConfig };
 }
 
 /** A judge's reply that gives `label`, with a reason. */
 const reply = (label: string, reason = `It was ${label}.`) => `I read the files.\n\nlabel: ${label}\nreason: ${reason}\n`;
 
-/** Runs hive score on the setup's tree and run, with the fake claude giving `replies` in turn, and keeping each call's folder. */
-function score(s: Setup, replies: string[], args: string[] = [s.tree, s.id]): Run {
+/**
+ * Runs hive score on the setup's tree and run, with the fake claude giving
+ * `replies` in turn, and keeping each call's folder, with the setup's git
+ * config and no system one, and `extra` set on top.
+ */
+function score(s: Setup, replies: string[], args: string[] = [s.tree, s.id], extra: Record<string, string> = {}): Run {
   const env: Record<string, string> = {
     HIVE_HOME: s.home,
     HIVE_CLAUDE: FAKE_CLAUDE,
     FAKE_CLAUDE_RECORD: s.record,
     FAKE_CLAUDE_KEEP_CWD: "1",
     CLAUDE_CONFIG_DIR: s.claude,
+    GIT_CONFIG_GLOBAL: s.gitConfig,
+    GIT_CONFIG_NOSYSTEM: "1",
+    ...extra,
   };
   replies.forEach((text, i) => (env[`FAKE_CLAUDE_${i + 1}_REPLY`] = text));
   return runCli(["score", ...args], { env });
@@ -305,14 +317,19 @@ test("hive score judges each session of a worker, each entry of a stage, or the 
         assert.match(files["run.md"]!, new RegExp(ASK));
         assert.match(files["run.md"]!, /Sent it back\./);
         const args = argv(s, i + 1);
-        assert.ok(args.includes("--tools=Read,Grep,Glob"));
-        assert.ok(args.includes("--no-session-persistence"));
+        // The judge may only read its folder: no tool but these, confined to it, no settings file, no MCP server, no record kept.
+        for (const arg of ["--tools=Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--no-session-persistence"]) {
+          assert.ok(args.includes(arg), `call ${i + 1} is given ${arg}`);
+        }
         assert.match(args.find((arg) => arg.startsWith("--append-system-prompt="))!, /Judge how well Judged went\./);
       });
       if (row.name === "scopeMode: task") {
         const patch = material(s, 1)["patches/johngaynor/hive-ai.patch"]!;
-        assert.match(patch, /\+A repository, with a footer\./);
-        assert.match(patch, /\+<footer>Made by hive<\/footer>/);
+        // A plain patch, whatever the git config says.
+        assert.match(patch, /^--- a\/README\.md\n\+\+\+ b\/README\.md$/m);
+        assert.match(patch, /^\+A repository, with a footer\.$/m);
+        assert.match(patch, /^\+\+\+ b\/footer\.html\n@@ .* @@\n\+<footer>Made by hive<\/footer>$/m);
+        assert.ok(!patch.includes("EXTERNAL") && !patch.includes("\u001b["), patch);
       }
       row.targets.forEach((target) => assert.match(run.stdout, new RegExp(`Judged, on ${target}, of run ${s.id}: good`)));
       // Scoring changes nothing of the run: its log, its folder, and its worktree's index.
@@ -381,8 +398,19 @@ test("hive score refuses a run that has not ended, one hive does not know, and a
   }
 });
 
-test("hive score gives no score, with why, for a scorer with nothing to judge, a reply whose label is not one of its own, and a session whose transcript is gone, and the other scores stand", async (t) => {
-  const rows: { name: string; scorers: Record<string, string>; replies: string[]; gone?: string; why: string; scored: string }[] = [
+test("hive score gives no score, with why, for a scorer with nothing to judge, a reply whose label is not one of its own, a session whose transcript is gone, and a judge that gives no answer in time, and the other scores stand", async (t) => {
+  const rows: {
+    name: string;
+    scorers: Record<string, string>;
+    replies: string[];
+    events?: RunEvent[];
+    env?: Record<string, string>;
+    gone?: string;
+    why: string;
+    scored: string;
+    /** What the first judge is told, beside what each is told. */
+    told?: string;
+  }[] = [
     {
       name: "a stage the run never entered",
       scorers: { "a-polish": scorer("Polish check", "stages: [polish]"), "b-plan": scorer("Plan check", "stages: [plan]") },
@@ -405,19 +433,41 @@ test("hive score gives no score, with why, for a scorer with nothing to judge, a
       why: `Review check, on the session ${REVIEW_1} of the worker reviewer, of run ID: no score, since the transcript of the session ${REVIEW_1} can no longer be found in CLAUDE/projects.`,
       scored: `Review check, on the session ${REVIEW_2} of the worker reviewer, of run ID: good`,
     },
+    {
+      name: "a judge that gives no answer in time",
+      scorers: { "a-plan": scorer("Plan check", "stages: [plan]"), "b-foreman": scorer("Foreman check", "workers: [foreman]") },
+      // The first judge waits, as one stuck on the API does, until hive kills it.
+      replies: ["", reply("good")],
+      env: { FAKE_CLAUDE_1_WAIT: "1", HIVE_JUDGE_TIMEOUT: "1" },
+      why: "Plan check, on the stage plan, entry 1, of run ID: no score, since the judge gave no answer within 1 second, so hive stopped it.",
+      scored: `Foreman check, on the session ${FOREMAN} of the worker foreman, of run ID: good`,
+    },
+    {
+      name: "a run with no blueprint, which logs no session",
+      scorers: { "a-foreman": scorer("Foreman check", "workers: [foreman]"), "b-run": scorer("Run check", "scopeMode: task") },
+      replies: [reply("good")],
+      events: [
+        { kind: "handoff", at: T(5), status: "done", summary: "Added the footer." },
+        { kind: "end", at: T(6), outcome: "done", reason: "the session handed off done", exitCode: null, signal: null },
+      ],
+      why: "Foreman check, on the worker foreman, of run ID: no score, since the run logs no session, as a run with no blueprint does not, so no session of the worker foreman can be found.",
+      scored: "Run check, on the whole run, of run ID: good",
+      told: "The run logs no session, as a run with no blueprint does not, so no transcript is here",
+    },
   ];
   for (const row of rows) {
     await t.test(row.name, (t) => {
-      const s = setup(t, row.scorers);
+      const s = setup(t, row.scorers, row.events);
       if (row.gone !== undefined) rmSync(path.join(s.claude, "projects", "-some-folder", `${row.gone}.jsonl`));
 
-      const run = score(s, row.replies);
+      const run = score(s, row.replies, undefined, row.env);
 
       assert.equal(run.code, 1, run.stderr);
       assert.equal(calls(s), row.replies.length);
       const named = (text: string) => text.replace("ID", s.id).replace("CLAUDE", s.claude);
       assert.ok(run.stdout.includes(named(row.why)), run.stdout);
       assert.ok(run.stdout.includes(named(row.scored)), run.stdout);
+      if (row.told !== undefined) assert.ok(argv(s, 1).at(-1)!.includes(row.told), argv(s, 1).at(-1));
     });
   }
 });

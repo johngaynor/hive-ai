@@ -38,6 +38,15 @@ export type Target =
 /** A target to judge, or what a scorer names that has nothing in the run to judge, with why. */
 export type Targeted = { ok: true; target: Target } | { ok: false; about: string; why: string };
 
+/**
+ * Whether the run logs its sessions. A run of a blueprint logs each, with its
+ * id; a run with no blueprint starts its foreman's session with no id of
+ * hive's, and logs none, so its transcript can't be found.
+ */
+function logsSessions(events: RunEvent[]): boolean {
+  return events.some((event) => event.kind === "session" || event.kind === "stage");
+}
+
 /** Each distinct session in the events, in the order it was first logged. */
 function sessionsOf(events: RunEvent[]): SessionRef[] {
   const seen = new Set<string>();
@@ -60,7 +69,8 @@ function sessionsOf(events: RunEvent[]): SessionRef[] {
  *   `stage` event to the next one, or the end of the log, so that it holds
  *   what its session said after its hand-off too, as it ended its turn. Its
  *   sessions are those logged in it; each is judged only within that time.
- * - `scopeMode: task` is the whole run, every session in it.
+ * - `scopeMode: task` is the whole run, every session in it. A run with no
+ *   blueprint logs no session, so it is judged from run.md and its changes.
  */
 export function targets(scorer: ResolvedScorer, events: RunEvent[]): Targeted[] {
   const target = scorer.target;
@@ -68,7 +78,10 @@ export function targets(scorer: ResolvedScorer, events: RunEvent[]): Targeted[] 
     return target.workers.flatMap((worker): Targeted[] => {
       const sessions = sessionsOf(events.filter((event): event is SessionEvent => event.kind === "session" && event.worker === worker));
       if (sessions.length === 0) {
-        return [{ ok: false, about: `the worker ${worker}`, why: `no session of the worker ${worker} is logged in the run` }];
+        const why = logsSessions(events)
+          ? `no session of the worker ${worker} is logged in the run`
+          : `the run logs no session, as a run with no blueprint does not, so no session of the worker ${worker} can be found`;
+        return [{ ok: false, about: `the worker ${worker}`, why }];
       }
       return sessions.map((ref) => ({ ok: true, target: { kind: "session", ...ref } }));
     });
@@ -155,23 +168,38 @@ function writeSessions(sessions: SessionRef[], window: TimeWindow | null, folder
   return { ok: true, files };
 }
 
+/** How long each git command that takes a worktree's change has, which a local one never comes near. */
+export const GIT_TIMEOUT_MS = 5 * 60 * 1000;
+
 /**
  * The change a run made in a worktree, from the commit its start logged,
  * with its new files that git does not ignore. It is taken through an index
  * of its own, GIT_INDEX_FILE in a temp folder, so that the worktree's own
- * index is left as it is. git reads only the worktree and its clone, and is
- * kept from asking anything, as the runner keeps it, should a partial clone
- * reach its remote for a file it lacks.
+ * index is left as it is. git is kept from asking anything, as the runner
+ * keeps it, and is stopped after GIT_TIMEOUT_MS, should a partial clone reach
+ * its remote for a file it lacks. The diff is a plain patch whatever the
+ * machine's git config says: no external diff tool, textconv filter or
+ * color, and the a/ and b/ prefixes.
  */
 export function worktreePatch(worktree: string, commit: string): string {
   const scratch = mkdtempSync(path.join(tmpdir(), "hive-index-"));
   try {
     const env = { ...noninteractive(worktree, process.env), GIT_INDEX_FILE: path.join(scratch, "index") };
     const git = (...args: string[]) =>
-      execFileSync("git", ["-C", worktree, ...args], { env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+      execFileSync("git", ["-C", worktree, ...args], {
+        env,
+        encoding: "utf8",
+        maxBuffer: 256 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: GIT_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      });
     git("read-tree", commit);
     git("add", "-A");
-    return git("diff", "--cached", commit);
+    return git(
+      "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative",
+      "--src-prefix=a/", "--dst-prefix=b/", commit, "--",
+    );
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -255,10 +283,15 @@ export function judgePrompt(scorer: ResolvedScorer): string {
 
 /** What the judge is asked: which target, of which run, and what each file in its folder holds. */
 function judgeMessage(scorer: ResolvedScorer, target: Target, runId: string, files: { file: string; about: string }[]): string {
+  const unlogged =
+    target.kind === "run" && target.sessions.length === 0
+      ? ["", "The run logs no session, as a run with no blueprint does not, so no transcript is here: judge it from what run.md and the patches show."]
+      : [];
   return [
     `Judge ${describeTarget(target)} of the run ${runId}, by the rubric of ${scorer.name}. The folder you are in holds:`,
     "",
     ...files.map((file) => `- ${file.file}: ${file.about}.`),
+    ...unlogged,
   ].join("\n");
 }
 
@@ -274,6 +307,8 @@ export interface ScoreRunOptions {
   run: RunSource;
   scorers: ResolvedScorer[];
   env: NodeJS.ProcessEnv;
+  /** How long each judge has to answer, in seconds. */
+  judgeSeconds: number;
   /** Called with each line as soon as it is known, in order. */
   each?: (line: ScoreLine) => void;
 }
@@ -301,7 +336,7 @@ export function scoreRun(options: ScoreRunOptions): ScoreLine[] {
       }
       const target = targeted.target;
       const about = describeTarget(target);
-      add({ scorer, about, result: checked(scorer, judgeTarget(scorer, target, run, configDir, env)) });
+      add({ scorer, about, result: checked(scorer, judgeTarget(scorer, target, run, configDir, env, options.judgeSeconds)) });
     }
   }
   return lines;
@@ -312,14 +347,21 @@ export function scoreRun(options: ScoreRunOptions): ScoreLine[] {
  * and removes the folder. A file call that fails, as on a transcript that
  * can't be read, gives no verdict, with why, rather than ending the scoring.
  */
-function judgeTarget(scorer: ResolvedScorer, target: Target, run: RunSource, configDir: string, env: NodeJS.ProcessEnv): Verdict {
+function judgeTarget(
+  scorer: ResolvedScorer,
+  target: Target,
+  run: RunSource,
+  configDir: string,
+  env: NodeJS.ProcessEnv,
+  seconds: number,
+): Verdict {
   let folder: string | null = null;
   try {
     folder = mkdtempSync(path.join(tmpdir(), "hive-score-"));
     const written = material(target, run, folder, configDir);
     if (!written.ok) return { ok: false, why: written.why };
     const message = judgeMessage(scorer, target, run.id, written.files);
-    return judge({ cwd: folder, prompt: judgePrompt(scorer), message, model: scorer.model }, env);
+    return judge({ cwd: folder, prompt: judgePrompt(scorer), message, model: scorer.model }, env, seconds);
   } catch (error) {
     return { ok: false, why: `hive could not write its material to judge: ${(error as Error).message}` };
   } finally {

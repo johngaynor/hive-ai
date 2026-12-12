@@ -992,14 +992,25 @@ that holds the target's material, and removed afterwards:
   entered its next stage. A tool's result longer than 4,000 characters is
   cut, with a note saying so.
 - For the whole run, the change of each worktree from the commit the run
-  started at, new files included, as `patches/<owner>/<name>.patch`.
+  started at, new files included, as `patches/<owner>/<name>.patch`: a plain
+  patch, whatever the machine's git config says, such as an external diff
+  tool.
+
+A run with no blueprint logs no session, since its foreman's session is
+started with no id of hive's, so the whole run is judged from `run.md` and
+its changes, and a scorer of its workers gets no score.
 
 The session is given the scorer's rubric, its labels with their scores, and
-the scorer's `model`, and may only read: its tools are Read, Grep and Glob,
-and Claude Code keeps no record of it. `HIVE_CLAUDE` names the command, as
-for a run. Its reply ends with a `label:` line and a `reason:` line, and hive
-checks that the label is one of the scorer's. `samplingRate` is not applied
-to a scoring a human asks for.
+the scorer's `model`, and may only read its folder: its tools are Read, Grep
+and Glob, which `--restricted` confines to the folder, it loads none of the
+user's, the project's or the folder's settings files, so none of their
+hooks, plugins or permission rules, and with `--strict-mcp-config` no MCP
+server, and Claude Code keeps no record of it. Only managed settings, which a
+machine's administrator sets, still apply. `HIVE_CLAUDE` names the command,
+as for a run. A judge has `HIVE_JUDGE_TIMEOUT` seconds to answer, 1200 unless
+it is set, and is killed after that, with no score. Its reply ends with a
+`label:` line and a `reason:` line, and hive checks that the label is one of
+the scorer's. `samplingRate` is not applied to a scoring a human asks for.
 
 Each score is a line, as:
 
@@ -1011,15 +1022,16 @@ or `which fails, below 0.6`. A target gets `no score, since <why>` instead,
 and the other scores still stand, when the run never entered the stage or
 ran no session of the worker, when a session's transcript can no longer be
 found, as once Claude Code has removed it, when its material could not be
-written, or when its judge failed, gave no label, or gave one that is not the
-scorer's. Hive keeps no copy of a
+written, or when its judge failed, gave no answer in time, gave no label, or
+gave one that is not the scorer's. Hive keeps no copy of a
 transcript, so a run can only be scored while Claude Code still has them.
 
 It refuses, says why, and judges nothing, for a tree that is not valid or
 declares no scorers, a run hive does not know, and one that has not ended:
 still running, stopped, waiting at a gate or waiting for the checks of its
 pull requests. It exits 0 when every target is scored, 1 when one has no
-score or it refuses, and 2 on a usage error.
+score or it refuses, and 2 on a usage error, as a `HIVE_JUDGE_TIMEOUT` that
+is not a positive number of seconds.
 
 ## Develop
 

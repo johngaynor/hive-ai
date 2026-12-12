@@ -12,11 +12,18 @@ import type { Output } from "./validate.ts";
 
 /**
  * Scores the run `id` in the home with the scorers of the tree at `treePath`,
- * as the tree is now, and prints a line for each target: its score, or why it
- * has none. Gives 0 when every target is scored, and 1 when a target has no
+ * as the tree is now, each judge given `judgeSeconds` to answer, and prints a
+ * line for each target: its score, or why it has none. Gives 0 when every target is scored, and 1 when a target has no
  * score, or the tree or the run is refused, which judges nothing.
  */
-export function runScore(treePath: string, id: string, home: string, env: NodeJS.ProcessEnv, output: Output): number {
+export function runScore(
+  treePath: string,
+  id: string,
+  judgeSeconds: number,
+  home: string,
+  env: NodeJS.ProcessEnv,
+  output: Output,
+): number {
   const result = resolve(readTree(treePath));
   if (!result.ok) {
     for (const error of result.errors) output.err(formatError(error));
@@ -50,6 +57,7 @@ export function runScore(treePath: string, id: string, home: string, env: NodeJS
     run: { id, dir: runDir(home, id), events },
     scorers,
     env,
+    judgeSeconds,
     each: (line) => output.out(formatLine(line, id)),
   });
   return lines.every((line) => line.result.ok) ? 0 : 1;

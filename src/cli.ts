@@ -14,6 +14,7 @@ import { runScore } from "./commands/score.ts";
 import { runValidate } from "./commands/validate.ts";
 import { runWaiting } from "./commands/waiting.ts";
 import { runWatch, watchInterval } from "./commands/watch.ts";
+import { judgeTimeout } from "./harness/judge.ts";
 import { hiveHome } from "./home.ts";
 
 const HELP = `Usage: hive <command> [options]
@@ -357,14 +358,22 @@ run did, event by event, and the transcript of each session, which Claude
 Code keeps in CLAUDE_CONFIG_DIR, or ~/.claude, under projects/. A stage's
 entry holds only what its sessions said from the entry until the next stage
 was entered. The whole run holds every session in full, and the change of
-each worktree from the commit the run started at, new files included.
+each worktree from the commit the run started at, new files included, as a
+plain patch whatever the machine's git config says. A run with no blueprint
+logs no session, so the whole run is judged from run.md and its changes,
+and a worker's sessions get no score.
 
 A judge is a headless Claude Code session, started in that folder with the
-scorer's rubric and labels, and its model, which may only read: its tools
-are Read, Grep and Glob, and Claude Code keeps no record of it. HIVE_CLAUDE
-names the command, which is claude unless it is set. Its reply ends with a
-label: line and a reason: line, and hive checks that the label is one of the
-scorer's. samplingRate is not applied to a scoring a human asks for.
+scorer's rubric and labels, and its model, which may only read its folder:
+its tools are Read, Grep and Glob, which restricted mode confines to the
+folder, it loads no settings file of the user's, the project's or the
+folder's, so none of their hooks, plugins or permission rules, and no MCP
+server, and Claude Code keeps no record of it. Only managed settings, which
+a machine's administrator sets, still apply. HIVE_CLAUDE names the command,
+which is claude unless it is set. A judge has HIVE_JUDGE_TIMEOUT seconds to
+answer, 1200 unless it is set, and is killed after that. Its reply ends with
+a label: line and a reason: line, and hive checks that the label is one of
+the scorer's. samplingRate is not applied to a scoring a human asks for.
 
 Each score is printed as a line:
 
@@ -375,8 +384,8 @@ or "which fails, below <passingScore>". A target gets "no score, since
 <why>" instead, and the other scores still stand, when the run never
 entered the stage or ran no session of the worker, when its session's
 transcript can no longer be found, when its material could not be written,
-or when its judge failed, or gave no label, or one that is not the
-scorer's.
+or when its judge failed, gave no answer in time, gave no label, or gave one
+that is not the scorer's.
 
 It refuses, says why, and judges nothing, for a tree that is not valid or
 declares no scorers, a run hive does not know, and a run that has not ended:
@@ -384,7 +393,8 @@ one still running, stopped, waiting at a gate, or waiting for the checks of
 its pull requests.
 
 Exits 0 when every target is scored, 1 when a target has no score or it
-refuses, and 2 on a usage error.
+refuses, and 2 on a usage error, as a HIVE_JUDGE_TIMEOUT that is not a
+positive number of seconds.
 `;
 
 const out = (line: string) => process.stdout.write(`${line}\n`);
@@ -493,13 +503,16 @@ async function main(argv: string[]): Promise<number> {
       }
       if (rest.length !== 1) return usage("log takes one run", LOG_HELP);
       return runLog(rest[0]!, hiveHome(), { out, err });
-    case "score":
+    case "score": {
       if (help) {
         process.stdout.write(SCORE_HELP);
         return 0;
       }
       if (rest.length !== 2) return usage("score takes one tree and one run", SCORE_HELP);
-      return runScore(rest[0]!, rest[1]!, hiveHome(), process.env, { out, err });
+      const timeout = judgeTimeout(process.env);
+      if (!timeout.ok) return usage(timeout.message, SCORE_HELP);
+      return runScore(rest[0]!, rest[1]!, timeout.seconds, hiveHome(), process.env, { out, err });
+    }
     default:
       return usage(`${command} is not a hive command`, HELP);
   }
