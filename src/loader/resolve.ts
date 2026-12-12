@@ -19,7 +19,9 @@
 // second chain, by the same rules: an omitted field inherits, and so does
 // `runner: null`; secrets and mcpServers replace the inherited ones whole.
 // A scorer never takes a model from workerDefaults: one set at neither level
-// is "", which leaves it to Claude Code, as it does for a worker.
+// is "", which leaves it to Claude Code, as it does for a worker. The model
+// keeps scorerDefaults' own model too, for a judge that is no scorer's, as a
+// benchmark's correctness scorer.
 //
 // Scorers and suites are keyed by their folder's name, their slug, which is
 // a stable path; each keeps its name, which is its identity in OFS.
@@ -141,6 +143,7 @@ export function resolve(tree: Tree): ResolveResult {
       blueprint,
       scorers: Object.fromEntries(tree.scorers.map((file) => [file.slug, scorerOf(file, factory.scorerDefaults ?? {})])),
       benchmarks: Object.fromEntries(tree.benchmarks.map((suite) => [suite.slug, suiteOf(suite)])),
+      scorerDefaults: { model: factory.scorerDefaults?.model ?? "" },
     },
   };
 }

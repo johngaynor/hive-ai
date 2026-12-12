@@ -63,6 +63,45 @@ export function startPoint(clone: string): StartPoint {
   return { ok: true, base, commit: commit.stdout.trim() };
 }
 
+/** A commit a benchmark's task pins, as its clone has it, or why the clone can't have it. */
+export type Pinned = { ok: true; commit: string } | { ok: false; reason: string };
+
+/** How long the fetch of a pinned commit has, after which it is stopped. */
+export const PIN_FETCH_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * The commit `sha` in the clone: looked for there first, with `git cat-file
+ * -e`, and otherwise fetched from its `origin` by its SHA, with no tags and
+ * nothing that can ask, as noninteractive() says, stopped after
+ * PIN_FETCH_TIMEOUT_MS. Only the clone's objects change: the fetch updates no
+ * branch and no remote-tracking ref.
+ */
+export function pinnedCommit(clone: string, sha: string): Pinned {
+  const env = noninteractive(clone, process.env);
+  const git = (...args: string[]) =>
+    spawnSync("git", ["-C", clone, ...args], { encoding: "utf8", env, timeout: PIN_FETCH_TIMEOUT_MS, killSignal: "SIGKILL" });
+  // Read as a commit's SHA alone, so that nothing in it is taken as an option or a revision of another kind.
+  if (!/^[0-9a-f]{40}$/i.test(sha)) return { ok: false, reason: `${sha} is not a commit's full SHA` };
+  const has = () => git("cat-file", "-e", `${sha}^{commit}`).status === 0;
+  if (has()) return { ok: true, commit: sha.toLowerCase() };
+  if (git("remote", "get-url", "origin").status !== 0) return { ok: false, reason: "the clone does not have it, and has no origin to fetch it from" };
+  const fetch = git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", sha.toLowerCase());
+  if (fetch.error !== undefined) {
+    const timedOut = (fetch.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
+    return {
+      ok: false,
+      reason: timedOut
+        ? `the clone does not have it, and git fetch from its origin did not end within ${PIN_FETCH_TIMEOUT_MS / 1000} seconds`
+        : `the clone does not have it, and git could not run: ${fetch.error.message}`,
+    };
+  }
+  if (fetch.status !== 0) {
+    return { ok: false, reason: `neither the clone nor its origin has it: git fetch origin failed: ${oneLine(fetch.stderr) || `exit code ${fetch.status}`}` };
+  }
+  if (!has()) return { ok: false, reason: "the clone's origin gave no such commit" };
+  return { ok: true, commit: sha.toLowerCase() };
+}
+
 /**
  * The environment for a git command that reaches the clone's remote with no
  * one to answer it, so that nothing it runs can ask anything:

@@ -8,6 +8,7 @@
 // frontmatter, keeping the body after them as the worker's prompt or the
 // scorer's rubric.
 
+import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -242,6 +243,29 @@ function listFolder(root: string, rel: string, errors: TreeError[], options: { d
   return listed
     .filter((entry) => options.dotNames === true || !entry.name.startsWith("."))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** Which version of a tree a benchmark ran: the commit of the git clone it is in, and whether its folder has changed since. */
+export interface TreeVersion {
+  /** The commit the clone's HEAD is at, or `null` when the tree is in no git clone, or one with no commit. */
+  commit: string | null;
+  /** Whether git sees a change in the tree's folder since that commit, new files included, or `null` with no commit. */
+  changed: boolean | null;
+}
+
+/**
+ * The commit the git clone that holds the tree is at, and whether git sees a
+ * change in the tree's folder since, from `git rev-parse` and `git status
+ * --porcelain`, which reach no remote and take no lock.
+ */
+export function treeVersion(root: string): TreeVersion {
+  const git = (...args: string[]) =>
+    spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  const head = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}");
+  if (head.error !== undefined || head.status !== 0) return { commit: null, changed: null };
+  const status = git("status", "--porcelain", "--untracked-files=all", "--", ".");
+  const changed = status.error !== undefined || status.status !== 0 ? null : status.stdout.trim() !== "";
+  return { commit: head.stdout.trim(), changed };
 }
 
 /** Reads a file of the tree as text with LF line endings, or records why it can't. */

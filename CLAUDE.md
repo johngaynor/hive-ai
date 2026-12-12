@@ -32,15 +32,16 @@ An area is one file, `test/<area>.test.ts`, run with
 
 | A change to | Needs |
 |---|---|
-| `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate`, `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch` and `score` |
-| `src/model.ts` | `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch` and `score` |
+| `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate`, `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/model.ts` | `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
 | `src/commands/resolve.ts` | `resolve` |
-| `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `blueprint`, `resume`, `gates`, `handoff`, `install`, `deliver`, `watch` and `score` |
-| `src/home.ts`, `src/commands/repo.ts` | `repo`, `run`, `blueprint`, `resume` and `gates` |
-| `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch` and `score` |
-| `src/blueprint.ts` | `run`, `blueprint`, `resume`, `gates`, `handoff`, `deliver` and `watch` |
-| `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch` and `score` |
-| `src/score.ts`, `src/harness/judge.ts`, `src/harness/transcript.ts`, `src/commands/score.ts` | `score` |
+| `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `blueprint`, `resume`, `gates`, `handoff`, `install`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/home.ts`, `src/commands/repo.ts` | `repo`, `run`, `blueprint`, `resume`, `gates` and `benchmark` |
+| `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/blueprint.ts` | `run`, `blueprint`, `resume`, `gates`, `handoff`, `deliver`, `watch` and `benchmark` |
+| `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/score.ts`, `src/harness/judge.ts`, `src/harness/transcript.ts`, `src/commands/score.ts` | `score` and `benchmark` |
+| `src/benchmark.ts`, `src/store/benchmarks.ts`, `src/commands/benchmark.ts` | `benchmark` |
 | `src/deliver.ts`, `src/forge/**`, `test/fixtures/fake-gh` | `deliver`, `run`, `blueprint`, `gates` and `watch` |
 | `src/commands/resume.ts` | `resume`, `gates`, `deliver` and `watch` |
 | `src/gates.ts`, `src/commands/answer.ts` | `gates`, `handoff`, `blueprint`, `resume`, `deliver` and `watch` |

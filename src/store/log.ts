@@ -15,18 +15,22 @@ export interface RunRepository {
   name: string;
   /** The clone its worktree is made from. */
   clone: string;
-  /** The commit the worktree is made at: the tip of origin's default branch, fetched as the run started, or else the clone's HEAD. */
+  /**
+   * The commit the worktree is made at: the tip of origin's default branch,
+   * fetched as the run started, or else the clone's HEAD, or for a benchmark's
+   * trial, the commit its task pins.
+   */
   commit: string;
   /**
    * The branch the worktree is made on, `hive/<run>`, which starts at
-   * `commit`. Absent in a start an earlier hive logged, whose worktrees are
-   * detached.
+   * `commit`. Absent in a start an earlier hive logged, and in a benchmark's
+   * trial, whose worktrees are detached.
    */
   branch?: string;
   /** The name of origin's default branch the commit came from, or `null` when it came from the clone's HEAD. */
   base?: string | null;
-  /** Whether the commit came from the clone's `origin` or its `HEAD`. */
-  from?: "origin" | "head";
+  /** Whether the commit came from the clone's `origin`, its `HEAD`, or the `pin` of a benchmark's task. */
+  from?: "origin" | "head" | "pin";
 }
 
 export interface StartEvent {
