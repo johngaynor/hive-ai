@@ -9,12 +9,14 @@ The review step reads it from `main`, never from the branch under review, so a c
 - `.github/`
 - `package.json`
 - `src/commands/answer.ts`
+- `src/commands/resume.ts`
 - `src/commands/watch.ts`
 - `src/deliver.ts`
 - `src/forge/`
 - `src/gates.ts`
 - `src/handoff.ts`
 - `src/harness/`
+- `src/run.ts`
 - `src/runner/`
 - `src/watch.ts`
 
@@ -24,16 +26,18 @@ A bug in any of them reaches past hive itself, or breaks its promise that an age
 The `.github/` folder holds the `tests` workflow and the ruleset that guard what merges into `main`.
 The `package.json` file says what each checkout installs, what it runs on install (`prepare`), and what the `hive` command runs.
 The commands `hive answer` and `hive watch`, in `src/commands/answer.ts` and `src/commands/watch.ts`, each refuse to run inside a run's session, where `HIVE_RUN` is set, so that only a human answers a gate.
+The command `hive resume`, in `src/commands/resume.ts`, claims a run before it carries it on, so that two hives never carry on one run, nor run its delivery stage twice.
 The delivery stage, in `src/deliver.ts`, commits, pushes and opens pull requests.
 The forge, in `src/forge/`, runs `gh` against GitHub.
-The gate check, in `src/gates.ts`, checks a gate's answer before it is recorded, and refuses a delivery stage's `merged` or `closed` from anyone but `hive watch`, so that only a merge or a close on GitHub ends a delivery.
+The gate check, in `src/gates.ts`, checks a gate's answer before it is recorded, and refuses a delivery stage's `merged` or `closed` from anyone but `hive watch`, so that only a merge seen on GitHub ends a run done from a delivery stage.
 The hand-off check, in `src/handoff.ts`, checks a hand-off against its stage before anything is recorded.
 The harness, in `src/harness/`, starts `claude` with its permission mode, its allowed and denied commands, its environment and the `hive` shim.
+The run's start, in `src/run.ts`, checks before anything is made that each clone's origin names the GitHub repository its delivery stage pushes to, the one check of it before the push, and that `gh` is signed in, and it logs each run's end.
 The runner, in `src/runner/`, runs git on the machine's clones, with a push that is never forced and git kept from asking.
 The watch, in `src/watch.ts`, records what it reads on GitHub as a human's answer to a delivery gate.
 
-The rest of the core, such as `src/blueprint.ts`, `src/store/` and `src/loader/`, is not on the list: it acts on what has been checked already, or only reads.
-That holds for `src/home.ts` too, which runs git only to read a clone, with `git rev-parse`.
+The rest of `src/`, such as `src/blueprint.ts`, `src/store/`, `src/loader/` and the other commands, is not on the list: it acts on hand-offs and answers the files above have checked, keeps the run's log, only reads, or hands its work to the files above or to `src/home.ts`.
+The home, in `src/home.ts`, stays off too: it keeps hive's own list of clones, in `HIVE_HOME`, and runs git only to read a clone, with `git rev-parse`.
 Docs, example trees and tests are not on it either, so a change to them alone is never high-tier.
 A new path goes at its sorted place in the list, one a line.
 
