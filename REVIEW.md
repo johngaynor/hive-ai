@@ -43,7 +43,7 @@ A new path goes at its sorted place in the list, one a line.
 
 ## Failures
 
-- Code outside `src/loader/` that reads a tree's files, or a loader that follows a symlink or reads outside the tree's root.
+- Code outside `src/loader/` that reads a tree's files, or a loader that follows a symlink or reads outside the tree's root, but for the git of `treeVersion`, which the Rules section of `CLAUDE.md` allows.
 - Any change under `schemas/ofs-0.1/`, which is Warp's, copied byte for byte.
 - A key of hive's own in a tree outside `x-hive`, or a core OFS field read other than as OFS's `SPEC.md` writes it.
 - A commit message that does not follow Conventional Commits.

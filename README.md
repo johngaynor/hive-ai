@@ -1090,8 +1090,10 @@ as for `hive score`.
 
 The result is an append-only log at `HIVE_HOME/benchmarks/<id>/log.jsonl`,
 whose id is made as a run's is. It names the suite, the tree's folder, the
-commit of the git clone the tree is in, or `null` outside one, and whether
-`git status` showed the tree changed since, then, for each task and
+commit of the git clone the tree is in, or `null` outside one or when the
+commit does not hold the tree's `factory.yaml`, as for a tree in a folder the
+clone ignores, and whether `git status` showed a change since in the tree's
+folder or in a file of the tree hive read, though git ignores it, then, for each task and
 configuration, the trial's run as it starts, and its verdict and reason, or
 why it was not run or not judged.
 
@@ -1109,7 +1111,7 @@ passed:
 
 ```
 the task add-footer under sonnet: fail, in run 20261212T055237Z-a1b2. The run stopped at plan's approval, before README.md changed.
-the task add-footer under opus: not run, since no clone is set for johngaynor/hive-ai, whose commit f6ce0ad7de6344586a81e022cb64c1229ff657a6 the task pins: set one with hive repo set johngaynor/hive-ai <path>.
+the task add-footer under opus: not judged, in run 20261212T055912Z-e5f6, since the judge gave no answer within 1200 seconds, so hive stopped it.
 Benchmark 20261212T055230Z-c3d4 of Footer, kept in /Users/me/.hive/benchmarks/20261212T055230Z-c3d4: 0 of 2 trials passed (0%).
 ```
 

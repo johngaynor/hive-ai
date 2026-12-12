@@ -3,7 +3,7 @@
 // keeps the result in HIVE_HOME/benchmarks/<id>/.
 
 import { describeTrial, runSuite } from "../benchmark.ts";
-import { readTree, treeVersion } from "../loader/read.ts";
+import { readTree, treeFiles, treeVersion } from "../loader/read.ts";
 import { resolve } from "../loader/resolve.ts";
 import { benchmarksDir, foldBenchmark, readBenchmarkEvents } from "../store/benchmarks.ts";
 import type { BenchmarkEvent } from "../store/benchmarks.ts";
@@ -11,6 +11,7 @@ import { listed } from "../handoff.ts";
 import { thisHive } from "./run.ts";
 import { formatError } from "./validate.ts";
 import type { Output } from "./validate.ts";
+import type { BlueprintStage } from "../model.ts";
 
 /**
  * Runs the suite whose folder in the tree's benchmarks/ is `slug`, each judge
@@ -28,7 +29,8 @@ export async function runBenchmark(
   env: NodeJS.ProcessEnv,
   output: Output,
 ): Promise<number> {
-  const result = resolve(readTree(treePath));
+  const tree = readTree(treePath);
+  const result = resolve(tree);
   if (!result.ok) {
     for (const error of result.errors) output.err(formatError(error));
     output.err(`hive: ${treePath} is not a valid tree, so no benchmark was run`);
@@ -48,7 +50,7 @@ export async function runBenchmark(
     benchmark = await runSuite({
       factory,
       tree: treePath,
-      version: treeVersion(treePath),
+      version: treeVersion(treePath, treeFiles(tree, promptFiles(Object.values(factory.blueprint?.stages ?? {})))),
       suite,
       options: { home, env, output, hive: thisHive() },
       judgeSeconds,
@@ -70,6 +72,14 @@ export async function runBenchmark(
     `Benchmark ${benchmark.id} of ${suite.name}, kept in ${benchmarksDir(home)}/${benchmark.id}: ${passed} of ${total} ${total === 1 ? "trial" : "trials"} passed${rate}${stopped}.`,
   );
   return state.trials.every((trial) => trial.outcome === "pass" || trial.outcome === "fail") ? 0 : 1;
+}
+
+/** The prompt file each stage reads its prompt from, in nested scopes too, from the tree's root. */
+function promptFiles(stages: BlueprintStage[]): string[] {
+  return stages.flatMap((stage) => [
+    ...(stage.promptFile === null ? [] : [stage.promptFile]),
+    ...promptFiles(Object.values(stage.scope?.stages ?? {})),
+  ]);
 }
 
 /**

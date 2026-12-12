@@ -96,8 +96,10 @@ or edge, on a gate that lists no answers, a gate with a when whose name has
 a comma or is none, or a stage whose every edge an answer takes.
 
 Then it makes a run in HIVE_HOME/runs/<run>/, logs its start, makes a
-detached worktree at work/<owner>/<name> of each repository it prepares, at
-the HEAD of its clone, and runs the foreman as a headless Claude Code session
+worktree at work/<owner>/<name> of each repository it prepares, on the run's
+branch, hive/<run>, which starts at the default branch of its clone's
+origin, fetched as the run starts, or at the clone's HEAD, with a warning,
+when origin can't be reached, and runs the foreman as a headless Claude Code session
 in work/, given the foreman's prompt, the ask and its model. HIVE_CLAUDE
 names the command, which is claude unless it is set. The repositories it
 prepares are each one not deferred, and each that the requiredRepos of the
@@ -433,8 +435,9 @@ seconds to answer, 1200 unless it is set, at most a year, and is killed after
 that.
 
 The result is kept in HIVE_HOME/benchmarks/<id>/log.jsonl: the suite, the
-tree and the commit of the git clone it is in, with whether the tree had
-changed since, and for each task and configuration, its run, and its verdict
+tree and the commit of the git clone it is in, or null when that commit does
+not hold its factory.yaml, with whether the tree's folder, or a file of the
+tree hive read, though git ignores it, had changed since, and for each task and configuration, its run, and its verdict
 and reason, or why it was not run or not judged. A trial is not run, and the
 others still are, when its task pins a commit its repository's clone can't
 have, or a repository with no clone set, naming the repository and the commit.

@@ -31,6 +31,15 @@ export function repoKey(repo: RepoName): string {
   return `${repo.owner}/${repo.name}`;
 }
 
+/**
+ * A repository's `owner/name` with its case folded, by which two names of one
+ * repository match: GitHub's owners and names are not case-sensitive, and
+ * nor is a Mac's disk, where each one's worktree is made.
+ */
+export function foldedRepoKey(repo: RepoName): string {
+  return repoKey(repo).toLowerCase();
+}
+
 /** Each repository's clone, by its `owner/name`; `{}` when none is set. */
 export function readRepos(home: string): Record<string, string> {
   let text: string;

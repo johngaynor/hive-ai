@@ -26,7 +26,7 @@
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { checkClone, cloneOf, headCommit, readRepos, repoKey } from "./home.ts";
+import { checkClone, cloneOf, foldedRepoKey, headCommit, readRepos, repoKey } from "./home.ts";
 import { checkBlueprint, isDelivery, runStages } from "./blueprint.ts";
 import { forgeFor } from "./forge/forge.ts";
 import { STOP_GRACE_MS, startSession } from "./harness/claude-code.ts";
@@ -133,13 +133,13 @@ export async function runModel(
       `the foreman ${foreman.name} runs on the ${foreman.harness.type} harness, and hive runs only ${DEFAULT_HARNESS} so far`,
     );
   }
-  // A trial's pins, by the owner/name of their repositories, since hive keeps one clone for each.
+  // A trial's pins, by the owner/name of their repositories, case folded, since hive keeps one clone for each.
   const pins = new Map<string, RepoPin>();
   for (const pin of trial?.pins ?? []) {
-    const key = repoKey(pin);
+    const key = foldedRepoKey(pin);
     const pinned = pins.get(key);
     if (pinned !== undefined && pinned.commit.toLowerCase() !== pin.commit.toLowerCase()) {
-      problems.push(`the task pins ${key} at more than one commit, ${pinned.commit} and ${pin.commit}`);
+      problems.push(`the task pins ${repoKey(pin)} at more than one commit, ${pinned.commit} and ${pin.commit}`);
     }
     pins.set(key, pinned ?? pin);
   }
@@ -148,21 +148,29 @@ export async function runModel(
   const delivered: string[] = [];
   // Each one's branch is named once the run has its id.
   const found: (Omit<RunRepository, "branch"> & { warning: string | null })[] = [];
-  const seen = new Set<string>();
+  // Each owner/name prepared so far, as it is spelled, by its folded key.
+  const seen = new Map<string, string>();
   const repos = readRepos(home);
   for (const repo of trialRepositories(factory, [...pins.values()])) {
     const key = repoKey(repo);
-    if (seen.has(key)) {
+    const before = seen.get(foldedRepoKey(repo));
+    if (before === key) {
       problems.push(`${key} is declared on more than one forge, and hive keeps one clone for each owner/name`);
       continue;
     }
-    seen.add(key);
+    if (before !== undefined) {
+      problems.push(
+        `${before} and ${key} are both declared, and name one repository, since owners and names are not case-sensitive, and hive keeps one clone for each owner/name`,
+      );
+      continue;
+    }
+    seen.set(foldedRepoKey(repo), key);
     // Its worktree goes at work/<owner>/<name>, so a part such as .. would put it elsewhere.
     if (!key.split("/").every((part) => part !== "" && part !== "." && part !== "..")) {
       problems.push(`${key} can't name a folder inside the run's folder`);
       continue;
     }
-    const pin = pins.get(key);
+    const pin = pins.get(foldedRepoKey(repo));
     const pinned = pin === undefined ? "" : `, whose commit ${pin.commit} the task pins`;
     const clone = cloneOf(repos, repo);
     if (clone === undefined) {
@@ -175,7 +183,7 @@ export async function runModel(
       continue;
     }
     if (pin !== undefined) {
-      const had = pinnedCommit(check.path, pin.commit);
+      const had = await pinnedCommit(check.path, pin.commit, env);
       if (!had.ok) {
         problems.push(`the commit ${pin.commit} of ${key}, which the task pins, can't be had from its clone ${check.path}: ${had.reason}`);
         continue;
@@ -267,15 +275,16 @@ export async function runModel(
 /**
  * The repositories a trial prepares: those a run of the model would, and each
  * pinned one besides, as the model declares it, or as the pin names it when
- * the model does not declare it.
+ * the model does not declare it. A pin names a repository whatever the case
+ * of its owner and name.
  */
 function trialRepositories(factory: ResolvedFactory, pins: RepoPin[]): Repository[] {
   const prepared = preparedRepositories(factory);
   const more = pins
-    .filter((pin) => !prepared.some((repo) => repoKey(repo) === repoKey(pin)))
+    .filter((pin) => !prepared.some((repo) => foldedRepoKey(repo) === foldedRepoKey(pin)))
     .map(
       (pin): Repository =>
-        factory.repositories.find((repo) => repoKey(repo) === repoKey(pin)) ?? {
+        factory.repositories.find((repo) => foldedRepoKey(repo) === foldedRepoKey(pin)) ?? {
           owner: pin.owner,
           name: pin.name,
           codeForge: pin.codeForge,
@@ -362,7 +371,8 @@ export function workerSpec(factory: ResolvedFactory, name: string, run: RunFolde
 /**
  * Makes a worktree of each repository at work/<owner>/<name> in the run's
  * folder, on the run's branch, which starts at the commit the run found, or
- * detached at it for a start an earlier hive logged with no branch. Leaves one
+ * detached at it for a repository logged with no branch: each of a
+ * benchmark's trial, and each of a start an earlier hive logged. Leaves one
  * that is there already as it is. Gives why one could not be made, or `null`.
  */
 export function makeWorktrees(run: RunFolder, repositories: RunRepository[]): string | null {

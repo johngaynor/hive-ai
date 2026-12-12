@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFi
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { REPO, deliveryEnv, git, githubClone, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
+import { REPO, deliveryEnv, git, gitClone, githubClone, runCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
+import { pinnedCommit } from "../src/runner/worktree.ts";
 import type { GithubClone, Run, TreeFiles } from "./helpers.ts";
 
 const FAKE_CLAUDE = path.join(REPO, "test", "fixtures", "fake-claude");
@@ -466,12 +467,6 @@ for (const row of verdicts) {
   test(`hive benchmark judges each trial against its task's success criteria, and keeps the result: ${row.name}`, (t) => {
     const s = setup(t, { "factory.yaml": FACTORY, "benchmarks/footer/suite.yaml": suite("worker: foreman", row.more, ["footer"]) });
     writeTask(s, "footer", task([`johngaynor/hive-ai@${s.first}`]));
-    // The tree is a git clone of its own, at a commit.
-    git(s.tree, "init", "-q");
-    git(s.tree, "add", ".");
-    git(s.tree, "-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
-      "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "the tree");
-    const commit = git(s.tree, "rev-parse", "HEAD");
 
     const run = benchmark(s, [{ blocks: ["status: done\nsummary: Added the footer."], judge: row.judge }]);
     assert.equal(run.code, row.code, run.stderr);
@@ -492,8 +487,9 @@ for (const row of verdicts) {
       kind: "start",
       suite: { slug: "footer", name: "Footer" },
       tree: s.tree,
-      commit,
-      changed: false,
+      // The tree is in no git clone.
+      commit: null,
+      changed: null,
       tasks: ["footer"],
       configurations: [],
     });
@@ -511,9 +507,93 @@ for (const row of verdicts) {
 /** A SHA no repository here has. */
 const MISSING = "0123456789abcdef0123456789abcdef01234567";
 
+/** Makes the tree a git clone of its own, with what `before` writes first, and commits all that git does not ignore. */
+function commitTree(s: Setup, before: () => void = () => {}): string {
+  git(s.tree, "init", "-q");
+  before();
+  git(s.tree, "add", ".");
+  git(s.tree, "-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+    "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "the tree");
+  return git(s.tree, "rev-parse", "HEAD");
+}
+
+const versions: {
+  name: string;
+  /** Puts the tree in a clone, and changes it as the row says, giving the commit it names, or `null`. */
+  place: (s: Setup) => string | null;
+  changed: boolean | null;
+}[] = [
+  { name: "a tree its clone holds, unchanged", place: (s) => commitTree(s), changed: false },
+  {
+    name: "a file of the tree edited since its commit",
+    place: (s) => {
+      const commit = commitTree(s);
+      writeFileSync(path.join(s.tree, "factory.yaml"), `${FACTORY}# Edited.\n`);
+      return commit;
+    },
+    changed: true,
+  },
+  {
+    name: "a file of the tree that the clone ignores",
+    place: (s) => commitTree(s, () => writeFileSync(path.join(s.tree, ".gitignore"), "workers/reviewer/\n")),
+    changed: true,
+  },
+  {
+    name: "a tree whose clone ignores it, and holds none of it",
+    place: (s) => {
+      commitTree(s, () => writeFileSync(path.join(s.tree, ".gitignore"), "*\n!.gitignore\n"));
+      return null;
+    },
+    changed: null,
+  },
+];
+
+for (const row of versions) {
+  test(`hive benchmark keeps the commit the tree is at, and whether it changed since: ${row.name}`, (t) => {
+    const s = setup(t, { "factory.yaml": FACTORY, "benchmarks/footer/suite.yaml": suite("worker: foreman", "", ["footer"]) });
+    writeTask(s, "footer", task([`johngaynor/hive-ai@${s.first}`]));
+    const commit = row.place(s);
+
+    const run = benchmark(s, [{ blocks: ["status: done\nsummary: Added the footer."], judge: reply("pass") }]);
+    assert.equal(run.code, 0, run.stderr);
+    const start = result(s)[0]!;
+    assert.deepEqual([start.commit, start.changed], [commit, row.changed]);
+  });
+}
+
+test("the fetch of a pinned commit is stopped at its limit, with the ssh it started", async (t) => {
+  const clone = gitClone(t);
+  const folder = tempDir(t);
+  // An ssh that writes its pid, then waits on a network that never answers.
+  const ssh = path.join(folder, "ssh");
+  const pidFile = path.join(folder, "pid");
+  writeFileSync(ssh, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 60\n`, { mode: 0o755 });
+  git(clone.path, "remote", "add", "origin", "ssh://git@example.invalid/acme/shop.git");
+
+  const pinned = await pinnedCommit(clone.path, MISSING, { ...process.env, GIT_SSH_COMMAND: ssh }, 1000);
+  assert.deepEqual(pinned, {
+    ok: false,
+    reason: "the clone does not have it, and git fetch from its origin did not end within 1 second, so hive stopped it",
+  });
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  const alive = () => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  await waitFor(() => !alive(), "the ssh to be gone");
+});
+
 const pins: {
   name: string;
-  /** The pin of the task `other`, from the setup, and why its trial is not run, or `null` when it runs. */
+  /**
+   * The pin of the task `other`, from the setup, and how the reason its trial
+   * is not run starts, in hive's own words before any of git's, or `null` when
+   * it runs.
+   */
   pin: (s: Setup, t: TestContext) => string;
   notRun: ((s: Setup) => string) | null;
 }[] = [
@@ -521,7 +601,7 @@ const pins: {
     name: "a commit neither the clone nor its origin has is not run",
     pin: () => `johngaynor/hive-ai@${MISSING}`,
     notRun: (s) =>
-      `the commit ${MISSING} of johngaynor/hive-ai, which the task pins, can't be had from its clone ${realpathSync(s.clone.path)}: neither the clone nor its origin has it: git fetch origin failed: fatal: git upload-pack: not our ref ${MISSING}`,
+      `the commit ${MISSING} of johngaynor/hive-ai, which the task pins, can't be had from its clone ${realpathSync(s.clone.path)}: neither the clone nor its origin has it: git fetch origin failed: `,
   },
   {
     name: "a pinned repository with no clone set is not run",
@@ -544,6 +624,11 @@ const pins: {
     },
     notRun: null,
   },
+  {
+    name: "a pin that spells its repository in another case is the repository the factory declares",
+    pin: (s) => `JohnGaynor/Hive-AI@${s.first}`,
+    notRun: null,
+  },
 ];
 
 for (const row of pins) {
@@ -560,17 +645,21 @@ for (const row of pins) {
     const logged = result(s);
     if (row.notRun === null) {
       assert.equal(ids.length, 2);
+      // One worktree of the one repository, as the factory spells it.
+      assert.deepEqual(
+        (runEvents(s, ids[0]!)[0]!.repositories as { owner: string; name: string; commit: string }[]).map((repo) => [repo.owner, repo.name, repo.commit]),
+        [["johngaynor", "hive-ai", pin.split("@")[1]]],
+      );
       const worktree = path.join(s.home, "runs", ids[0]!, "work", "johngaynor", "hive-ai");
       assert.equal(git(worktree, "rev-parse", "HEAD"), pin.split("@")[1]);
       assert.deepEqual(logged.filter((event) => event.kind === "verdict").map((event) => event.task), ["other", "footer"]);
       return;
     }
-    const reason = row.notRun(s);
     assert.equal(ids.length, 1, "the other task still runs");
-    assert.deepEqual(
-      logged.filter((event) => event.kind === "notrun").map((event) => [event.task, event.reason]),
-      [["other", reason]],
-    );
+    const notRun = logged.filter((event) => event.kind === "notrun");
+    assert.deepEqual(notRun.map((event) => event.task), ["other"]);
+    const reason = notRun[0]!.reason as string;
+    assert.ok(reason.startsWith(row.notRun(s)), reason);
     assert.deepEqual(logged.filter((event) => event.kind === "verdict").map((event) => [event.task, event.run]), [["footer", ids[0]]]);
     assert.equal(run.stdout.split("\n")[0], `the task other: not run, since ${reason}.`);
     assert.match(run.stdout, /: 1 of 2 trials passed \(50%\)\.\n$/);

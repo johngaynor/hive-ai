@@ -1,16 +1,18 @@
 // The local runner: a run's sessions work in git worktrees on this machine,
-// made from the clones `hive repo set` records, each on the run's branch. A
-// delivery stage commits each worktree's change there, and pushes the branch
-// to the clone's origin, never forced.
+// made from the clones `hive repo set` records, each on the run's branch, or
+// detached for a benchmark's trial, which makes no branch, and for a run an
+// earlier hive started, which logged none. A delivery stage commits each
+// worktree's change on the run's branch, and pushes the branch to the clone's
+// origin, never forced.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 export type WorktreeResult = { ok: true } | { ok: false; message: string };
 
 /**
  * Adds a worktree of the clone at `dest`, on a new branch `branch` that starts
- * at `commit`, or detached at `commit` when `branch` is `null`, as for a run
- * whose start an earlier hive logged.
+ * at `commit`, or detached at `commit` when `branch` is `null`, as for a
+ * benchmark's trial, or a run whose start an earlier hive logged.
  */
 export function addWorktree(clone: string, commit: string, dest: string, branch: string | null): WorktreeResult {
   const on = branch === null ? ["--detach"] : ["-b", branch];
@@ -66,40 +68,98 @@ export function startPoint(clone: string): StartPoint {
 /** A commit a benchmark's task pins, as its clone has it, or why the clone can't have it. */
 export type Pinned = { ok: true; commit: string } | { ok: false; reason: string };
 
-/** How long the fetch of a pinned commit has, after which it is stopped. */
+/** How long each git command that looks for or fetches a pinned commit has, after which it is stopped. */
 export const PIN_FETCH_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** How a git command that was given a time limit ended. */
+export interface Bounded {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  /** Why it could not be run, or `null`. */
+  error: string | null;
+  /** Whether it was stopped at its limit. */
+  timedOut: boolean;
+}
+
+/**
+ * Runs git with `args` in a process group of its own, with nothing on its
+ * stdin, and once `ms` have passed kills the whole group: git, and each
+ * process it started to reach a remote, such as ssh or git-remote-https,
+ * which would otherwise be left waiting on the network after git was killed.
+ */
+export function boundedGit(args: string[], env: NodeJS.ProcessEnv, ms: number): Promise<Bounded> {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    const child = spawn("git", args, { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        // The group's id is git's pid, since it leads a group of its own.
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // The group has ended already.
+      }
+    }, ms);
+    const done = (result: Omit<Bounded, "stdout" | "stderr" | "timedOut">) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ...result, stdout, stderr, timedOut });
+    };
+    child.on("error", (error) => done({ status: null, error: error.message }));
+    child.on("close", (status) => done({ status, error: null }));
+  });
+}
 
 /**
  * The commit `sha` in the clone: looked for there first, with `git cat-file
  * -e`, and otherwise fetched from its `origin` by its SHA, with no tags and
- * nothing that can ask, as noninteractive() says, stopped after
- * PIN_FETCH_TIMEOUT_MS. Only the clone's objects change: the fetch updates no
- * branch and no remote-tracking ref.
+ * nothing that can ask, as noninteractive() says. Each git command is stopped
+ * after `ms`, with every process it started, as boundedGit() says. Only the
+ * clone's objects change: the fetch updates no branch and no remote-tracking
+ * ref.
  */
-export function pinnedCommit(clone: string, sha: string): Pinned {
-  const env = noninteractive(clone, process.env);
-  const git = (...args: string[]) =>
-    spawnSync("git", ["-C", clone, ...args], { encoding: "utf8", env, timeout: PIN_FETCH_TIMEOUT_MS, killSignal: "SIGKILL" });
+export async function pinnedCommit(
+  clone: string,
+  sha: string,
+  env: NodeJS.ProcessEnv = process.env,
+  ms: number = PIN_FETCH_TIMEOUT_MS,
+): Promise<Pinned> {
+  const quiet = noninteractive(clone, env);
+  const git = (...args: string[]) => boundedGit(["-C", clone, ...args], quiet, ms);
+  const limit = `${ms / 1000} ${ms === 1000 ? "second" : "seconds"}`;
   // Read as a commit's SHA alone, so that nothing in it is taken as an option or a revision of another kind.
   if (!/^[0-9a-f]{40}$/i.test(sha)) return { ok: false, reason: `${sha} is not a commit's full SHA` };
-  const has = () => git("cat-file", "-e", `${sha}^{commit}`).status === 0;
-  if (has()) return { ok: true, commit: sha.toLowerCase() };
-  if (git("remote", "get-url", "origin").status !== 0) return { ok: false, reason: "the clone does not have it, and has no origin to fetch it from" };
-  const fetch = git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", sha.toLowerCase());
-  if (fetch.error !== undefined) {
-    const timedOut = (fetch.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
-    return {
-      ok: false,
-      reason: timedOut
-        ? `the clone does not have it, and git fetch from its origin did not end within ${PIN_FETCH_TIMEOUT_MS / 1000} seconds`
-        : `the clone does not have it, and git could not run: ${fetch.error.message}`,
-    };
+  const commit = sha.toLowerCase();
+  const look = async (): Promise<boolean | string> => {
+    const found = await git("cat-file", "-e", `${commit}^{commit}`);
+    if (found.timedOut) return `git cat-file did not end within ${limit}, so hive stopped it`;
+    return found.status === 0;
+  };
+  const had = await look();
+  if (typeof had === "string") return { ok: false, reason: had };
+  if (had) return { ok: true, commit };
+  const remote = await git("remote", "get-url", "origin");
+  if (remote.timedOut) return { ok: false, reason: `git remote did not end within ${limit}, so hive stopped it` };
+  if (remote.status !== 0) return { ok: false, reason: "the clone does not have it, and has no origin to fetch it from" };
+  const fetch = await git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit);
+  if (fetch.timedOut) {
+    return { ok: false, reason: `the clone does not have it, and git fetch from its origin did not end within ${limit}, so hive stopped it` };
   }
+  if (fetch.error !== null) return { ok: false, reason: `the clone does not have it, and git could not run: ${fetch.error}` };
   if (fetch.status !== 0) {
     return { ok: false, reason: `neither the clone nor its origin has it: git fetch origin failed: ${oneLine(fetch.stderr) || `exit code ${fetch.status}`}` };
   }
-  if (!has()) return { ok: false, reason: "the clone's origin gave no such commit" };
-  return { ok: true, commit: sha.toLowerCase() };
+  const fetched = await look();
+  if (typeof fetched === "string") return { ok: false, reason: fetched };
+  if (!fetched) return { ok: false, reason: "the clone's origin gave no such commit" };
+  return { ok: true, commit };
 }
 
 /**
