@@ -9,6 +9,10 @@
 // in them is read as GraphQL. gh prints GitHub's answer even when it names an
 // error for one repository, then exits 1, so the answer is read whatever gh
 // exits with, and an error fails only its own pull request.
+//
+// It brings a pull request up to date with GitHub's Update branch, `gh api -X
+// PUT .../update-branch`, with `expected_head_sha`, so that GitHub refuses
+// when the head has moved since hive saw it.
 
 import { spawnSync } from "node:child_process";
 import type { ChecksSeen, Forge, ForgeResult, PullAnswer, PullRef, PullRequest, PullSeen } from "./forge.ts";
@@ -23,7 +27,7 @@ export function ghCommand(env: NodeJS.ProcessEnv): string {
 export const PULLS_PER_CALL = 100;
 
 /** The fields asked of each pull request. */
-const PULL_FIELDS = "url state headRefOid statusCheckRollup { state }";
+const PULL_FIELDS = "url state headRefOid mergeStateStatus statusCheckRollup { state }";
 
 /** The query that asks about `count` pull requests, aliased p0, p1 and so on, each from its variables o<i>, n<i> and p<i>. */
 export function pullsQuery(count: number): string {
@@ -95,6 +99,8 @@ export function readPulls(stdout: string, count: number): PullAnswer[] | null {
         state,
         head: typeof pull.headRefOid === "string" ? pull.headRefOid : "",
         checks: unchecked ? "running" : checksOf(pull.statusCheckRollup),
+        // BEHIND is GitHub's word for a head out of date with its base and no conflict, which is DIRTY.
+        behind: pull.mergeStateStatus === "BEHIND",
       },
     });
   }
@@ -170,6 +176,10 @@ export function github(env: NodeJS.ProcessEnv): Forge {
         answers.push(...read);
       }
       return { ok: true, answers };
+    },
+    updateBranch(ref: PullRef, head: string) {
+      const updated = gh(["api", "-X", "PUT", `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/update-branch`, "-f", `expected_head_sha=${head}`]);
+      return updated.ok ? { ok: true } : updated;
     },
   };
 }

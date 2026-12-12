@@ -1,6 +1,6 @@
 // hive log <run>: prints a run's events, one line each, in the order they
-// were logged, with what hive watch saw on the forge and the answers it
-// recorded marked as its own.
+// were logged, with what hive watch saw on the forge, the updates it asked
+// of it, and the answers it recorded marked as its own.
 
 import type { RunEvent } from "../store/log.ts";
 import { UnknownRunError, readEvents } from "../store/log.ts";
@@ -63,8 +63,12 @@ export function formatEvent(event: RunEvent): string {
       return line(`at ${event.stage}: ${event.pulls.map((pull) => `${pull.owner}/${pull.name}#${pull.number} ${pull.url}`).join(", ")}`);
     case "seen":
       return line(
-        `at ${event.stage}: ${event.pulls.map((pull) => `${pull.url} ${pull.state}, head ${pull.head.slice(0, 7)}, checks ${pull.checks}`).join("; ")}`,
+        `at ${event.stage}: ${event.pulls.map((pull) => `${pull.url} ${pull.state}, head ${pull.head.slice(0, 7)}, checks ${pull.checks}${pull.behind ? ", behind" : ""}`).join("; ")}`,
       );
+    case "updated": {
+      const at = `at ${event.stage}: ${event.url} at head ${event.head.slice(0, 7)}`;
+      return line(event.refused === undefined ? `${at}, asked GitHub to bring it up to date` : `${at}, refused by GitHub: ${event.refused}`);
+    }
     case "end":
       return line(`${event.outcome}: ${describeEnd(event.reason, event.exitCode, event.signal)}`);
   }

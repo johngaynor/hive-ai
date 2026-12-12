@@ -18,6 +18,9 @@
 #   GitHub names an error for one repository. With FAKE_GH_GRAPHQL set to
 #   fail, it exits 1 with nothing on stdout, as gh does when it can't reach
 #   GitHub.
+# - api -X PUT, as for GitHub's Update branch, prints GitHub's answer and
+#   exits 0, or, with FAKE_GH_UPDATE set to fail, exits 1 with GitHub's
+#   refusal of a head that has moved, as gh does.
 set -e
 record=$FAKE_GH_RECORD
 call=$(( $(cat "$record/count" 2> /dev/null || echo 0) + 1 ))
@@ -89,6 +92,12 @@ case "$1 $2" in
       echo "{\"data\":{$data}}"
     fi
     exit "$code" ;;
+  "api -X")
+    if [ "${FAKE_GH_UPDATE:-}" = fail ]; then
+      echo "gh: expected head sha didn't match current head ref. (HTTP 422)" >&2
+      exit 1
+    fi
+    echo '{"message":"Updating pull request branch.","url":"https://github.com/"}' ;;
   *)
     echo "fake gh: no such command: $*" >&2
     exit 1 ;;

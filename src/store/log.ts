@@ -197,6 +197,23 @@ export interface SeenEvent {
 }
 
 /**
+ * That hive watch asked the forge to bring a delivery stage's pull request,
+ * only behind its default branch, up to date at its head, which it asks once
+ * for each head, whether the forge took it or refused.
+ */
+export interface UpdatedEvent {
+  kind: "updated";
+  at: string;
+  /** The delivery stage. */
+  stage: string;
+  url: string;
+  /** The head it was asked at, as the forge showed it. */
+  head: string;
+  /** Why the forge refused, as its tool said, or absent when it took it. */
+  refused?: string;
+}
+
+/**
  * The run's end, which only hive run logs, or what carries a run on, as hive
  * resume, hive answer and hive watch: an agent never moves a run on its own
  * say. A hand-off of `done` ends it as done, as does a delivery stage's
@@ -225,6 +242,7 @@ export type RunEvent =
   | AnswerEvent
   | PullsEvent
   | SeenEvent
+  | UpdatedEvent
   | EndEvent;
 
 /** A run's state, folded from its events. */
