@@ -1,6 +1,7 @@
 // The resolved factory model: one OFS tree as hive works from it, with each
-// worker's settings inherited from workerDefaults as SPEC §4 says. The loader
-// makes it, and everything after the loader reads it, never the tree's files.
+// worker's settings inherited from workerDefaults, and each scorer's from
+// scorerDefaults, as SPEC §4 says. The loader makes it, and everything after
+// the loader reads it, never the tree's files.
 
 export interface ResolvedFactory {
   name: string;
@@ -13,6 +14,16 @@ export interface ResolvedFactory {
   workers: Record<string, ResolvedWorker>;
   /** `null` when factory.yaml declares no blueprint. */
   blueprint: BlueprintScope | null;
+  /**
+   * Every scorer in scorers/, by its folder's name, its slug; `{}` when there
+   * are none. A model an earlier hive logged has no such key.
+   */
+  scorers: Record<string, ResolvedScorer>;
+  /**
+   * Every benchmark suite in benchmarks/, by its folder's name, its slug; `{}`
+   * when there are none. A model an earlier hive logged has no such key.
+   */
+  benchmarks: Record<string, ResolvedSuite>;
 }
 
 export interface Repository {
@@ -163,4 +174,101 @@ export interface BlueprintGate {
    * A model a hive before gates logged in a run's start has no such key.
    */
   answers: string[] | null;
+}
+
+/** What a scorer judges: the sessions of some workers, the entries of some stages, or a whole run. */
+export type ScorerTarget = { workers: string[] } | { stages: string[] } | { scopeMode: "task" };
+
+export interface ResolvedScorer {
+  /** Its folder's name in scorers/. */
+  slug: string;
+  /** Its identity in the factory, unique among its scorers. */
+  name: string;
+  description: string | null;
+  target: ScorerTarget;
+  /** The labels it may give, in the order it lists them. */
+  labels: ScorerLabel[];
+  /** The least score that passes, in [0, 1]. */
+  passingScore: number;
+  /** The share of eligible runs to score, from 0 to 100, which is 100 when it is omitted. */
+  samplingRate: number;
+  /**
+   * Its model, or scorerDefaults', never workerDefaults'. `""` when neither
+   * sets one, which leaves it to Claude Code.
+   */
+  model: string;
+  /** The runner's name in runners/, or `null` when none is set at either level. */
+  runner: string | null;
+  /** The secret names exposed to it; `[]` when none are. */
+  secrets: string[];
+  /** The MCP servers exposed to it, by name; `{}` when none are. */
+  mcpServers: Record<string, McpServer>;
+  /** The body of its scorer.md, after the frontmatter. */
+  rubric: string;
+}
+
+export interface ScorerLabel {
+  value: string;
+  /** In [0, 1]. */
+  score: number;
+  description: string | null;
+}
+
+/** What a suite benchmarks: one worker, one stage, or a whole run. */
+export type SuiteTarget = { worker: string } | { stage: string } | { scopeMode: "task" };
+
+export interface ResolvedSuite {
+  /** Its folder's name in benchmarks/. */
+  slug: string;
+  /** Its identity in the factory, unique among its suites. */
+  name: string;
+  description: string | null;
+  target: SuiteTarget;
+  /** The suite's own model and runner for the built-in correctness scorer, each `null` when it sets none. */
+  correctnessScorer: { model: string | null; runner: string | null };
+  /** The variants it compares, in order; `[]` when it lists none. */
+  configurations: SuiteConfiguration[];
+  /** Its tasks, in the order its `tasks` lists them. */
+  tasks: BenchmarkTask[];
+}
+
+export interface SuiteConfiguration {
+  /** Unique within its suite. */
+  name: string;
+  /** The model or harness each worker it names takes in this variant, in order. */
+  workers: WorkerOverride[];
+}
+
+/**
+ * A worker's model or harness in a configuration, as the suite writes it:
+ * exactly one of `model` and `harness` is set, and the other is `null`. A
+ * harness's `auth` is left out when the suite gives none, so that the
+ * worker's own applies, and is `null` when the suite clears it.
+ */
+export interface WorkerOverride {
+  worker: string;
+  model: string | null;
+  harness: { type: string; model: string; auth?: HarnessAuth | null } | null;
+}
+
+export interface BenchmarkTask {
+  /** Its file's name in the suite's tasks/, without .yaml. */
+  slug: string;
+  title: string;
+  prompt: string;
+  successCriteria: string;
+  /** `[]` when it has none. */
+  tags: string[];
+  /** The repositories a trial starts from, each at its commit; `[]` when it pins none. */
+  startingRepoRefs: RepoPin[];
+}
+
+/** A repository at one commit, from a task's shorthand or object form. */
+export interface RepoPin {
+  codeForge: string;
+  /** One or more segments joined by `/`. */
+  owner: string;
+  name: string;
+  /** The commit's full 40-character SHA, as the task writes it. */
+  commit: string;
 }

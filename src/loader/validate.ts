@@ -1,13 +1,13 @@
 // Validates a tree that readTree has read: each file against the pinned OFS
-// v0.1 schemas, then the cross-file rules of SPEC §5.1–5.3 that JSON Schema
-// can't express, and hive's own keys under x-hive, which the schemas leave
-// open.
+// v0.1 schemas, then the cross-file rules of SPEC §5.1–5.3, §5.7 and §5.8
+// that JSON Schema can't express, and hive's own keys under x-hive, which the
+// schemas leave open.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ErrorObject, ValidateFunction } from "ajv";
 import { formatField, treeFileKind } from "./read.ts";
-import type { Tree, TreeError, WorkerFile } from "./read.ts";
+import type { ScorerFile, SuiteFile, Tree, TreeError, WorkerFile } from "./read.ts";
 
 /** Checks a tree against the schemas and the spec's cross-file rules, and returns every error. */
 export function validateTree(tree: Tree): TreeError[] {
@@ -16,6 +16,17 @@ export function validateTree(tree: Tree): TreeError[] {
   for (const worker of tree.workers) {
     if (worker.frontmatter !== undefined) {
       errors.push(...checkSchema("worker.schema.json", worker.file, worker.frontmatter));
+    }
+  }
+  for (const scorer of tree.scorers) {
+    if (scorer.frontmatter !== undefined) {
+      errors.push(...checkSchema("scorer.schema.json", scorer.file, scorer.frontmatter));
+    }
+  }
+  for (const suite of tree.benchmarks) {
+    if (suite.data !== undefined) errors.push(...checkSchema("benchmark-suite.schema.json", suite.file, suite.data));
+    for (const task of suite.tasks) {
+      if (task.data !== undefined) errors.push(...checkSchema("benchmark-task.schema.json", task.file, task.data));
     }
   }
   if (tree.errors.some((error) => error.file === tree.root)) return errors;
@@ -180,6 +191,19 @@ const RULE_MESSAGES: Record<string, { message: string; key?: string }> = {
     message: "declare either prompt, for a leaf stage, or start and stages, for a nested scope",
   },
   "factory.schema.json#/$defs/blueprintStage/properties/prompt": { message: "must be text, or { file: <path> }" },
+  "scorer.schema.json#": { message: "target exactly one of workers, stages or scopeMode" },
+  "benchmark-suite.schema.json#": { message: "target exactly one of worker, stage or scopeMode" },
+};
+
+/** Plain words for the patterns of the schemas, by where they are, in place of the pattern itself. */
+const PATTERN_MESSAGES: Record<string, string> = {
+  "benchmark-task.schema.json#/properties/startingRepoRefs/items/oneOf/0":
+    "must be <forge>:<owner>/<repo>@<commit>, with the commit's full 40-character SHA",
+  "benchmark-task.schema.json#/properties/startingRepoRefs/items/oneOf/1/properties/owner":
+    "must be one or more names joined by /, with no space, : or @",
+  "benchmark-task.schema.json#/properties/startingRepoRefs/items/oneOf/1/properties/repo":
+    "must be one name, with no space, /, : or @",
+  "benchmark-task.schema.json#/properties/startingRepoRefs/items/oneOf/1/properties/ref": "must be a commit's full 40-character SHA",
 };
 
 const RESERVED_STAGE_NAMES = new Set(["start", "end", "foreman"]);
@@ -223,11 +247,14 @@ function issuesFor(error: ErrorObject): Issue[] {
         },
       ];
     case "minLength":
-    case "pattern":
+    case "pattern": {
       if (error.parentSchema && (error.parentSchema as { pattern?: string }).pattern === "\\S") {
         return [{ pointer, message: "must not be empty" }];
       }
-      return [{ pointer, message: error.message ?? "is not valid" }];
+      const at = error.parentSchema ? loadSchemas().located.get(error.parentSchema) : undefined;
+      const words = error.keyword === "pattern" && at ? PATTERN_MESSAGES[at] : undefined;
+      return [{ pointer, message: words ?? error.message ?? "is not valid" }];
+    }
     case "uniqueItems":
       return [{ pointer, message: `must not list the same entry twice (entries ${params.j} and ${params.i})` }];
     case "minItems":
@@ -281,7 +308,7 @@ function pointerToPath(pointer: string, data: unknown): (string | number)[] {
 }
 
 // ---------------------------------------------------------------------------
-// The cross-file rules of SPEC §5.1–5.3
+// The cross-file rules of SPEC §5.1–5.3, §5.7 and §5.8
 //
 // The schemas have checked each file's shape already, and said what is wrong
 // with it, so these rules read only what has the shape they expect, and
@@ -313,7 +340,208 @@ function checkRules(tree: Tree): TreeError[] {
   if (factory && isRecord(factory.blueprint)) {
     checkBlueprint(tree.root, factory.blueprint, workerNames, foreman, errors);
   }
+  // The stages a scorer or a suite may name, `null` when there is no
+  // blueprint, or `undefined` when factory.yaml or its blueprint could not be
+  // read, which says nothing either way.
+  let stages: ReadonlySet<string> | null | undefined;
+  if (factory && factory.blueprint === undefined) stages = null;
+  else if (factory && isRecord(factory.blueprint)) stages = stageNamesOf(factory.blueprint);
+  if (factory) checkRunner(tree.root, FACTORY, ["scorerDefaults", "runner"], recordAt(factory, "scorerDefaults")?.runner, errors);
+  checkScorers(tree.root, tree.scorers, workerNames, stages, errors);
+  checkSuites(tree.root, tree.benchmarks, workerNames, stages, errors);
   return errors;
+}
+
+/** Every stage's name in a blueprint, in nested scopes too, which are each used once in it. */
+function stageNamesOf(blueprint: Record<string, unknown>): Set<string> {
+  const names = new Set<string>();
+  const scopes = [blueprint.stages];
+  while (scopes.length > 0) {
+    const stages = scopes.pop();
+    if (!isRecord(stages)) continue;
+    for (const [name, stage] of Object.entries(stages)) {
+      names.add(name);
+      if (isRecord(stage)) scopes.push(stage.stages);
+    }
+  }
+  return names;
+}
+
+/**
+ * What is wrong with a worker or a stage a scorer or a suite names at `at`,
+ * as `kind`, or nothing. `stages` is as checkRules gives it.
+ */
+function checkTarget(
+  file: string,
+  at: (string | number)[],
+  kind: "worker" | "stage",
+  name: unknown,
+  workerNames: ReadonlySet<string>,
+  stages: ReadonlySet<string> | null | undefined,
+  errors: TreeError[],
+): void {
+  if (typeof name !== "string" || name.trim() === "") return;
+  const field = formatField(at);
+  if (kind === "worker") {
+    if (!workerNames.has(name)) errors.push({ file, field, message: `there is no worker named ${name} in workers/` });
+  } else if (stages === null) {
+    errors.push({ file, field, message: `${name} can't be a stage of the blueprint, since factory.yaml declares no blueprint` });
+  } else if (stages !== undefined && !stages.has(name)) {
+    errors.push({ file, field, message: `there is no stage named ${name} in the blueprint` });
+  }
+}
+
+/**
+ * §5.7: each scorer has a rubric; the workers or stages it scores exist, and
+ * stages need a blueprint; its name is used by no other scorer; its labels'
+ * values are each used once, and at least one label passes and one fails; and
+ * a runner it names has its file.
+ */
+function checkScorers(
+  root: string,
+  scorers: readonly ScorerFile[],
+  workerNames: ReadonlySet<string>,
+  stages: ReadonlySet<string> | null | undefined,
+  errors: TreeError[],
+): void {
+  const named = new Map<string, string>();
+  for (const scorer of scorers) {
+    const frontmatter = scorer.frontmatter;
+    if (frontmatter === undefined) continue;
+    const file = scorer.file;
+    if (scorer.rubric.trim() === "") {
+      errors.push({ file, message: "has no rubric; the body after the frontmatter is the scorer's rubric, and must not be empty" });
+    }
+    if (!isRecord(frontmatter)) continue;
+    checkDuplicateName(file, frontmatter.name, named, "scorer", errors);
+    for (const kind of ["worker", "stage"] as const) {
+      const list = frontmatter[`${kind}s`];
+      if (!Array.isArray(list)) continue;
+      for (const [i, name] of list.entries()) checkTarget(file, [`${kind}s`, i], kind, name, workerNames, stages, errors);
+    }
+    checkLabels(file, frontmatter, errors);
+    checkRunner(root, file, ["runner"], frontmatter.runner, errors);
+  }
+}
+
+/**
+ * A name a scorer or a suite gives itself, which is its identity, so no other
+ * of its kind may give it too. `named` holds each name seen so far, with its file.
+ */
+function checkDuplicateName(
+  file: string,
+  name: unknown,
+  named: Map<string, string>,
+  kind: "scorer" | "suite",
+  errors: TreeError[],
+): void {
+  if (typeof name !== "string" || name.trim() === "") return;
+  const first = named.get(name);
+  if (first === undefined) named.set(name, file);
+  else errors.push({ file, field: "name", message: `${name} is the name of ${first} too; each ${kind}'s name is used once in a factory` });
+}
+
+/** §5.7: each label's value is used once, and at least one label scores at or above passingScore, and one below it. */
+function checkLabels(file: string, frontmatter: Record<string, unknown>, errors: TreeError[]): void {
+  const labels = frontmatter.labels;
+  if (!Array.isArray(labels)) return;
+  const seen = new Map<string, number>();
+  for (const [i, label] of labels.entries()) {
+    if (!isRecord(label) || typeof label.value !== "string" || label.value.trim() === "") continue;
+    const first = seen.get(label.value);
+    if (first === undefined) seen.set(label.value, i);
+    else {
+      errors.push({
+        file,
+        field: formatField(["labels", i, "value"]),
+        message: `${label.value} is the value of labels[${first}] too; each label's value is used once`,
+      });
+    }
+  }
+  const passing = frontmatter.passingScore;
+  // A label with no score as a number has its error from the schema, which says enough.
+  const scores = labels.map((label) => (isRecord(label) ? label.score : undefined));
+  if (typeof passing !== "number" || labels.length < 2 || !scores.every((score) => typeof score === "number")) return;
+  if (!scores.some((score) => (score as number) >= passing)) {
+    errors.push({ file, field: "labels", message: `no label scores at or above passingScore, ${passing}, so the scorer could never pass a run` });
+  }
+  if (!scores.some((score) => (score as number) < passing)) {
+    errors.push({ file, field: "labels", message: `no label scores below passingScore, ${passing}, so the scorer could never fail a run` });
+  }
+}
+
+/**
+ * §5.8: each suite's name is used by no other suite; the worker or stage it
+ * benchmarks exists, and a stage needs a blueprint; each task it lists has
+ * its file in tasks/, and each file there is listed; and its configurations'
+ * names are each used once, and each worker they override exists.
+ */
+function checkSuites(
+  root: string,
+  suites: readonly SuiteFile[],
+  workerNames: ReadonlySet<string>,
+  stages: ReadonlySet<string> | null | undefined,
+  errors: TreeError[],
+): void {
+  const named = new Map<string, string>();
+  for (const suite of suites) {
+    if (!isRecord(suite.data)) continue;
+    const data = suite.data;
+    const file = suite.file;
+    checkDuplicateName(file, data.name, named, "suite", errors);
+    checkTarget(file, ["worker"], "worker", data.worker, workerNames, stages, errors);
+    checkTarget(file, ["stage"], "stage", data.stage, workerNames, stages, errors);
+
+    // A tasks that is not a list has its error from the schema, and the files are not checked against it.
+    if (data.tasks === undefined || Array.isArray(data.tasks)) {
+      const listed = new Set<unknown>(data.tasks ?? []);
+      // The files readTree read, which resolve takes each task from, matched by their exact names, so that a
+      // slug that differs from its file's name in case alone, which a case-insensitive disk finds, has no file.
+      const read = new Set(suite.tasks.map((task) => task.slug));
+      for (const [i, slug] of ((data.tasks as unknown[] | undefined) ?? []).entries()) {
+        if (typeof slug !== "string" || slug.trim() === "") continue;
+        const field = formatField(["tasks", i]);
+        if (/[/\\]/.test(slug) || slug === "." || slug === "..") {
+          errors.push({ file, field, message: `${slug} is not a task's slug, which is its file's name in tasks/, without .yaml` });
+          continue;
+        }
+        if (read.has(slug)) continue;
+        const rel = `benchmarks/${suite.slug}/tasks/${slug}.yaml`;
+        const kind = treeFileKind(root, rel);
+        // readTree has said already that a symlink is not followed, or that a file can't be read.
+        if (kind === "symlink" || kind.startsWith("unreadable")) continue;
+        errors.push({ file, field, message: `${rel} ${fileProblem(kind === "file" ? "missing" : kind)}` });
+      }
+      for (const task of suite.tasks) {
+        if (!listed.has(task.slug)) {
+          errors.push({ file: task.file, message: `is not listed in the tasks of ${file}; each task file is listed there once` });
+        }
+      }
+    }
+
+    if (!Array.isArray(data.configurations)) continue;
+    const configurations = new Map<string, number>();
+    for (const [i, configuration] of data.configurations.entries()) {
+      if (!isRecord(configuration)) continue;
+      const name = configuration.name;
+      if (typeof name === "string" && name.trim() !== "") {
+        const first = configurations.get(name);
+        if (first === undefined) configurations.set(name, i);
+        else {
+          errors.push({
+            file,
+            field: formatField(["configurations", i, "name"]),
+            message: `${name} is the name of configurations[${first}] too; each configuration's name is used once in a suite`,
+          });
+        }
+      }
+      if (!Array.isArray(configuration.workers)) continue;
+      for (const [k, override] of configuration.workers.entries()) {
+        if (!isRecord(override)) continue;
+        checkTarget(file, ["configurations", i, "workers", k, "worker"], "worker", override.worker, workerNames, stages, errors);
+      }
+    }
+  }
 }
 
 /** §5.1: with more than one forge, every repository names its own. */
