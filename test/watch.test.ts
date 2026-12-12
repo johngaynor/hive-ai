@@ -1,0 +1,452 @@
+import assert from "node:assert/strict";
+import { appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import { REPO, deliveryEnv, git, githubClone, loggedEvents, runCli, startCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
+import type { GithubClone, Run } from "./helpers.ts";
+import { foldRun, readEvents } from "../src/store/log.ts";
+
+const FAKE_CLAUDE = path.join(REPO, "test", "fixtures", "fake-claude");
+
+const ASK = "Add a footer";
+
+/** A factory on GitHub with two repositories, whose blueprint builds, then delivers, as examples/sdlc does, with changes back to build. */
+const FACTORY = `schemaVersion: "0.1"
+name: Watch factory
+codeForges: [github]
+repositories:
+  - owner: acme
+    name: shop
+  - owner: acme
+    name: docs
+workerDefaults:
+  model: claude-test-model
+blueprint:
+  worker: foreman
+  start:
+    to: build
+  stages:
+    build:
+      worker: foreman
+      prompt: Make the change.
+      to: deliver
+    deliver:
+      worker: foreman
+      prompt: Put the change up.
+      x-hive: { deliver: pull-request }
+      gates:
+        merge:
+          prompt: Merge it?
+          outputs: merged, closed or changes
+          x-hive:
+            answers: [merged, closed, changes]
+      to:
+        - stage: build
+          when: a check failed, or it conflicts
+          x-hive: { forge: [check-failed, conflict] }
+        - stage: build
+          when: the human asks for changes
+          x-hive: { answer: { merge: changes } }
+        - stage: end
+          when: it is merged
+          x-hive: { answer: { merge: merged } }
+        - stage: end
+          when: it is closed
+          x-hive: { answer: { merge: closed } }
+`;
+
+const BUILT = "stage: build\nstatus: done\nnext: deliver\nsummary: Built the footer.";
+
+interface Setup {
+  home: string;
+  tree: string;
+  record: { claude: string; gh: string };
+  clones: Record<"shop" | "docs", GithubClone>;
+  env: Record<string, string | undefined>;
+}
+
+/**
+ * A home with a GitHub clone set for acme/shop and acme/docs, the tree, the
+ * fake gh and the fake claude, whose call <n> hands build off after writing
+ * to the files `writes[n - 1]` names, from the run's work/.
+ */
+function setup(t: TestContext, writes: string[][], factory = FACTORY): Setup {
+  const home = tempHome(t);
+  const record = { claude: tempDir(t), gh: tempDir(t) };
+  const clones = { shop: githubClone(t, "shop", "acme"), docs: githubClone(t, "docs", "acme") };
+  const inherited = Object.keys(process.env).filter((name) => name.startsWith("CLAUDE"));
+  const env: Record<string, string | undefined> = {
+    ...Object.fromEntries(inherited.map((name) => [name, undefined])),
+    ...deliveryEnv(record.gh),
+    HIVE_HOME: home,
+    HIVE_RUN: undefined,
+    HIVE_WATCH_INTERVAL: undefined,
+    HIVE_CLAUDE: FAKE_CLAUDE,
+    FAKE_CLAUDE_RECORD: record.claude,
+    FAKE_CLAUDE_AFTER_HANDOFF: "exit",
+  };
+  writes.forEach((files, i) => {
+    env[`FAKE_CLAUDE_${i + 1}_BLOCK`] = BUILT;
+    env[`FAKE_CLAUDE_${i + 1}_WRITE`] = files.join(" ");
+  });
+  for (const [name, clone] of Object.entries(clones)) {
+    const set = runCli(["repo", "set", `acme/${name}`, clone.path], { env });
+    assert.equal(set.code, 0, set.stderr);
+  }
+  const tree = writeTree(t, { "factory.yaml": factory, "workers/foreman/worker.md": "---\nworkerRole: foreman\n---\nYou are the foreman.\n" });
+  return { home, tree, record, clones, env };
+}
+
+/** Runs the tree to its delivery stage, where it waits for its checks, and gives the run's id. */
+function deliver(s: Setup): string {
+  const before = new Set(runs(s));
+  const run = runCli(["run", s.tree, ASK], { env: s.env });
+  assert.equal(run.code, 3, run.stderr);
+  assert.match(run.stderr, /hive watch asks to merge them once their checks pass/);
+  const made = runs(s).filter((id) => !before.has(id));
+  assert.equal(made.length, 1);
+  return made[0]!;
+}
+
+function runs(s: Setup): string[] {
+  try {
+    return readdirSync(path.join(s.home, "runs")).sort();
+  } catch {
+    return [];
+  }
+}
+
+function watch(s: Setup, env: Record<string, string | undefined> = {}): Run {
+  return runCli(["watch", "--once"], { env: { ...s.env, ...env } });
+}
+
+interface PullFile {
+  state: "OPEN" | "MERGED" | "CLOSED";
+  /** The statusCheckRollup's state, or `null` for no rollup, as on a commit with no check. */
+  checks: string | null;
+  head?: string;
+}
+
+/** Sets what the fake gh's GraphQL gives for a pull request. */
+function setPull(s: Setup, name: "shop" | "docs", number: number, pull: PullFile): void {
+  const json = {
+    url: `https://github.com/acme/${name}/pull/${number}`,
+    state: pull.state,
+    headRefOid: pull.head ?? "c0ffee0000000000000000000000000000000000",
+    statusCheckRollup: pull.checks === null ? null : { state: pull.checks },
+  };
+  writeFileSync(path.join(s.record.gh, `pull.acme.${name}.${number}.json`), JSON.stringify(json));
+}
+
+/** The arguments of each call of the fake gh, in order. */
+function ghCalls(s: Setup): string[][] {
+  const count = Number(readFileSync(path.join(s.record.gh, "count"), "utf8"));
+  return Array.from({ length: count }, (_, i) =>
+    readFileSync(path.join(s.record.gh, `argv.${i + 1}`), "utf8").split("\0").slice(0, -1),
+  );
+}
+
+const graphqlCalls = (s: Setup) => ghCalls(s).filter((call) => call[0] === "api" && call[1] === "graphql");
+
+/** No call of the fake gh merged a pull request. */
+function mergedNothing(s: Setup): void {
+  for (const call of ghCalls(s)) {
+    assert.notDeepEqual(call.slice(0, 2), ["pr", "merge"], call.join(" "));
+    assert.ok(!call.join(" ").includes("mutation"), call.join(" "));
+  }
+}
+
+function logOf(s: Setup, id: string): string {
+  return readFileSync(path.join(s.home, "runs", id, "log.jsonl"), "utf8");
+}
+
+const kindsOf = (s: Setup, id: string) => loggedEvents(s.home, id).map((event) => event.kind);
+const stateOf = (s: Setup, id: string) => foldRun(id, readEvents(s.home, id))!;
+
+test("hive watch asks GitHub about the pull requests of every waiting run in one call", (t) => {
+  const s = setup(t, [["acme/shop/footer.html"], ["acme/docs/footer.html"]]);
+  const shop = deliver(s);
+  const docs = deliver(s);
+  setPull(s, "shop", 1, { state: "OPEN", checks: "PENDING" });
+  setPull(s, "docs", 2, { state: "OPEN", checks: "PENDING" });
+  const before = ghCalls(s).length;
+
+  const watched = watch(s);
+  assert.equal(watched.code, 0, watched.stderr);
+  const calls = ghCalls(s).slice(before);
+  assert.deepEqual(calls.map((call) => call.slice(0, 2).join(" ")), ["auth status", "api graphql"]);
+  const asked = calls[1]!;
+  for (const variable of ["o0=acme", "n0=shop", "p0=1", "o1=acme", "n1=docs", "p1=2"]) assert.ok(asked.includes(variable), asked.join(" "));
+  // Each value is a variable of the query, never written into it.
+  assert.ok(!asked.find((arg) => arg.startsWith("query="))!.includes("shop"));
+
+  for (const [id, url] of [[shop, "https://github.com/acme/shop/pull/1"], [docs, "https://github.com/acme/docs/pull/2"]] as const) {
+    const seen = loggedEvents(s.home, id).at(-1)!;
+    assert.equal(seen.kind, "seen");
+    assert.deepEqual(seen.pulls, [{ url, state: "open", head: "c0ffee0000000000000000000000000000000000", checks: "running" }]);
+    assert.equal(stateOf(s, id).status, "checking");
+    const log = runCli(["log", id], { env: s.env });
+    assert.match(log.stdout, new RegExp(`^\\S+Z {2}seen {5}at deliver: ${url} open, head c0ffee0, checks running$`, "m"));
+  }
+  mergedNothing(s);
+});
+
+test("hive watch with no --once passes again until no run waits on GitHub, then exits 0", async (t) => {
+  const s = setup(t, [["acme/shop/footer.html"], ["acme/docs/footer.html"]]);
+  const shop = deliver(s);
+  const docs = deliver(s);
+  setPull(s, "shop", 1, { state: "OPEN", checks: "PENDING" });
+  setPull(s, "docs", 2, { state: "OPEN", checks: "PENDING" });
+
+  const started = startCli(["watch"], { env: { ...s.env, HIVE_WATCH_INTERVAL: "0.1" } });
+  await waitFor(() => graphqlCalls(s).length >= 2, "a second pass");
+  assert.equal(stateOf(s, shop).status, "checking");
+  setPull(s, "shop", 1, { state: "MERGED", checks: "SUCCESS" });
+  setPull(s, "docs", 2, { state: "MERGED", checks: "SUCCESS" });
+  const done = await started.done;
+  assert.equal(done.code, 0, done.stderr);
+  assert.match(done.stderr, /^hive: no run waits on GitHub$/m);
+  assert.equal(stateOf(s, shop).status, "done");
+  assert.equal(stateOf(s, docs).status, "done");
+  mergedNothing(s);
+});
+
+const refusals: { name: string; env: Record<string, string>; says: RegExp }[] = [
+  { name: "run from inside a run's session", env: { HIVE_RUN: "20261211T055237Z-a1b2" }, says: /HIVE_RUN says it was run from inside a run's session\nhive: nothing was changed/ },
+  { name: "gh signed out", env: { FAKE_GH_AUTH: "fail" }, says: /gh is not signed in: You are not logged into any GitHub hosts.*\nhive: sign in with gh auth login/ },
+  { name: "GitHub out of reach", env: { FAKE_GH_GRAPHQL: "fail" }, says: /GitHub could not be asked about the pull requests: .*error connecting to api.github.com/ },
+];
+
+for (const row of refusals) {
+  test(`hive watch exits 1 and changes no log when ${row.name}`, (t) => {
+    const s = setup(t, [["acme/shop/footer.html"]]);
+    const id = deliver(s);
+    setPull(s, "shop", 1, { state: "MERGED", checks: "SUCCESS" });
+    const before = logOf(s, id);
+    const watched = watch(s, row.env);
+    assert.equal(watched.code, 1, watched.stderr);
+    assert.match(watched.stderr, row.says);
+    assert.equal(logOf(s, id), before);
+  });
+}
+
+test("hive watch takes no interval that is not a positive number of seconds, and --once on no other command", (t) => {
+  const s = setup(t, []);
+  for (const interval of ["0", "-1", "soon"]) {
+    const watched = runCli(["watch"], { env: { ...s.env, HIVE_WATCH_INTERVAL: interval } });
+    assert.equal(watched.code, 2, watched.stderr);
+    assert.match(watched.stderr, /HIVE_WATCH_INTERVAL is .*, and is a positive number of seconds/);
+  }
+  const waiting = runCli(["waiting", "--once"], { env: s.env });
+  assert.equal(waiting.code, 2, waiting.stderr);
+  assert.match(waiting.stderr, /--once is an option of hive watch alone/);
+});
+
+const gates: {
+  name: string;
+  checks: string | null;
+  /** How long ago the watch first saw the head with no check, or `null` when it sees it first now. */
+  firstSeen?: number;
+  opens: boolean;
+}[] = [
+  { name: "running", checks: "PENDING", opens: false },
+  { name: "failed", checks: "FAILURE", opens: false },
+  { name: "passed", checks: "SUCCESS", opens: true },
+  { name: "none, first seen now", checks: null, opens: false },
+  { name: "none, first seen 4 minutes ago", checks: null, firstSeen: 4 * 60 * 1000, opens: true },
+];
+
+for (const row of gates) {
+  test(`hive watch, with the checks ${row.name}, ${row.opens ? "opens" : "does not open"} the delivery stage's gate`, (t) => {
+    const s = setup(t, [["acme/shop/footer.html"]]);
+    const id = deliver(s);
+    const url = "https://github.com/acme/shop/pull/1";
+    const head = git(s.clones.shop.origin, "rev-parse", `hive/${id}`);
+    setPull(s, "shop", 1, { state: "OPEN", checks: row.checks, head });
+    if (row.firstSeen !== undefined) {
+      const at = new Date(Date.now() - row.firstSeen).toISOString();
+      const event = { kind: "seen", at, stage: "deliver", pulls: [{ url, state: "open", head, checks: "none" }] };
+      appendFileSync(path.join(s.home, "runs", id, "log.jsonl"), `${JSON.stringify(event)}\n`);
+    }
+
+    const watched = watch(s);
+    assert.equal(watched.code, 0, watched.stderr);
+    const kinds = kindsOf(s, id);
+    assert.deepEqual(kinds.slice(kinds.lastIndexOf("pulls") + 1), row.opens ? ["seen", "gate"] : ["seen"]);
+    assert.equal(stateOf(s, id).status, row.opens ? "waiting" : "checking");
+
+    // A second pass sees the same, and logs no second seen event, nor a second gate.
+    const again = watch(s);
+    assert.equal(again.code, 0, again.stderr);
+    assert.deepEqual(kindsOf(s, id), kinds);
+
+    const waiting = runCli(["waiting"], { env: s.env });
+    assert.equal(waiting.code, 0, waiting.stderr);
+    if (row.opens) {
+      assert.match(watched.stderr, new RegExp(`run ${id}: the checks of its pull requests passed, so it waits at the gate merge`));
+      assert.equal(
+        waiting.stdout,
+        [
+          `${id}  waits at the gate merge of the stage deliver, since ${loggedEvents(s.home, id).at(-1)!.at}`,
+          "  asks:      Merge it?",
+          `  pull:      acme/shop#1 ${url}`,
+          "  answers:   merged, closed or changes",
+          "  on GitHub: merge or close the pull requests, which hive watch sees",
+          `  answer it: hive answer ${id} merge <answer> [<words>], where <answer> is changes`,
+          "",
+        ].join("\n"),
+      );
+    } else {
+      assert.match(waiting.stdout, /waits at the stage deliver for the checks of its pull requests/);
+    }
+    mergedNothing(s);
+  });
+}
+
+const ends: {
+  name: string;
+  /** Whether a pass with the checks passed opens the gate first. */
+  gateOpen: boolean;
+  /** What GitHub shows of shop's pull request, and of docs', when the run put both up. */
+  shop: PullFile["state"];
+  docs?: PullFile["state"];
+  outcome: "done" | "failed" | null;
+}[] = [
+  { name: "merged, with the gate open", gateOpen: true, shop: "MERGED", outcome: "done" },
+  { name: "merged, with the gate not open yet", gateOpen: false, shop: "MERGED", outcome: "done" },
+  { name: "closed without merging", gateOpen: false, shop: "CLOSED", outcome: "failed" },
+  { name: "one merged and the other open", gateOpen: false, shop: "MERGED", docs: "OPEN", outcome: null },
+];
+
+for (const row of ends) {
+  test(`hive watch, with the pull requests ${row.name}, ${row.outcome === null ? "leaves the run waiting" : `ends the run ${row.outcome}`}`, (t) => {
+    const s = setup(t, [row.docs === undefined ? ["acme/shop/footer.html"] : ["acme/shop/footer.html", "acme/docs/footer.html"]]);
+    const id = deliver(s);
+    const shopUrl = "https://github.com/acme/shop/pull/1";
+    if (row.gateOpen) {
+      setPull(s, "shop", 1, { state: "OPEN", checks: "SUCCESS" });
+      assert.equal(watch(s).code, 0);
+      assert.equal(stateOf(s, id).status, "waiting");
+    }
+    setPull(s, "shop", 1, { state: row.shop, checks: "PENDING" });
+    if (row.docs !== undefined) setPull(s, "docs", 2, { state: row.docs, checks: "PENDING" });
+    const before = kindsOf(s, id).length;
+
+    const watched = watch(s);
+    assert.equal(watched.code, 0, watched.stderr);
+    const state = stateOf(s, id);
+    const added = loggedEvents(s.home, id).slice(before);
+    mergedNothing(s);
+    if (row.outcome === null) {
+      assert.deepEqual(added.map((event) => event.kind), ["seen"]);
+      assert.equal(state.status, "checking");
+      return;
+    }
+    const answer = row.outcome === "done" ? "merged" : "closed";
+    const words =
+      answer === "merged"
+        ? `GitHub shows the pull request merged: ${shopUrl}`
+        : `GitHub shows a pull request closed without merging: ${shopUrl}`;
+    // The gate is logged first when it has not opened.
+    assert.deepEqual(
+      added.map((event) => event.kind),
+      ["seen", ...(row.gateOpen ? [] : ["gate"]), "answer", "resumed", "end"],
+    );
+    const recorded = added.find((event) => event.kind === "answer")!;
+    assert.deepEqual([recorded.answer, recorded.by, recorded.words], [answer, "watch", words]);
+    assert.equal(state.status, row.outcome);
+    assert.equal(state.end!.reason, `the human answered the gate merge of the stage deliver: ${answer}, which takes the run to end. They said: ${words}`);
+    assert.match(watched.stderr, new RegExp(`^hive: run ${id}: the gate merge is answered ${answer} by hive watch$`, "m"));
+    const log = runCli(["log", id], { env: s.env });
+    assert.match(log.stdout, new RegExp(`^\\S+Z {2}answer {3}${answer} to merge at deliver by hive watch: GitHub shows`, "m"));
+  });
+}
+
+test("hive watch, when closed takes the run back to a stage rather than to end, keeps watching the run it carried on, which waits on GitHub again", (t) => {
+  // The tree's closed edge goes back to build, which delivers again and waits for the new pull request's checks.
+  const factory = FACTORY.replace("        - stage: end\n          when: it is closed", "        - stage: build\n          when: it is closed");
+  assert.notEqual(factory, FACTORY);
+  const s = setup(t, [["acme/shop/footer.html"], ["acme/shop/footer.html"]], factory);
+  const id = deliver(s);
+  setPull(s, "shop", 1, { state: "CLOSED", checks: "PENDING" });
+
+  const watched = watch(s);
+  assert.equal(watched.code, 0, watched.stderr);
+  const kinds = kindsOf(s, id);
+  assert.deepEqual(kinds.slice(kinds.lastIndexOf("answer")), ["answer", "resumed", "stage", "session", "handoff", "stage", "pulls"]);
+  const state = stateOf(s, id);
+  assert.equal(state.status, "checking");
+  // The run waits on GitHub again, so the watch does not say that none does.
+  assert.doesNotMatch(watched.stderr, /no run waits on GitHub/);
+  mergedNothing(s);
+});
+
+for (const answer of ["merged", "closed"]) {
+  test(`hive answer refuses ${answer} at the delivery stage's open gate, and records nothing`, (t) => {
+    const s = setup(t, [["acme/shop/footer.html"]]);
+    const id = deliver(s);
+    setPull(s, "shop", 1, { state: "OPEN", checks: "SUCCESS" });
+    assert.equal(watch(s).code, 0);
+    const before = logOf(s, id);
+    const answered = runCli(["answer", id, "merge", answer], { env: s.env });
+    assert.equal(answered.code, 1, answered.stderr);
+    assert.match(
+      answered.stderr,
+      new RegExp(`^hive: the gate merge of the delivery stage deliver is answered ${answer} only from GitHub: merge or close the pull requests on GitHub, where hive watch sees it\nhive: nothing was recorded$`, "m"),
+    );
+    assert.equal(logOf(s, id), before);
+  });
+}
+
+test("hive watch leaves a run whose merged answer did not go on for hive resume, which ends it done", (t) => {
+  const s = setup(t, [["acme/shop/footer.html"]]);
+  const id = deliver(s);
+  setPull(s, "shop", 1, { state: "OPEN", checks: "SUCCESS" });
+  assert.equal(watch(s).code, 0);
+  // As when the watch was killed once it had recorded merged.
+  const answer = { kind: "answer", at: new Date().toISOString(), stage: "deliver", gate: "merge", answer: "merged", words: "GitHub shows the pull request merged.", by: "watch" };
+  appendFileSync(path.join(s.home, "runs", id, "log.jsonl"), `${JSON.stringify(answer)}\n`);
+  setPull(s, "shop", 1, { state: "MERGED", checks: "SUCCESS" });
+  const before = logOf(s, id);
+
+  const watched = watch(s);
+  assert.equal(watched.code, 0, watched.stderr);
+  assert.match(watched.stderr, new RegExp(`^hive: run ${id}: its answer merged to the gate merge is logged, and it did not go on: pick it up with hive resume ${id}$`, "m"));
+  assert.equal(logOf(s, id), before);
+
+  const resumed = runCli(["resume", id], { env: s.env });
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.equal(stateOf(s, id).status, "done");
+  assert.deepEqual(kindsOf(s, id).slice(-2), ["resumed", "end"]);
+});
+
+test("hive answer changes at the delivery stage's gate sends the run back to build, which delivers again on the same branch and pull request", (t) => {
+  const s = setup(t, [["acme/shop/footer.html"], ["acme/shop/footer.html"]]);
+  const id = deliver(s);
+  const url = "https://github.com/acme/shop/pull/1";
+  setPull(s, "shop", 1, { state: "OPEN", checks: "SUCCESS" });
+  assert.equal(watch(s).code, 0);
+  // GitHub has the pull request open on the run's branch now.
+  writeFileSync(path.join(s.record.gh, "open.json"), JSON.stringify([{ url, number: 1 }]));
+  const before = ghCalls(s).length;
+
+  const answered = runCli(["answer", id, "merge", "changes", "Name the year."], { env: s.env });
+  assert.equal(answered.code, 3, answered.stderr);
+  // build's session, resumed, is told the answer and the words.
+  const message = readFileSync(path.join(s.record.claude, "argv.2"), "utf8").split("\0").at(-2)!;
+  assert.ok(message.includes("Name the year."), message);
+  const kinds = kindsOf(s, id);
+  assert.deepEqual(kinds.slice(kinds.lastIndexOf("answer")), ["answer", "resumed", "stage", "session", "handoff", "stage", "pulls"]);
+
+  // A second commit on the run's branch in shop's origin, and the same pull request brought up to date.
+  const branch = `hive/${id}`;
+  assert.equal(git(s.clones.shop.origin, "rev-list", "--count", `${s.clones.shop.head}..${branch}`), "2");
+  const calls = ghCalls(s).slice(before);
+  assert.deepEqual(calls.map((call) => call.slice(0, 3).join(" ")), [`pr list --repo`, "pr edit 1"]);
+  assert.equal(ghCalls(s).filter((call) => call[0] === "pr" && call[1] === "create").length, 1);
+  const state = stateOf(s, id);
+  assert.equal(state.status, "checking");
+  assert.deepEqual(state.checking!.pulls.map((pull) => pull.url), [url]);
+  mergedNothing(s);
+});

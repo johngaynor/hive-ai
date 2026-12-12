@@ -546,8 +546,9 @@ named on stderr and skipped, the others are listed, and it exits 1.
 
 Only a human answers a gate. `hive answer` refuses when `HIVE_RUN` is set, as
 it is in every session hive starts, and each session is started with
-`--disallowedTools=Bash(hive answer:*)`, which Claude Code holds to over any
-command its tree allows, as an `x-hive.commands` entry of `hive` would. Nor
+`--disallowedTools=Bash(hive answer:*),Bash(hive watch:*)`, which Claude
+Code holds to over any command its tree allows, as an `x-hive.commands`
+entry of `hive` would. Nor
 can a session route around an answer: a gated stage's message names the edges
 only an answer takes apart from those its `next` may name, and `hive handoff`
 refuses a `next` that only an answer's edge goes to.
@@ -660,10 +661,94 @@ them, beside the runs that wait at a gate:
 
 `hive resume` refuses the run, as there is nothing of it to pick up, and so
 do `hive answer`, as its gate is not open yet, and `hive handoff`, as hive
-runs the stage itself. Hive does not watch the checks or the merge yet, nor
-answer the gate, nor take the forge's edges: the run waits there. A run
-picked up at the stage before its pull requests were logged, as when `hive
-run` was killed there, delivers again, which is safe to repeat.
+runs the stage itself. `hive watch` watches the checks and the merge, as
+[Watch the pull requests](#watch-the-pull-requests) says: it opens the gate
+once the checks pass, and ends the run on a merge or a close. Hive does not
+take the forge's edges yet: a failed check or a conflict leaves the run
+waiting. A run picked up at the stage before its pull requests were logged,
+as when `hive run` was killed there, delivers again, which is safe to
+repeat.
+
+## Watch the pull requests
+
+```sh
+hive watch
+```
+
+`hive watch` asks GitHub what became of the pull requests of every run that
+waits on them, from its delivery stage's pull requests until its end, and
+moves each run on what it sees. OFS has automations, but an automation
+starts a new run rather than carrying a waiting one on, so the watch is
+hive's own. With nothing of a run left running while it waits, the watch is
+what carries it on.
+
+Each pass asks GitHub about all the pull requests in one `gh api graphql`
+call, up to 100 to a call, with each one's owner, name and number passed as
+variables of the query. It reads each one's state, the commit at its head,
+and what the checks on that commit came to, from its `statusCheckRollup`,
+which counts only the newest run of each check: passed, running, failed, or
+none. GitHub's error for one pull request, as for a repository it can't
+find, is that one's alone, and its run is asked about again at the next
+pass. In each run's log, it logs what it saw as a `seen` event, only when
+that differs from what it saw last in the stage's current entry. Then, for
+each run:
+
+1. When a pull request was closed without merging, it records the answer
+   `closed` to the stage's gate, which takes its edge: to `end`, as
+   `examples/sdlc` has it, which ends the run as an answer's edge to `end`
+   does, as failed, or to a stage, whose session runs in the pass, and from
+   which the run may come back to wait on GitHub again.
+2. When every pull request was merged, it records the answer `merged`,
+   which ends the run as done.
+3. Otherwise, once every check on each pull request's newest commit has
+   passed, or no check has shown on it for 3 minutes, as on a repository
+   that runs none, it opens the stage's gate.
+
+Each answer is logged as by `hive watch`, with what GitHub showed and the
+links as its words, through the same claim as `hive answer`, so that a run
+another hive has picked up is left to it. When the gate has not opened, it
+is logged first. Once the gate is open, `hive waiting` lists the run with
+its pull requests:
+
+```
+20261211T055237Z-a1b2  waits at the gate merge of the stage deliver, since 2026-12-11T06:52:40.118Z
+  asks:      Read the pull requests. Merge them, close them, or say what to change.
+  pull:      johngaynor/hive-ai#31 https://github.com/johngaynor/hive-ai/pull/31
+  answers:   merged, closed or changes
+  on GitHub: merge or close the pull requests, which hive watch sees
+  answer it: hive answer 20261211T055237Z-a1b2 merge <answer> [<words>], where <answer> is changes
+```
+
+Merge or close the pull requests on GitHub: `hive answer` refuses `merged`
+and `closed` at a delivery stage's gate, and hive never merges a pull
+request. Any other answer the gate lists, as `changes` with what to change,
+`hive answer` takes as at any other gate: the run goes to that answer's
+edge, as back to build with the words, and when it comes back to the
+delivery stage, hive adds a commit to the same branch and brings the same
+pull request up to date, rather than opening a second one.
+
+`hive watch --once` runs one pass. Without it, `hive watch` runs a pass
+every minute, or every `HIVE_WATCH_INTERVAL` seconds when it is set, until a
+pass finds no run that waits on GitHub. It says each move it makes:
+
+```
+hive: run 20261211T055237Z-a1b2: the checks of its pull requests passed, so it waits at the gate merge of the stage deliver to be merged
+hive: run 20261211T055237Z-a1b2: hive watch saw its pull requests merged on GitHub
+hive: run 20261211T055237Z-a1b2: the gate merge is answered merged by hive watch
+hive: run 20261211T055237Z-a1b2 done: the human answered the gate merge of the stage deliver: merged, which takes the run to end. They said: GitHub shows the pull request merged: https://github.com/johngaynor/hive-ai/pull/31
+```
+
+A run whose answer is logged but did not go on, as when the watch was
+killed, it names, for `hive resume`, which carries it on from the answer,
+and ends it done on `merged`. `hive watch` refuses, and changes nothing,
+when it is run from inside a run's session, where `HIVE_RUN` is set, and a
+session may not run it, as it may not run `hive answer`. When `gh` is not
+signed in, it says so, says to run `gh auth login`, and changes nothing. It
+exits 0, or 1 when it is refused or a pass could not ask GitHub or read a
+run's log.
+
+Keeping `hive watch` running across restarts, or starting it at login, is
+not hive's yet: run it when a run waits.
 
 ## Let a session run commands
 
@@ -814,8 +899,10 @@ worker, the foreman or a child run's, and its id, each hand-off with its status 
 a stage, the stage, the next stage, the gates it named and the outputs, a refused hand-off with
 its reasons, a stop, with its signal and stage, a gate, with what it asks
 and the answers it takes, an answer, with the gate and what the human said,
-each `hive resume` or `hive answer` that picked the run up, with its pid, a
-delivery stage's pull requests, and its end. The log is append-only, and a run's state is folded from it.
+each `hive resume`, `hive answer` or `hive watch` that picked the run up, with its pid, a
+delivery stage's pull requests, what `hive watch` saw of them on GitHub, as
+a `seen` line with each one's link, state, head and checks, an answer `hive
+watch` recorded, marked "by hive watch", and its end. The log is append-only, and a run's state is folded from it.
 
 ## Develop
 

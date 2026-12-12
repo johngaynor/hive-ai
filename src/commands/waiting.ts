@@ -2,11 +2,15 @@
 // human's answer, or for the checks of a delivery stage's pull requests,
 // oldest first, by when its gate or its pull requests were logged. For a gate:
 // its stage and gate, what the gate asks, what the stage returned, the answers
-// the gate takes, and how to answer it. For the checks: its stage and each
-// pull request. It reads the run store alone and changes
+// the gate takes, and how to answer it. For a delivery stage's gate, which
+// hive watch opens once the checks pass, each pull request in place of what
+// the stage returned, and that merged and closed are answered by merging or
+// closing them on GitHub, where hive watch sees it. For the checks: its stage
+// and each pull request. It reads the run store alone and changes
 // nothing. A run whose log can't be read is named on stderr and skipped, so
 // that one bad log does not hide the others.
 
+import { DELIVERY_ANSWERS } from "../blueprint.ts";
 import { waitingGate } from "../gates.ts";
 import { listed } from "../handoff.ts";
 import { UnknownRunError, foldRun, listRuns, readEvents } from "../store/log.ts";
@@ -63,7 +67,7 @@ function describe({ state, stoppedBy }: Waiting): string[] {
   if (stoppedBy.kind === "pulls") {
     return [
       `${id}  waits at the stage ${stoppedBy.stage} for the checks of its pull requests, since ${stoppedBy.at}`,
-      ...stoppedBy.pulls.map((pull) => `  pull:      ${pull.owner}/${pull.name}#${pull.number} ${pull.url}`),
+      ...pullLines(stoppedBy.pulls),
     ];
   }
   const gate = stoppedBy;
@@ -72,12 +76,28 @@ function describe({ state, stoppedBy }: Waiting): string[] {
   const model = waitingGate(state)?.gate;
   const prompt = model?.prompt ?? gate.prompt;
   const answers = model?.answers ?? gate.answers;
+  const head = [`${id}  waits at the gate ${name} of the stage ${stage}, since ${gate.at}`, `  asks:      ${prompt}`];
+  // A delivery stage's gate, which hive watch opened: merged and closed are what a human does on GitHub.
+  if (state.checking !== null) {
+    const others = answers.filter((answer) => !DELIVERY_ANSWERS.includes(answer));
+    return [
+      ...head,
+      ...pullLines(state.checking.pulls),
+      `  answers:   ${listed(answers, "or")}`,
+      `  on GitHub: merge or close the pull requests, which hive watch sees`,
+      ...(others.length > 0 ? [`  answer it: hive answer ${id} ${name} <answer> [<words>], where <answer> is ${listed(others, "or")}`] : []),
+    ];
+  }
   const returned = state.handoff?.outputs ?? "";
   return [
-    `${id}  waits at the gate ${name} of the stage ${stage}, since ${gate.at}`,
-    `  asks:      ${prompt}`,
+    ...head,
     `  returned:  ${returned === "" ? "no outputs" : returned}`,
     `  answers:   ${listed(answers, "or")}`,
     `  answer it: hive answer ${id} ${name} <answer> [<words>]`,
   ];
+}
+
+/** A line for each pull request. */
+function pullLines(pulls: PullsEvent["pulls"]): string[] {
+  return pulls.map((pull) => `  pull:      ${pull.owner}/${pull.name}#${pull.number} ${pull.url}`);
 }

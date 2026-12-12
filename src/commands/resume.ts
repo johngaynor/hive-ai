@@ -5,9 +5,11 @@
 // session the fold gives, so a tree changed since the run started does not
 // change it. It refuses, and changes nothing, a run that does not exist, has
 // ended, has no blueprint, waits at a gate for a human's answer, waits for the
-// checks of a delivery stage's pull requests, or is still running. A run whose gate was answered, but which did not go on, as when hive
-// answer was killed, it carries on from the answer; and one killed after a
-// gated stage handed off, before its gate was logged, it puts at the gate.
+// checks of a delivery stage's pull requests, or is still running. A run whose
+// gate was answered, but which did not go on, as when hive answer or hive
+// watch was killed, it carries on from the answer, at a delivery stage too;
+// and one killed after a gated stage handed off, before its gate was logged,
+// it puts at the gate.
 // hive answer carries a run on by the same pickup, once it has claimed it and
 // logged the answer.
 // Two hive resume started at once could each find the run not running, so a
@@ -59,7 +61,8 @@ export function refusal(state: RunState, worker: string | null): string | null {
     const { stage, gate } = state.waiting;
     return `run ${id} waits at the gate ${gate} of the stage ${stage} for a human's answer: answer it with hive answer ${id} ${gate} <answer>`;
   }
-  if (state.checking !== null) {
+  // A delivery stage's answer that did not go on is picked up, as at any other gate.
+  if (state.checking !== null && state.answer === null) {
     const { stage, pulls } = state.checking;
     return `run ${id} waits at the stage ${stage} for the checks of its pull requests, ${listed(pulls.map((pull) => pull.url))}, and there is nothing to pick up`;
   }

@@ -12,6 +12,7 @@ import { runResume } from "./commands/resume.ts";
 import { runRun } from "./commands/run.ts";
 import { runValidate } from "./commands/validate.ts";
 import { runWaiting } from "./commands/waiting.ts";
+import { runWatch, watchInterval } from "./commands/watch.ts";
 import { hiveHome } from "./home.ts";
 
 const HELP = `Usage: hive <command> [options]
@@ -28,6 +29,8 @@ Commands:
   answer <run> <gate> <answer> [<words>...]
                     Answer the gate a run waits at, and carry the run on
   waiting           List the runs that wait at a gate, with what each asks
+  watch [--once]    Watch the pull requests of the runs that wait on GitHub: ask to merge once
+                    their checks pass, and move each run on when they are merged or closed
   handoff <run>     Record how a run's session says its work ended, from a block on stdin
   log <run>         Print what a run did, in order
 
@@ -161,7 +164,9 @@ branch the run's branch was cut from, with gh, which HIVE_GH names, and
 which is gh unless it is set. A repository with no change gets none, and a
 run with no change anywhere ends failed. hive run then says that the run
 waits for the checks of its pull requests, naming each, and exits 3, with
-nothing of the run left running. The stage has one gate, with no when,
+nothing of the run left running. hive watch opens the stage's gate once the
+checks pass, and ends the run when the pull requests are merged, as done,
+or takes closed's edge when one is closed. The stage has one gate, with no when,
 whose x-hive answers list merged and closed, an edge for each answer, with
 merged's to end, and an edge to a stage for each of check-failed and
 conflict, named under the edge's x-hive: forge. It has no other edge. A run
@@ -196,12 +201,13 @@ instead, with the stage's message given anew.
 Where the stage it is in has a gate, it goes on only once the gate is
 answered: a run killed after the stage handed off, before its gate was
 logged, it puts at the gate, and exits 3, and one whose answer was logged
-but which did not go on, as when hive answer was killed, it carries on.
+but which did not go on, as when hive answer or hive watch was killed, it
+carries on, at a delivery stage too: merged ends the run done.
 
 It refuses, says why, and changes nothing, for a run that does not exist,
 has ended, has no blueprint, waits at a gate for hive answer, waits for the
-checks of its delivery stage's pull requests, or is still
-running: one whose hive, or whose last session, the foreman's or a child
+checks of its delivery stage's pull requests with no answer logged, or is
+still running: one whose hive, or whose last session, the foreman's or a child
 run's, has a pid that is still
 running. A pid another process
 has taken since reads as running too. Of two hive resume started at once on
@@ -234,7 +240,12 @@ It refuses, says why, and records nothing, so that the run still waits, for
 an answer the gate does not list, a run that does not exist, has ended or
 does not wait at that gate, a gate already answered, and an answer run from
 inside a run's session, where HIVE_RUN is set: only a human answers a gate,
-and a session may not run hive answer.
+and a session may not run hive answer. At a delivery stage's gate, which
+hive watch opens once the checks pass, it refuses merged and closed: merge
+or close the pull requests on GitHub, where hive watch sees it, and records
+the answer. Its other answers, such as changes, it takes: the run goes back
+to that edge's stage, and when it comes back to the delivery stage, adds a
+commit to the same branch and pull request.
 
 Exits 0 when the run ends done, 1 when it ends failed, as on an answer
 whose edge goes to end, stops or the answer is refused, 3 when it waits at
@@ -248,13 +259,50 @@ answer, or for the checks of its delivery stage's pull requests, oldest
 first, by when its gate or its pull requests were logged. For a gate: the
 run, its stage and gate, what the gate asks, what the stage returned as its
 outputs, the answers the gate takes, and the hive answer command that
-answers it. For the checks: the run, its stage and each pull request. Says
-so when no run waits. It changes nothing.
+answers it. For a delivery stage's gate, which hive watch opens once the
+checks pass, each pull request in place of the outputs, that merged and
+closed are answered by merging or closing them on GitHub, which hive watch
+sees, and the hive answer command for its other answers. For the checks:
+the run, its stage and each pull request. Says so when no run waits. It
+changes nothing.
 
 A run whose log can't be read is named on stderr and skipped, and the
 others are listed.
 
 Exits 0, 1 when a run's log could not be read, and 2 on a usage error.
+`;
+
+const WATCH_HELP = `Usage: hive watch [--once]
+
+Watches the pull requests of every run in HIVE_HOME/runs/ that waits on
+GitHub, from its delivery stage's pull requests until its end. Each pass
+asks GitHub about all of them in one call, with gh, which HIVE_GH names, and
+logs what it saw in a run's log, as a seen event, when it differs from what
+it saw last. Then, for each run:
+
+- When a pull request was closed without merging, it records the answer
+  closed to the stage's gate, which takes its edge: to end, which ends the
+  run as an answer's edge to end does, as failed, or to a stage, whose
+  session runs in the pass.
+- When every pull request was merged, it records the answer merged, which
+  ends the run as done.
+- Otherwise, once every check on each pull request's newest commit has
+  passed, or no check has shown on it for 3 minutes, it opens the stage's
+  gate, which hive waiting then lists with the pull requests.
+
+Each answer is logged as by hive watch, with what GitHub showed, and the
+gate is logged first when it has not opened. A run whose answer is logged
+but did not go on it names, for hive resume. hive watch never merges a pull
+request, and hive answer refuses merged and closed.
+
+With --once it runs one pass. Otherwise it runs a pass every
+HIVE_WATCH_INTERVAL seconds, 60 unless it is set, until a pass finds no run
+that waits on GitHub. It refuses, and changes nothing, when it is run from
+inside a run's session, where HIVE_RUN is set, and when gh is not signed in.
+
+Exits 0, 1 when it is refused, or a pass could not ask GitHub or read a
+run's log, and 2 on a usage error, as a HIVE_WATCH_INTERVAL that is not a
+positive number of seconds.
 `;
 
 const HANDOFF_HELP = `Usage: hive handoff <run> <<'EOF'
@@ -300,13 +348,14 @@ async function main(argv: string[]): Promise<number> {
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { help: { type: "boolean", short: "h" } },
+      options: { help: { type: "boolean", short: "h" }, once: { type: "boolean" } },
     });
   } catch (error) {
     return usage((error as Error).message, HELP);
   }
   const [command, ...rest] = parsed.positionals;
   const help = parsed.values.help === true;
+  if (parsed.values.once === true && command !== "watch") return usage("--once is an option of hive watch alone", HELP);
 
   if (command === undefined) {
     if (help) {
@@ -366,6 +415,16 @@ async function main(argv: string[]): Promise<number> {
       }
       if (rest.length !== 0) return usage("waiting takes no arguments", WAITING_HELP);
       return runWaiting(hiveHome(), { out, err });
+    case "watch": {
+      if (help) {
+        process.stdout.write(WATCH_HELP);
+        return 0;
+      }
+      if (rest.length !== 0) return usage("watch takes no arguments, but --once", WATCH_HELP);
+      const interval = watchInterval(process.env);
+      if (!interval.ok) return usage(interval.message, WATCH_HELP);
+      return runWatch(parsed.values.once === true, interval.seconds, hiveHome(), process.env, { out, err });
+    }
     case "handoff":
       if (help) {
         process.stdout.write(HANDOFF_HELP);

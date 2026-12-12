@@ -14,7 +14,8 @@
 // leaves the run waiting at the gate, without an end: hive run logs the gate,
 // says how to answer it, and exits WAITING_EXIT, for hive answer to carry on.
 // A delivery stage, which hive runs itself, leaves it waiting for the checks
-// of the pull requests it opened, and exits WAITING_EXIT too. A run whose
+// of the pull requests it opened, and exits WAITING_EXIT too, for hive watch
+// to ask to merge once they pass, and to end the run on a merge. A run whose
 // blueprint has one starts only when each repository it prepares is on
 // GitHub, with an origin that names it there, and gh is signed in.
 
@@ -301,7 +302,8 @@ export function failRun(
  * without an end, or, when a gated stage handed off done, that the run waits
  * at its gate, without an end, or, when a delivery stage put the run's work
  * up, that it waits for the checks of its pull requests, which the stage
- * logged, without an end. Says so, and gives hive's exit code: 0 for done,
+ * logged, without an end, or, when its pull requests were merged, as done.
+ * Says so, and gives hive's exit code: 0 for done,
  * WAITING_EXIT for a run that waits, else 1.
  */
 export function finishRun(run: RunFolder, ending: Ending, output: Output): number {
@@ -318,7 +320,13 @@ export function finishRun(run: RunFolder, ending: Ending, output: Output): numbe
     output.err(
       `hive: run ${run.id} waits at the stage ${stage} for the checks of its pull requests: ${listed(pulls.map((pull) => pull.url))}`,
     );
+    output.err(`hive: hive watch asks to merge them once their checks pass, and moves the run on when they are merged or closed`);
     return WAITING_EXIT;
+  }
+  if (ending.done !== undefined) {
+    appendEvent(run.dir, { kind: "end", at: at(), outcome: "done", reason: ending.done, exitCode: null, signal: null });
+    output.err(`hive: run ${run.id} done: ${ending.done}`);
+    return 0;
   }
   if (ending.gate !== undefined) {
     const { stage, gate, prompt, answers } = ending.gate;
@@ -377,6 +385,8 @@ export interface Ending {
    * requests, whose checks the run waits for.
    */
   checks?: { stage: string; pulls: Pull[] };
+  /** Why the run ends done with no hand-off, as when a delivery stage's pull requests were merged. */
+  done?: string;
 }
 
 /**

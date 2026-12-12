@@ -201,8 +201,8 @@ test("hive run stops at a gate once its stage hands off, with nothing of the run
   assert.equal(readFileSync(path.join(s.record, "stopped"), "utf8").trim(), "TERM");
   assert.equal(isAlive(Number(readFileSync(path.join(s.record, "pid.1"), "utf8"))), false);
   assert.equal(calls(s), 1);
-  // A session may not run hive answer, whatever commands its tree allows.
-  assert.ok(argvOf(s, 1).includes("--disallowedTools=Bash(hive answer:*)"), argvOf(s, 1).join(" "));
+  // A session may not run hive answer, nor hive watch, whatever commands its tree allows.
+  assert.ok(argvOf(s, 1).includes("--disallowedTools=Bash(hive answer:*),Bash(hive watch:*)"), argvOf(s, 1).join(" "));
 
   const log = runCli(["log", id], { env: s.env });
   assert.equal(log.code, 0, log.stderr);

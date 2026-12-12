@@ -1,7 +1,8 @@
 // The forge adapter: where a run's work goes up as pull requests. A delivery
 // stage puts each changed repository's branch up on the forge its OFS
 // `codeForge` names, through the back end forgeFor gives. GitHub is the one
-// back end so far, run with `gh` (github.ts).
+// back end so far, run with `gh` (github.ts). hive watch asks it, in one
+// call, what became of the pull requests of every run that waits on it.
 
 import { github } from "./github.ts";
 
@@ -22,6 +23,32 @@ export interface PullRequest {
   cwd: string;
 }
 
+/** A pull request to ask the forge about, by its repository and number. */
+export interface PullRef {
+  owner: string;
+  name: string;
+  number: number;
+}
+
+/**
+ * What the checks on a pull request's newest commit came to, as the forge
+ * sums them up, counting only the newest run of each check: every one passed,
+ * one still running, one failed, or none on the commit.
+ */
+export type ChecksSeen = "passed" | "running" | "failed" | "none";
+
+/** What the forge shows of a pull request. */
+export interface PullSeen {
+  url: string;
+  state: "open" | "merged" | "closed";
+  /** The commit at its head. */
+  head: string;
+  checks: ChecksSeen;
+}
+
+/** What the forge showed of one pull request, or why it could not say. */
+export type PullAnswer = { ok: true; seen: PullSeen } | { ok: false; message: string };
+
 export interface Forge {
   /** The forge's name, as a codeForge gives it. */
   name: string;
@@ -33,6 +60,12 @@ export interface Forge {
    * its link and number.
    */
   open(pull: PullRequest): ForgeResult<{ url: string; number: number }>;
+  /**
+   * What the forge shows of each pull request, in the order given, asked in
+   * as few calls as the forge allows: an error for one pull request is that
+   * one's alone. Fails as a whole only when the forge could not be asked.
+   */
+  pulls(refs: PullRef[]): ForgeResult<{ answers: PullAnswer[] }>;
 }
 
 /** The back end for the forge a repository's `codeForge` names, or `null` when hive has none for it. */
