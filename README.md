@@ -329,8 +329,11 @@ exist, that has ended, that has no blueprint, that waits at a gate, which
 [`hive answer`](#wait-at-a-gate) carries on, or that is still running. `hive
 run` logs its pid in the run's start, and each session's pid as it starts it,
 and a run is still running while the pid of the hive carrying it on, or of
-its last session, the foreman's or a child run's, is: one a signal reaches. A pid another process has taken
-since reads as running too, which `hive resume` can't tell apart. So that two
+its last session, the foreman's or a child run's, is: one a signal reaches,
+unless the run waits on GitHub at its delivery stage, whose pull requests
+were logged after that hive and that session started, which left it there.
+A pid another process has taken since reads as running too, which `hive
+resume` can't tell apart. So that two
 `hive resume` started at once can't both pick a run up, each claims its
 pickup before it logs it, with an exclusive create of `pickup.<n>` in the
 run's folder, holding its pid, where `<n>` is one more than the pickups the
@@ -794,23 +797,40 @@ When `hive watch` sees a pull request in conflict with its default branch,
 or a failed check on its newest commit once no check there still runs, the
 conflict first, it sends the run back:
 
-1. It logs a `sendback` event. For a failed check, it holds each failed
+1. It claims the run's pickup, as `hive answer` does, so that two watches,
+   or a watch and `hive answer`, never both act on what they read, and
+   leaves the run to the next pass when anything but what a watch saw was
+   logged since it read the log.
+2. It logs a `sendback` event. For a failed check, it holds each failed
    check's name, its link and the last 200 lines of its log: `gh run view
    --job <id> --log-failed` for a job of GitHub Actions, or the check run's
-   title and summary for another app's.
-2. It starts `hive resume <run>` in a process of its own, with its output
-   in `runs/<run>/resume.<n>.log`, and goes on to the other runs in the same
-   pass, so that one run's session never holds the others up.
-3. `hive resume` enters the stage the edge names. The entry counts against
+   title and summary for another app's. A check is its name within its
+   check suite, so that two workflows with a job of the same name are two
+   checks, and a re-run of a job is the newer run of it.
+3. It starts `hive resume <run>` in a process of its own, with its output
+   in `runs/<run>/resume.<n>.log`, hands it the claim, and goes on to the
+   other runs in the same pass, so that one run's session never holds the
+   others up. A hive that carried the run on before, as a `hive watch` that
+   took `closed` back to build in its own process, has left the run waiting
+   on GitHub since, so its pid, still running, does not keep `hive resume`
+   from it.
+4. `hive resume` enters the stage the edge names. The entry counts against
    that stage's cap, as any entry does, and a run past it ends failed,
    naming the stage. The stage's message says what failed: each check's
-   name, link and log tail, or for a conflict, the files in conflict.
-4. For a conflict, hive first fetches the default branch and runs `git merge
-   --no-commit` of it in the worktree, so that the session settles the
-   conflict markers by editing the files, with no git of its own. When the
-   run comes back to the delivery stage, its next commit concludes the
-   merge, and goes up on the same branch and pull request, with no rebase
-   and no forced push.
+   name, link and log tail, or for a conflict, the files in conflict. A run
+   picked up partway through that stage is told it again.
+5. For a conflict, hive first fetches the default branch and runs `git merge
+   --no-commit` of it in the worktree, before it logs the stage's entry, so
+   that the session settles the conflict markers by editing the files, with
+   no git of its own. When the run comes back to the delivery stage, its
+   next commit concludes the merge, and goes up on the same branch and pull
+   request, with no rebase and no forced push. A file that still holds a
+   conflict marker ends the run failed there, naming the file, with nothing
+   committed: hive does not take the session's word that it settled it.
+
+Each `gh` call hive makes is stopped after 5 minutes, and each git command
+after 10, so that a forge or a remote that stops answering never holds a
+pass, or a run, for good.
 
 A run is sent back once for a reason at a pull request's head: when the same
 head still fails, the run waits, and `hive log` shows the send-back:

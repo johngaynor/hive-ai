@@ -20,12 +20,18 @@
 // folder, where <n> is one more than the pickups its log holds, with an
 // exclusive create. Two that read the same log claim the same file, and only
 // one gets it; one that reads the log after a claim finds the claimant's pid
-// running, or, once it is logged, its pickup.
+// running, or, once it is logged, its pickup. hive watch claims a run's
+// pickup before it logs a send-back, and hands the claim to the hive resume
+// it starts, by a token it writes in the claim file and passes in
+// HIVE_PICKUP_TOKEN, which that hive resume takes in place of a claim of its
+// own, and keeps from the sessions it starts. A run that waits on the forge
+// once its last carrier left it there is not running, though that carrier's
+// pid runs, as a hive watch that carried the run on in its own process does.
 
 import { checkBlueprint, runStages } from "../blueprint.ts";
 import { describeEnd, failRun, finishRun, makeWorktrees, workerSpec } from "../run.ts";
 import type { Ending } from "../run.ts";
-import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { UnknownRunError, appendEvent, foldRun, readEvents, runDir } from "../store/log.ts";
 import type { RunEvent, RunState } from "../store/log.ts";
@@ -70,6 +76,8 @@ export function refusal(state: RunState, worker: string | null): string | null {
     return `run ${id} waits at the stage ${stage} for the checks of its pull requests, ${listed(pulls.map((pull) => pull.url))}, and there is nothing to pick up`;
   }
   const reused = "A pid another process has taken since reads as running too, which hive can't tell apart";
+  // A hive, or a session, that has left the run waiting on the forge since carries it on no more, though it runs.
+  if (state.released ?? false) return null;
   if (state.pid !== null && isAlive(state.pid)) {
     return `run ${id} is still running: the hive carrying it on, pid ${state.pid}, runs. ${reused}`;
   }
@@ -81,12 +89,16 @@ export function refusal(state: RunState, worker: string | null): string | null {
   return null;
 }
 
+/** The environment variable that hands a claimed pickup to the hive resume hive watch starts: the token in the claim file. */
+export const PICKUP_TOKEN = "HIVE_PICKUP_TOKEN";
+
 /**
  * Claims the run's pickup `n` for this process, with an exclusive create of
- * pickup.<n> in its folder, which holds the claimant's pid. Gives `null` when
- * it is claimed, or why it can't be.
+ * pickup.<n> in its folder, which holds the claimant's pid, and, to hand the
+ * claim to another process, a token on the next line. Gives `null` when it is
+ * claimed, or why it can't be.
  */
-export function claimPickup(dir: string, id: string, n: number): string | null {
+export function claimPickup(dir: string, id: string, n: number, token?: string): string | null {
   const file = path.join(dir, `pickup.${n}`);
   let fd: number;
   try {
@@ -100,11 +112,31 @@ export function claimPickup(dir: string, id: string, n: number): string | null {
     return `run ${id} is being picked up by another hive resume${Number.isInteger(pid) ? `, pid ${pid}` : ""}`;
   }
   try {
-    writeSync(fd, `${process.pid}\n`);
+    writeSync(fd, token === undefined ? `${process.pid}\n` : `${process.pid}\n${token}\n`);
   } finally {
     closeSync(fd);
   }
   return null;
+}
+
+/**
+ * Takes the run's pickup `n`, claimed by another process and handed to this
+ * one by its token: when pickup.<n> holds the token, it is rewritten with
+ * this process's pid, so that a later claimant finds it running. Gives
+ * whether it was taken.
+ */
+export function takePickup(dir: string, n: number, token: string): boolean {
+  const file = path.join(dir, `pickup.${n}`);
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  if (text.split("\n")[1] !== token) return false;
+  writeFileSync(file, `${process.pid}\n`);
+  return true;
 }
 
 /** The number of the run's next pickup: one more than the pickups its log holds. */
@@ -140,13 +172,17 @@ export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv
   }
 
   const run = { id, dir: runDir(home, id) };
-  const claimed = claimPickup(run.dir, id, nextPickup(events));
+  // The token of a pickup hive watch claimed and handed on is for this hive alone, not for the sessions it starts.
+  const { [PICKUP_TOKEN]: token, ...rest } = env;
+  const n = nextPickup(events);
+  const handed = token !== undefined && token !== "" && takePickup(run.dir, n, token);
+  const claimed = handed ? null : claimPickup(run.dir, id, n);
   if (claimed !== null) {
     output.err(`hive: ${claimed}`);
     output.err(`hive: run ${id} was not picked up`);
     return 1;
   }
-  return carryOn(state, home, env, output);
+  return carryOn(state, home, rest, output);
 }
 
 /**

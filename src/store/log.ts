@@ -300,6 +300,14 @@ export interface RunState {
   pid: number | null;
   /** The pid of the last session started, or `null` when none is logged. */
   sessionPid: number | null;
+  /**
+   * Whether the hive that last carried the run on, and its last session,
+   * have left it waiting on the forge since: the current entry's pull
+   * requests are logged after the last pickup and the last session's start.
+   * A pid of theirs that still runs, as a `hive watch` that carried the run
+   * on in its own process and goes on watching, carries the run on no more.
+   */
+  released: boolean;
   /** The stop the run is in, when it stopped and hive resume has not picked it up since, or `null`. */
   stopped: StoppedEvent | null;
   /** The gate the run waits at, which the current entry's hand-off opened and no one has answered, or `null`. */
@@ -437,6 +445,8 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
   // A delivery stage's pull requests, once logged in the current entry, are what the run waits on until it ends.
   const pulls = entry.findLast((event): event is PullsEvent => event.kind === "pulls");
   const checking = pulls !== undefined && end === null ? { stage: pulls.stage, pulls: pulls.pulls } : null;
+  const released =
+    pulls !== undefined && events.lastIndexOf(pulls) > Math.max(resumed, events.lastIndexOf(lastSession as RunEvent));
   const status =
     end !== null ? end.outcome : stopped !== null ? "stopped" : waiting !== null ? "waiting" : checking !== null ? "checking" : "running";
   return {
@@ -449,6 +459,7 @@ export function foldRun(id: string, events: RunEvent[]): RunState | null {
     session,
     pid,
     sessionPid: lastSession?.pid ?? null,
+    released,
     stopped,
     waiting,
     checking,

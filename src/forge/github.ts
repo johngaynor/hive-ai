@@ -12,7 +12,8 @@
 // the merge info preview's Accept header, for mergeStateStatus.
 //
 // It reads, too, whether each pull request is in conflict with its base, and
-// each check on its newest commit, the newest run of each, so that a failed
+// each check on its newest commit, the newest run of each in its check suite,
+// so that a failed
 // check is named, with its link, only once none still runs. A failed job of
 // GitHub Actions has its log read with `gh run view --job <id>
 // --log-failed`, and another app's check run its title and summary, with
@@ -30,6 +31,20 @@ import type { ChecksSeen, FailedCheck, FailedLog, Forge, ForgeResult, PullAnswer
 export function ghCommand(env: NodeJS.ProcessEnv): string {
   const set = env.HIVE_GH;
   return set === undefined || set === "" ? "gh" : set;
+}
+
+/**
+ * How long one call of gh may take before hive stops it, so that a forge that
+ * stops answering never holds a watch pass, or a run, for good: long enough
+ * for a failed job's log of megabytes.
+ */
+export const GH_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** Why gh could not be run, with how long it was given when hive stopped it for taking too long. */
+function couldNotRun(shown: string, error: Error): string {
+  return (error as NodeJS.ErrnoException).code === "ETIMEDOUT"
+    ? `${shown} took longer than ${GH_TIMEOUT_MS / 1000} seconds, so hive stopped it`
+    : `could not run ${shown}: ${error.message}`;
 }
 
 /** How many pull requests one GraphQL call asks about. */
@@ -100,10 +115,14 @@ function checkOf(node: unknown): CheckSeen | null {
   const text = (value: unknown) => (typeof value === "string" ? value : "");
   if (n.__typename === "CheckRun") {
     const id = typeof n.databaseId === "number" ? n.databaseId : null;
-    const app = text(((n.checkSuite as { app?: { slug?: unknown } } | null)?.app)?.slug);
+    const suite = n.checkSuite as { databaseId?: unknown; app?: { slug?: unknown } } | null | undefined;
+    const app = text(suite?.app?.slug);
+    // A check is its name within its check suite: two workflows may each have a job of the same name, and a re-run
+    // of a job is a newer check run in the same suite.
+    const within = typeof suite?.databaseId === "number" ? String(suite.databaseId) : app;
     const failed = FAILED_CONCLUSIONS.includes(text(n.conclusion));
     return {
-      key: `run ${app} ${text(n.name)}`,
+      key: `run ${within} ${text(n.name)}`,
       order: id ?? -1,
       running: n.status !== "COMPLETED",
       failed: failed
@@ -199,9 +218,9 @@ export function github(env: NodeJS.ProcessEnv): Forge {
   const quiet = { ...env, GH_PROMPT_DISABLED: "1" };
   const gh = (args: string[], cwd?: string): ForgeResult<{ stdout: string }> => {
     // A failed job's log can run to megabytes, before it is cut to its end.
-    const result = spawnSync(command, args, { encoding: "utf8", env: quiet, cwd, maxBuffer: 64 * 1024 * 1024 });
+    const result = spawnSync(command, args, { encoding: "utf8", env: quiet, cwd, maxBuffer: 64 * 1024 * 1024, timeout: GH_TIMEOUT_MS });
     const shown = `${command} ${args.join(" ")}`;
-    if (result.error !== undefined) return { ok: false, message: `could not run ${shown}: ${result.error.message}` };
+    if (result.error !== undefined) return { ok: false, message: couldNotRun(shown, result.error) };
     if (result.status !== 0) {
       const said = `${result.stderr}`.trim() || `${result.stdout}`.trim() || `exit code ${result.status}`;
       return { ok: false, message: `${shown} failed: ${said}` };
@@ -213,8 +232,8 @@ export function github(env: NodeJS.ProcessEnv): Forge {
     name: "github",
     auth() {
       // What gh says of why it is not signed in, which names the way to sign in.
-      const status = spawnSync(command, ["auth", "status"], { encoding: "utf8", env: quiet });
-      if (status.error !== undefined) return { ok: false, message: `could not run ${command}: ${status.error.message}` };
+      const status = spawnSync(command, ["auth", "status"], { encoding: "utf8", env: quiet, timeout: GH_TIMEOUT_MS });
+      if (status.error !== undefined) return { ok: false, message: couldNotRun(`${command} auth status`, status.error) };
       if (status.status !== 0) {
         return { ok: false, message: `${status.stderr}`.trim() || `${status.stdout}`.trim() || `gh auth status exited ${status.status}` };
       }
@@ -252,8 +271,8 @@ export function github(env: NodeJS.ProcessEnv): Forge {
         const part = refs.slice(from, from + PULLS_PER_CALL);
         const args = ["api", "graphql", "-H", MERGE_INFO_PREVIEW, "-f", `query=${pullsQuery(part.length)}`];
         part.forEach((ref, i) => args.push("-f", `o${i}=${ref.owner}`, "-f", `n${i}=${ref.name}`, "-F", `p${i}=${ref.number}`));
-        const result = spawnSync(command, args, { encoding: "utf8", env: quiet });
-        if (result.error !== undefined) return { ok: false, message: `could not run ${command} api graphql: ${result.error.message}` };
+        const result = spawnSync(command, args, { encoding: "utf8", env: quiet, timeout: GH_TIMEOUT_MS });
+        if (result.error !== undefined) return { ok: false, message: couldNotRun(`${command} api graphql`, result.error) };
         // Read whatever gh exits with: it exits 1 when GitHub names an error for one repository.
         const read = readPulls(`${result.stdout}`, part.length);
         if (read === null) {

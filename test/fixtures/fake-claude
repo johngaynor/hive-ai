@@ -14,6 +14,10 @@
 # separated by spaces, it appends a line to each of those files before it
 # hands off, as a session that changes a repository's worktree does.
 #
+# With FAKE_CLAUDE_<n>_SETTLE set for its call <n> to paths from its folder,
+# separated by spaces, it writes each of those files anew, with one line, as
+# a session that settles a conflict in it does, before it writes to any.
+#
 # With FAKE_CLAUDE_<n>_BLOCK set for its call <n>, or FAKE_CLAUDE_BLOCK for
 # call 1, it then copies the run's log as it is before the hand-off to
 # log-before.<n>, and log-before, pipes the block to the hive that PATH finds,
@@ -40,6 +44,10 @@ eval "wait=\${FAKE_CLAUDE_${call}_WAIT:-}"
 if [ -n "$wait" ]; then
   exec sleep 60 < /dev/null > /dev/null 2>&1
 fi
+eval "settle=\${FAKE_CLAUDE_${call}_SETTLE:-}"
+for file in $settle; do
+  echo "Settled by call $call." > "$file"
+done
 eval "write=\${FAKE_CLAUDE_${call}_WRITE:-}"
 for file in $write; do
   echo "Written by call $call." >> "$file"

@@ -124,7 +124,11 @@ export interface Forge {
 
 /** The last LOG_LINES lines of a log, without the blank lines at its end. */
 export function logTail(log: string): string {
-  return log.replace(/\s+$/, "").split("\n").slice(-LOG_LINES).join("\n");
+  const lines = log.split("\n");
+  // Line by line, rather than a pattern over the whole log, which a long run of spaces would make slow.
+  let end = lines.length;
+  while (end > 0 && lines[end - 1]!.trim() === "") end--;
+  return lines.slice(Math.max(0, end - LOG_LINES), end).join("\n");
 }
 
 /** The back end for the forge a repository's `codeForge` names, or `null` when hive has none for it. */

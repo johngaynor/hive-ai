@@ -5,8 +5,24 @@
 // default branch merged in, never rebased, for its session to settle.
 
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 export type WorktreeResult = { ok: true } | { ok: false; message: string };
+
+/**
+ * How long one git command may take before hive stops it, so that a remote
+ * that stops answering never holds a run, or a watch pass, for good: long
+ * enough to fetch a large repository.
+ */
+export const GIT_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Why git could not be run, with how long it was given when hive stopped it for taking too long. */
+function couldNotRun(error: Error): string {
+  return (error as NodeJS.ErrnoException).code === "ETIMEDOUT"
+    ? `git took longer than ${GIT_TIMEOUT_MS / 1000} seconds, so hive stopped it`
+    : `could not run git: ${error.message}`;
+}
 
 /**
  * Adds a worktree of the clone at `dest`, on a new branch `branch` that starts
@@ -19,8 +35,9 @@ export function addWorktree(clone: string, commit: string, dest: string, branch:
   const add = spawnSync("git", ["-C", clone, "worktree", "add", ...on, "--quiet", "--", dest, commit], {
     encoding: "utf8",
     env: noninteractive(clone, process.env),
+    timeout: GIT_TIMEOUT_MS,
   });
-  if (add.error !== undefined) return { ok: false, message: `could not run git: ${add.error.message}` };
+  if (add.error !== undefined) return { ok: false, message: couldNotRun(add.error) };
   if (add.status !== 0) {
     return { ok: false, message: `git worktree add failed in ${clone}: ${add.stderr.trim()}` };
   }
@@ -42,10 +59,10 @@ export type StartPoint = { ok: true; base: string; commit: string } | { ok: fals
  */
 export function startPoint(clone: string): StartPoint {
   const env = noninteractive(clone, process.env);
-  const git = (...args: string[]) => spawnSync("git", ["-C", clone, ...args], { encoding: "utf8", env });
+  const git = (...args: string[]) => spawnSync("git", ["-C", clone, ...args], { encoding: "utf8", env, timeout: GIT_TIMEOUT_MS });
   const failed = (what: string, result: ReturnType<typeof git>) =>
     result.error !== undefined
-      ? `could not run git: ${result.error.message}`
+      ? `${what}: ${couldNotRun(result.error)}`
       : `${what} failed: ${oneLine(result.stderr) || `exit code ${result.status}`}`;
 
   if (git("remote", "get-url", "origin").status !== 0) return { ok: false, reason: "it has no origin" };
@@ -102,9 +119,9 @@ export type GitStep<T> = ({ ok: true } & T) | { ok: false; message: string };
 
 /** Runs git in the worktree, with nothing that can ask, and gives its output or why it failed. */
 function gitIn(worktree: string, args: string[]): GitStep<{ stdout: string }> {
-  const result = spawnSync("git", ["-C", worktree, ...args], { encoding: "utf8", env: noninteractive(worktree, process.env) });
+  const result = spawnSync("git", ["-C", worktree, ...args], { encoding: "utf8", env: noninteractive(worktree, process.env), timeout: GIT_TIMEOUT_MS });
   const shown = `git ${args.join(" ")}`;
-  if (result.error !== undefined) return { ok: false, message: `could not run ${shown} in ${worktree}: ${result.error.message}` };
+  if (result.error !== undefined) return { ok: false, message: `${shown} in ${worktree}: ${couldNotRun(result.error)}` };
   if (result.status !== 0) {
     const said = result.stderr.trim() || result.stdout.trim() || `exit code ${result.status}`;
     return { ok: false, message: `${shown} failed in ${worktree}: ${said}` };
@@ -164,24 +181,61 @@ export function push(worktree: string, branch: string): GitStep<object> {
  * `refs/remotes/origin/<base>`, then runs `git merge --no-commit --no-ff`,
  * so that the merge is left under way, for the session to settle its
  * conflicts by editing files, and for the delivery stage's next commit to
- * conclude it. Never rebases. Gives the files in conflict, from the
- * worktree's root, `[]` when it merged clean, or why it failed.
+ * conclude it. Never rebases. A merge already under way, as for a run
+ * picked up once it had merged, is left as it is. Gives the files in
+ * conflict, from the worktree's root, `[]` when it merged clean, or why it
+ * failed.
  */
 export function mergeBase(worktree: string, base: string): GitStep<{ files: string[] }> {
+  if (merging(worktree)) return unmerged(worktree);
   const fetched = gitIn(worktree, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`]);
   if (!fetched.ok) return fetched;
   const result = spawnSync("git", ["-C", worktree, "merge", "--no-commit", "--no-ff", "--quiet", `refs/remotes/origin/${base}`], {
     encoding: "utf8",
     env: noninteractive(worktree, process.env),
+    timeout: GIT_TIMEOUT_MS,
   });
-  if (result.error !== undefined) return { ok: false, message: `could not run git merge in ${worktree}: ${result.error.message}` };
+  if (result.error !== undefined) return { ok: false, message: `git merge in ${worktree}: ${couldNotRun(result.error)}` };
   // git merge exits 1 when it stops on conflicts, and leaves the merge under way.
-  const unmerged = gitIn(worktree, ["diff", "--name-only", "--diff-filter=U"]);
-  if (!unmerged.ok) return unmerged;
-  const files = unmerged.stdout.split("\n").filter((line) => line !== "");
-  if (result.status !== 0 && files.length === 0) {
+  const listed = unmerged(worktree);
+  if (!listed.ok) return listed;
+  if (result.status !== 0 && listed.files.length === 0) {
     const said = result.stderr.trim() || result.stdout.trim() || `exit code ${result.status}`;
     return { ok: false, message: `git merge origin/${base} failed in ${worktree}: ${said}` };
   }
+  return listed;
+}
+
+/** Whether a merge is under way in the worktree: its MERGE_HEAD names a commit. */
+function merging(worktree: string): boolean {
+  return gitIn(worktree, ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).ok;
+}
+
+/** The files in conflict in the worktree's merge, from its root, as git's index has them. */
+function unmerged(worktree: string): GitStep<{ files: string[] }> {
+  const listed = gitIn(worktree, ["diff", "--name-only", "--diff-filter=U"]);
+  return listed.ok ? { ok: true, files: listed.stdout.split("\n").filter((line) => line !== "") } : listed;
+}
+
+/** A line git writes to open or close a conflict: seven < or > at its start, then a space or its end. */
+const CONFLICT_MARKER = /^(<{7}|>{7})( |$)/m;
+
+/**
+ * The files of the worktree's merge under way that still hold a conflict
+ * marker, from its root, or `[]` when no merge is under way, so that a
+ * delivery stage never commits a conflict the session left unsettled.
+ */
+export function unsettled(worktree: string): GitStep<{ files: string[] }> {
+  if (!merging(worktree)) return { ok: true, files: [] };
+  const listed = unmerged(worktree);
+  if (!listed.ok) return listed;
+  const files = listed.files.filter((file) => {
+    try {
+      return CONFLICT_MARKER.test(readFileSync(path.join(worktree, file), "utf8"));
+    } catch {
+      // A file the session removed holds no marker.
+      return false;
+    }
+  });
   return { ok: true, files };
 }

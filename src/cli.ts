@@ -212,8 +212,9 @@ has ended, has no blueprint, waits at a gate for hive answer, waits for the
 checks of its delivery stage's pull requests with no answer or send-back
 logged, or is
 still running: one whose hive, or whose last session, the foreman's or a child
-run's, has a pid that is still
-running. A pid another process
+run's, has a pid that is still running, unless the run waits on GitHub at
+its delivery stage, whose pull requests were logged after that hive and that
+session started. A pid another process
 has taken since reads as running too. Of two hive resume started at once on
 one run, one picks it up and the other is refused: each claims its pickup,
 as pickup.<n> in the run's folder, before it logs it.
@@ -296,11 +297,13 @@ it saw last. Then, for each run:
   check's name, link and the last 200 lines of its log, and starts hive
   resume on the run in a process of its own, with its output in
   runs/<run>/resume.<n>.log, which enters the stage of the edge that names
-  check-failed or conflict under x-hive: forge. For a conflict, it merges
-  the default branch into the worktree first, and leaves the conflicts for
-  the session to settle; the delivery stage's next commit concludes the
-  merge, with no rebase and no forced push. The pass goes on to the other
-  runs meanwhile.
+  check-failed or conflict under x-hive: forge. It claims the run's pickup
+  first, as hive answer does, and hands the claim to that hive resume. For a
+  conflict, it merges the default branch into the worktree first, and
+  leaves the conflicts for the session to settle; the delivery stage's next
+  commit concludes the merge, with no rebase and no forced push, or ends the
+  run failed when a file still holds a conflict marker. The pass goes on to
+  the other runs meanwhile.
 - Otherwise, once every check on each pull request's newest commit has
   passed, or no check has shown on it for 3 minutes, it opens the stage's
   gate, which hive waiting then lists with the pull requests.

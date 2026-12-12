@@ -50,10 +50,11 @@
 // pull request. One picked up with hive watch's send-back logged, on a failed
 // check or a conflict, enters the stage of the edge that names it under
 // `x-hive.forge`, checked against that stage's cap as any entry is, and that
-// stage is told what failed. For a conflict, hive first merges the default
-// branch into each worktree in conflict, never rebasing, and leaves the merge
-// under way, for the session to settle by editing files and for this stage's
-// next commit to conclude.
+// stage is told what failed, and told again when the run is picked up in it.
+// For a conflict, hive first merges the default branch into each worktree in
+// conflict, never rebasing, before it logs the stage's entry, and leaves the
+// merge under way, for the session to settle by editing files and for this
+// stage's next commit to conclude, once no conflict marker is left.
 
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -332,10 +333,21 @@ export async function runStages(r: StagesRun): Promise<Ending> {
   } else {
     name = from.stage;
     pickedUp = true;
+    // A stage the run was sent back to, picked up partway, is told again what failed, as a fresh session needs.
+    sentBack = sendBackInto(events());
   }
   for (;;) {
     const stage = r.blueprint.stages[name];
     if (stage === undefined) throw new Error(`the blueprint has no stage ${name}`);
+    // The stage the run was sent back to is told what failed; for a conflict, once the default branch is merged in,
+    // before its entry is logged, so that a run killed between the two is sent back again from its log.
+    let forge: string[] = [];
+    if (sentBack !== null) {
+      const merged = sentBack.reason === "conflict" ? mergeDefaults(r, from!, sentBack) : { ok: true as const, conflicted: [] };
+      if (!merged.ok) return { handoff: null, exit: NO_SESSION, failure: merged.reason, fromSession: false };
+      forge = [forgePart(sentBack, merged.conflicted)];
+      sentBack = null;
+    }
     if (!pickedUp) appendEvent(r.run.dir, { kind: "stage", at: at(), stage: name });
     if (isDelivery(stage)) {
       // Picked up once its pull requests are logged, the run waits for their checks again; before, it delivers again.
@@ -345,14 +357,6 @@ export async function runStages(r: StagesRun): Promise<Ending> {
       return delivered.ok
         ? { handoff: null, exit: NO_SESSION, checks: { stage: name, pulls: delivered.pulls } }
         : { handoff: null, exit: NO_SESSION, failure: delivered.reason, fromSession: false };
-    }
-    // The stage the run was sent back to is told what failed; for a conflict, once the default branch is merged in.
-    let forge: string[] = [];
-    if (sentBack !== null) {
-      const merged = sentBack.reason === "conflict" ? mergeDefaults(r, from!, sentBack) : { ok: true as const, conflicted: [] };
-      if (!merged.ok) return { handoff: null, exit: NO_SESSION, failure: merged.reason, fromSession: false };
-      forge = [forgePart(sentBack, merged.conflicted)];
-      sentBack = null;
     }
     const child = stage.worker !== r.foreman;
     const spec = r.spec(stage.worker);
@@ -414,6 +418,21 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     const capped = capReached(r, name);
     if (capped !== null) return { ...ending, failure: capped, fromSession: false };
   }
+}
+
+/**
+ * The send-back that took the run into the stage it is in: the last logged
+ * in the entry before it, with no answer after it there, which would have
+ * taken the run instead, or `null`.
+ */
+function sendBackInto(events: RunEvent[]): SendBackEvent | null {
+  const entered = events.findLastIndex((event) => event.kind === "stage");
+  if (entered === -1) return null;
+  const before = events.slice(0, entered).findLastIndex((event) => event.kind === "stage");
+  const entry = events.slice(before + 1, entered);
+  const sent = entry.findLastIndex((event) => event.kind === "sendback");
+  if (sent === -1 || entry.slice(sent + 1).some((event) => event.kind === "answer")) return null;
+  return entry[sent] as SendBackEvent;
 }
 
 /**

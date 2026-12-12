@@ -18,11 +18,12 @@
 //    opened yet, it is logged first.
 // 3. Otherwise, a pull request in conflict with its default branch, or one
 //    whose checks failed once none still runs, sends the run back, the
-//    conflict first: it logs a `sendback` event, with each failed check's
-//    name, link and the end of its log, then starts hive resume on the run
-//    detached, in a process of its own, with its output in
-//    runs/<run>/resume.<n>.log, and goes on to the other runs. hive resume
-//    enters the stage of the delivery stage's edge that names the reason
+//    conflict first: it claims the run's pickup, as hive answer does, checks
+//    that nothing but what a watch saw was logged since it read the log, then
+//    logs a `sendback` event, with each failed check's name, link and the end
+//    of its log, and starts hive resume on the run detached, in a process of
+//    its own, with its output in runs/<run>/resume.<n>.log, handing it the
+//    claim, and goes on to the other runs. hive resume enters the stage of the delivery stage's edge that names the reason
 //    under `x-hive.forge`, under that stage's cap, as blueprint.ts says. A
 //    run is sent back once for a reason at a pull request's head: at the same
 //    head, it waits.
@@ -46,7 +47,8 @@
 // here merges a pull request: the watch only reads the forge.
 
 import { spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, openSync, rmSync } from "node:fs";
 import path from "node:path";
 import { isDelivery } from "./blueprint.ts";
 import { forgeFor } from "./forge/forge.ts";
@@ -54,7 +56,7 @@ import type { Forge, PullAnswer, PullRef, PullSeen } from "./forge/forge.ts";
 import { listed } from "./handoff.ts";
 import type { ForgeEvent } from "./model.ts";
 import { takeAnswer } from "./commands/answer.ts";
-import { isAlive, nextPickup } from "./commands/resume.ts";
+import { PICKUP_TOKEN, claimPickup, isAlive, nextPickup } from "./commands/resume.ts";
 import { thisHive } from "./commands/run.ts";
 import { WAITING_EXIT } from "./run.ts";
 import type { Output } from "./commands/validate.ts";
@@ -201,10 +203,13 @@ async function watchRun(
   const dir = runDir(home, run.id);
   const entry = run.events.slice(run.events.findLastIndex((event) => event.kind === "stage") + 1);
   const seens = entry.filter((event): event is SeenEvent => event.kind === "seen");
+  // The run's log as this pass has it, with the seen event it logs.
+  const logged = [...run.events];
   if (JSON.stringify(seens.at(-1)?.pulls) !== JSON.stringify(seen)) {
     const event: SeenEvent = { kind: "seen", at: now.toISOString(), stage: run.stage, pulls: seen };
     appendEvent(dir, event);
     seens.push(event);
+    logged.push(event);
   }
 
   const stage = run.state.start.factory.blueprint?.stages[run.stage];
@@ -243,6 +248,23 @@ async function watchRun(
 
   const sent = sendBackOf(run, seen);
   if (sent !== null) {
+    // The run's pickup is claimed before the send-back is logged, as hive answer claims it before it records an answer,
+    // so that two watches, or a watch and hive answer, never both act on what they read.
+    const n = nextPickup(logged);
+    const token = randomBytes(16).toString("hex");
+    const claimed = claimPickup(dir, run.id, n, token);
+    if (claimed !== null) {
+      output.err(`hive: run ${run.id}: ${claimed}`);
+      return { kinds: [], waits: true };
+    }
+    const release = () => rmSync(path.join(dir, `pickup.${n}`), { force: true });
+    // Checked again now that the run is claimed: anything logged since the pass read it, as an answer, leaves the
+    // send-back to the next pass, which reads it. What another watch saw changes nothing.
+    if (readEvents(home, run.id).slice(logged.length).some((event) => event.kind !== "seen")) {
+      release();
+      output.err(`hive: run ${run.id}: its log changed while hive watch read it, so the next pass looks at it again`);
+      return { kinds: [], waits: true };
+    }
     const event: SendBackEvent = { kind: "sendback", at: now.toISOString(), stage: run.stage, reason: sent.reason, pulls: sent.pulls };
     appendEvent(dir, event);
     const what =
@@ -250,8 +272,9 @@ async function watchRun(
         ? `${listed(sent.pulls.map((pull) => pull.url))} in conflict with its default branch`
         : `a check fail on ${listed(sent.pulls.map((pull) => pull.url))}`;
     output.err(`hive: run ${run.id}: hive watch saw ${what}, so it sends the run back`);
-    const started = resumeDetached(home, run.id, [...run.events, event], env);
+    const started = resumeDetached(home, run.id, n, token, env);
     if (!started.ok) {
+      release();
       output.err(`hive: run ${run.id}: hive resume could not be started: ${started.message}: pick it up with hive resume ${run.id}`);
       return { kinds: ["resume"], waits: true };
     }
@@ -346,16 +369,18 @@ function sendBackOf(run: Watched, seen: PullSeen[]): { reason: ForgeEvent; pulls
 
 /**
  * Starts `hive resume <run>` in a process of its own, which outlives the
- * watch, with its output in runs/<run>/resume.<n>.log, where <n> is the
- * pickup it claims. Gives its pid and that file, or why it could not start.
+ * watch, with its output in runs/<run>/resume.<n>.log, and hands it the
+ * run's pickup <n>, which the watch claimed with the token. Gives its pid and
+ * that file, or why it could not start.
  */
 function resumeDetached(
   home: string,
   id: string,
-  events: RunEvent[],
+  n: number,
+  token: string,
   env: NodeJS.ProcessEnv,
 ): { ok: true; pid: number; log: string } | { ok: false; message: string } {
-  const log = path.join(runDir(home, id), `resume.${nextPickup(events)}.log`);
+  const log = path.join(runDir(home, id), `resume.${n}.log`);
   const [command, ...args] = thisHive();
   let fd: number;
   try {
@@ -364,7 +389,11 @@ function resumeDetached(
     return { ok: false, message: `${log} could not be opened: ${(error as Error).message}` };
   }
   try {
-    const child = spawn(command!, [...args, "resume", id], { detached: true, stdio: ["ignore", fd, fd], env: { ...env, HIVE_HOME: home } });
+    const child = spawn(command!, [...args, "resume", id], {
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      env: { ...env, HIVE_HOME: home, [PICKUP_TOKEN]: token },
+    });
     // A spawn that fails says so on its own: the run is left for hive resume, which the next pass names.
     child.on("error", () => {});
     child.unref();

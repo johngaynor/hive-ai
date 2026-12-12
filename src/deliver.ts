@@ -7,7 +7,10 @@
 // GitHub's Update branch makes there when hive watch asks for it, pushes the
 // branch to the clone's origin, never forced, and opens a pull request into the default
 // branch the run's branch was cut from, on the forge the repository's
-// codeForge names. A repository with no change gets no pull request, and a run
+// codeForge names. The commit concludes a merge of the default branch that a
+// send-back on a conflict left under way, but only once no conflict marker
+// is left in its files: else the run ends failed, naming them, with nothing
+// committed. A repository with no change gets no pull request, and a run
 // with no change anywhere ends failed. It logs the pull requests, which the
 // run then waits on, for their checks. A step that fails once a pull request
 // is open ends the run failed too, but logs the pull requests opened so far,
@@ -20,8 +23,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { forgeFor } from "./forge/forge.ts";
+import { listed } from "./handoff.ts";
 import type { BlueprintStage } from "./model.ts";
-import { ahead, changed, commit, push, takeRemote } from "./runner/worktree.ts";
+import { ahead, changed, commit, push, takeRemote, unsettled } from "./runner/worktree.ts";
 import { appendEvent, readEvents } from "./store/log.ts";
 import type { HandoffEvent, Pull, RunEvent, StartEvent } from "./store/log.ts";
 
@@ -74,6 +78,15 @@ export function deliverStage(d: DeliverRun): Delivered {
     const forge = forgeFor(start.factory.repositories.find((r) => r.owner === repo.owner && r.name === repo.name)?.codeForge ?? null, d.env);
     if (forge === null) return fail(`${key} is on no forge hive puts work up on`);
 
+    // A merge of the default branch that a send-back left for the session to settle is committed only once no
+    // conflict marker is left: hive does not take the session's word that it settled it.
+    const settled = unsettled(worktree);
+    if (!settled.ok) return fail(settled.message);
+    if (settled.files.length > 0) {
+      return fail(
+        `${key}'s merge of its default branch still has conflict markers in ${listed(settled.files)}, which the stage before was to settle, so hive did not commit it`,
+      );
+    }
     const status = changed(worktree);
     if (!status.ok) return fail(status.message);
     if (status.changed) {
