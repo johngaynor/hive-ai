@@ -362,7 +362,8 @@ after the stage handed off, before its gate was logged, it puts at the gate,
 as `hive run` would have, and exits 3; and one whose answer is logged but
 which did not go on, as when `hive answer` was killed, it carries on from the
 answer, or, where the answer's edge goes to `end`, ends the run failed, as
-[Wait at a gate](#wait-at-a-gate) says.
+[Wait at a gate](#wait-at-a-gate) says, but a benchmark's trial done, on its
+suite's answer, as [Run a benchmark](#run-a-benchmark) says.
 
 It refuses, says why, logs nothing and exits 1, for a run that does not
 exist, that has ended, that has no blueprint, that waits at a gate, which
@@ -563,7 +564,9 @@ same reason:
 The run has ended, so `hive waiting` no longer lists it, and `hive answer`
 and `hive resume` refuse it, as any run that has ended. When the answer is
 logged but the end is not, as when `hive answer` was killed, `hive resume`
-ends the run the same way, starts no session, and exits 1.
+ends the run the same way, starts no session, and exits 1; but a benchmark's
+trial killed after its suite's answer to `end` was logged it ends done, with
+the trial's reason, and exits 0.
 
 `hive waiting` lists each run that waits at a gate, oldest first, by when its
 gate was logged, so that a human can see what waits on them without knowing

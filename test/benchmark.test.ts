@@ -414,7 +414,7 @@ const endings: {
   answers?: Record<string, unknown>[];
   /** A session the trial ran, by its call, and what its message tells it of the suite's answers. */
   told?: { call: number; says: string };
-  /** The call whose session interrupts hive once it has handed off, as a human's Ctrl-C would, which stops the benchmark. */
+  /** The call whose session interrupts hive before it hands off, as a human's Ctrl-C would, which stops the benchmark. */
   interrupt?: number;
 }[] = [
   {
@@ -445,7 +445,7 @@ const endings: {
     answers: [APPROVED, { ...APPROVED, stage: "review", gate: "ship" }],
   },
   {
-    name: "a trial interrupted as review hands off takes no answer of its suite's, and ends at review's gate",
+    name: "a trial interrupted in review's session takes no answer of its suite's, and ends at review's gate",
     factory: SDLC_FACTORY.replace(
       "      prompt: Review the change.\n      to:\n",
       `      prompt: Review the change.\n${SHIP_GATE}        - stage: build\n          when: It is held.\n          x-hive: { answer: { ship: hold } }\n`,

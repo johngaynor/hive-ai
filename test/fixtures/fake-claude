@@ -36,9 +36,10 @@
 # exits 0 at once, as a session whose last act is its hand-off does. Otherwise
 # it exits with FAKE_CLAUDE_EXIT, or 0.
 #
-# With FAKE_CLAUDE_<n>_INTERRUPT set for its call <n>, once its block is
-# recorded, it sends SIGINT to the hive that started it, its parent, as a
-# human's Ctrl-C does once the stage has handed off.
+# With FAKE_CLAUDE_<n>_INTERRUPT set for its call <n>, before it hands off,
+# it sends SIGINT to the hive that started it, its parent, as a human's
+# Ctrl-C does while the stage is at work, and waits until hive has passed the
+# signal on to it, so that hive has seen the interrupt before the hand-off.
 set -e
 record=$FAKE_CLAUDE_RECORD
 call=$(( $(cat "$record/count" 2> /dev/null || echo 0) + 1 ))
@@ -86,6 +87,14 @@ fi
 if [ -z "$block" ]; then
   exit "${FAKE_CLAUDE_EXIT:-0}"
 fi
+eval "interrupt=\${FAKE_CLAUDE_${call}_INTERRUPT:-}"
+if [ -n "$interrupt" ]; then
+  trap 'echo INT > "$record/interrupted.$call"' INT
+  kill -INT "$PPID"
+  until [ -e "$record/interrupted.$call" ]; do
+    sleep 0.05
+  done
+fi
 cp "$HIVE_HOME/runs/$HIVE_RUN/log.jsonl" "$record/log-before.$call"
 cp "$record/log-before.$call" "$record/log-before"
 # The wait and the trap come before the hand-off, since hive run may stop the
@@ -104,10 +113,6 @@ until printf '%s\n' "$block" | hive handoff "$HIVE_RUN" >> "$record/handoff" 2>&
     exit 1
   fi
 done
-eval "interrupt=\${FAKE_CLAUDE_${call}_INTERRUPT:-}"
-if [ -n "$interrupt" ]; then
-  kill -INT "$PPID"
-fi
 if [ "${FAKE_CLAUDE_AFTER_HANDOFF:-wait}" = exit ]; then
   exit 0
 fi

@@ -397,7 +397,9 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     let next = handoff?.next;
     if (gated !== undefined) {
       // Once hive has passed a signal on, the trial takes no answer of its suite's, which would start more
-      // sessions, and ends at the gate instead, as hive run would wait there.
+      // sessions, and ends at the gate instead, as hive run would wait there. The event loop is let turn
+      // first, so that a signal that came as the session exited, whose handler has not run yet, is seen too.
+      if (r.suiteAnswer !== undefined) await new Promise((resolve) => setImmediate(resolve));
       const answered = exit.passed === null ? takeSuiteAnswers(r, stage, handoff!, gated) : { gate: gated };
       if (answered.gate !== undefined) return { ...ending, gate: answered.gate };
       if (answered.done !== undefined) return { ...ending, done: answered.done };
