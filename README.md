@@ -1125,6 +1125,46 @@ suite the tree does not declare, naming those it does. It exits 0 when every
 trial ran and was judged, 1 when one was not or it refuses, and 2 on a usage
 error, as a `HIVE_JUDGE_TIMEOUT` that is not a positive number of seconds.
 
+## Compare two benchmark results
+
+```sh
+hive compare 20261212T055230Z-c3d4 20261212T071104Z-9a0b
+```
+
+`hive compare <result> <result>` puts two results that `hive benchmark` kept
+in `HIVE_HOME/benchmarks/` side by side, so that you can tell which version
+of a factory did better, task by task: the tree at two commits, say, or
+before and after a change to a prompt or a model. It reads the two logs, and
+changes nothing.
+
+It names each result by its id, the commit the tree was at, and whether the
+tree had changed since, then gives a row for each task under each
+configuration, in the first result's order, then any only the second has,
+with how the trial ended in each result: `pass`, `fail`, `not judged`,
+`not run`, `not ended`, or `-` when that result has no such trial, as when
+the suite's configurations changed between the two. A trial after a stop
+signal was never run, so it shows as `not run`, and a trial of a benchmark
+killed during it shows as `not ended`. Last comes each result's pass rate,
+in which only a pass counts as passed:
+
+```
+Two results of the suite Footer, side by side:
+  first   20261212T055230Z-c3d4  of the tree at 4f1c2a9e0b7d6c5a4f3e2d1c0b9a8f7e6d5c4b3a, unchanged since
+  second  20261212T071104Z-9a0b  of the tree at 8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d, with changes since
+
+  trial                             first    second
+  the task add-footer under sonnet  fail     pass
+  the task add-footer under opus    not run  -
+
+  first   0/2 passed
+  second  1/1 passed
+```
+
+It refuses, and says why, for an id with no result, a result whose log
+can't be read or has no start, and two results of different suites, as each
+one's start names its suite. It exits 0 with the
+comparison, 1 when it refuses, and 2 on a usage error.
+
 ## Develop
 
 See [CLAUDE.md](CLAUDE.md) for how hive is built and tested.
