@@ -371,7 +371,7 @@ folder's, so none of their hooks, plugins or permission rules, and no MCP
 server, and Claude Code keeps no record of it. Only managed settings, which
 a machine's administrator sets, still apply. HIVE_CLAUDE names the command,
 which is claude unless it is set. A judge has HIVE_JUDGE_TIMEOUT seconds to
-answer, 1200 unless it is set, and is killed after that. Its reply ends with
+answer, 1200 unless it is set, at most a year, and is killed after that. Its reply ends with
 a label: line and a reason: line, and hive checks that the label is one of
 the scorer's. samplingRate is not applied to a scoring a human asks for.
 
@@ -394,7 +394,7 @@ its pull requests.
 
 Exits 0 when every target is scored, 1 when a target has no score or it
 refuses, and 2 on a usage error, as a HIVE_JUDGE_TIMEOUT that is not a
-positive number of seconds.
+positive number of seconds, at most 31536000, a year.
 `;
 
 const out = (line: string) => process.stdout.write(`${line}\n`);

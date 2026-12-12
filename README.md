@@ -1008,7 +1008,7 @@ hooks, plugins or permission rules, and with `--strict-mcp-config` no MCP
 server, and Claude Code keeps no record of it. Only managed settings, which a
 machine's administrator sets, still apply. `HIVE_CLAUDE` names the command,
 as for a run. A judge has `HIVE_JUDGE_TIMEOUT` seconds to answer, 1200 unless
-it is set, and is killed after that, with no score. Its reply ends with a
+it is set, at most a year, and is killed after that, with no score. Its reply ends with a
 `label:` line and a `reason:` line, and hive checks that the label is one of
 the scorer's. `samplingRate` is not applied to a scoring a human asks for.
 
@@ -1031,7 +1031,7 @@ declares no scorers, a run hive does not know, and one that has not ended:
 still running, stopped, waiting at a gate or waiting for the checks of its
 pull requests. It exits 0 when every target is scored, 1 when one has no
 score or it refuses, and 2 on a usage error, as a `HIVE_JUDGE_TIMEOUT` that
-is not a positive number of seconds.
+is not a positive number of seconds, at most 31536000, a year.
 
 ## Develop
 

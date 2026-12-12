@@ -150,9 +150,11 @@ interface Setup {
 /**
  * A tree of FACTORY with the scorers `scorers`, by their slugs, a home with an
  * ended run of it as `events` logs it, a worktree of hive-ai in the run's work/
- * with a change, and each session's transcript in TRANSCRIPTS.
+ * with a change, and each session's transcript in TRANSCRIPTS. With
+ * `blueprint` false, the run's start logs a model with no blueprint, as a run
+ * of a tree with none does.
  */
-function setup(t: TestContext, scorers: Record<string, string>, events: RunEvent[] = EVENTS): Setup {
+function setup(t: TestContext, scorers: Record<string, string>, events: RunEvent[] = EVENTS, blueprint = true): Setup {
   const files: TreeFiles = { ...WORKERS };
   for (const [slug, text] of Object.entries(scorers)) files[`scorers/${slug}/scorer.md`] = text;
   const tree = writeTree(t, files);
@@ -177,7 +179,8 @@ function setup(t: TestContext, scorers: Record<string, string>, events: RunEvent
     base: null,
     from: "head",
   };
-  appendEvent(run.dir, { kind: "start", at: T(0), tree, ask: ASK, factory: resolved.factory, repositories: [repository] });
+  const factory = blueprint ? resolved.factory : { ...resolved.factory, blueprint: null };
+  appendEvent(run.dir, { kind: "start", at: T(0), tree, ask: ASK, factory, repositories: [repository] });
   for (const event of events) appendEvent(run.dir, event);
   const projects = path.join(claude, "projects", "-some-folder");
   mkdirSync(projects, { recursive: true });
@@ -404,6 +407,8 @@ test("hive score gives no score, with why, for a scorer with nothing to judge, a
     scorers: Record<string, string>;
     replies: string[];
     events?: RunEvent[];
+    /** Whether the run's start logs a blueprint; it does unless this is false. */
+    blueprint?: boolean;
     env?: Record<string, string>;
     gone?: string;
     why: string;
@@ -450,14 +455,24 @@ test("hive score gives no score, with why, for a scorer with nothing to judge, a
         { kind: "handoff", at: T(5), status: "done", summary: "Added the footer." },
         { kind: "end", at: T(6), outcome: "done", reason: "the session handed off done", exitCode: null, signal: null },
       ],
+      blueprint: false,
       why: "Foreman check, on the worker foreman, of run ID: no score, since the run logs no session, as a run with no blueprint does not, so no session of the worker foreman can be found.",
       scored: "Run check, on the whole run, of run ID: good",
       told: "The run logs no session, as a run with no blueprint does not, so no transcript is here",
     },
+    {
+      name: "a run of a blueprint that failed before its first stage",
+      scorers: { "a-foreman": scorer("Foreman check", "workers: [foreman]"), "b-run": scorer("Run check", "scopeMode: task") },
+      replies: [reply("good")],
+      events: [{ kind: "end", at: T(1), outcome: "failed", reason: "git worktree add failed", exitCode: null, signal: null }],
+      why: "Foreman check, on the worker foreman, of run ID: no score, since no session of the worker foreman is logged in the run.",
+      scored: "Run check, on the whole run, of run ID: good",
+      told: "The run started no session, so no transcript is here",
+    },
   ];
   for (const row of rows) {
     await t.test(row.name, (t) => {
-      const s = setup(t, row.scorers, row.events);
+      const s = setup(t, row.scorers, row.events, row.blueprint);
       if (row.gone !== undefined) rmSync(path.join(s.claude, "projects", "-some-folder", `${row.gone}.jsonl`));
 
       const run = score(s, row.replies, undefined, row.env);
@@ -468,6 +483,33 @@ test("hive score gives no score, with why, for a scorer with nothing to judge, a
       assert.ok(run.stdout.includes(named(row.why)), run.stdout);
       assert.ok(run.stdout.includes(named(row.scored)), run.stdout);
       if (row.told !== undefined) assert.ok(argv(s, 1).at(-1)!.includes(row.told), argv(s, 1).at(-1));
+    });
+  }
+});
+
+test("hive score takes HIVE_JUDGE_TIMEOUT as a positive number of seconds, a fraction of a millisecond included, and refuses any other value as a usage error", async (t) => {
+  const rows: { value: string; code: number }[] = [
+    { value: "5.0005", code: 0 },
+    { value: "0", code: 2 },
+    { value: "-5", code: 2 },
+    { value: "soon", code: 2 },
+    { value: "1e13", code: 2 },
+  ];
+  for (const row of rows) {
+    await t.test(row.value, (t) => {
+      const s = setup(t, { "a-plan": scorer("Plan check", "stages: [plan]") });
+
+      const run = score(s, [reply("good")], undefined, { HIVE_JUDGE_TIMEOUT: row.value });
+
+      assert.equal(run.code, row.code, run.stdout + run.stderr);
+      if (row.code === 2) {
+        assert.match(run.stderr, new RegExp(`HIVE_JUDGE_TIMEOUT is "${row.value}", and is a positive number of seconds, at most 31536000`));
+        assert.equal(calls(s), 0);
+      } else {
+        // A fraction of a millisecond, rounded up to a whole one, and a judge that answers well inside it.
+        assert.equal(calls(s), 1);
+        assert.match(run.stdout, /Plan check, on the stage plan, entry 1, of run .*: good/);
+      }
     });
   }
 });

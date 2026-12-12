@@ -53,13 +53,23 @@ export function judgeArgs(judgment: Pick<Judgment, "prompt" | "message" | "model
 /** How long a judge has to answer, in seconds, unless HIVE_JUDGE_TIMEOUT is set. */
 export const JUDGE_TIMEOUT_S = 20 * 60;
 
-/** The seconds a judge has to answer, from HIVE_JUDGE_TIMEOUT, or why its value is not a positive number of seconds. */
+/** The most seconds HIVE_JUDGE_TIMEOUT may give: a year, well inside the milliseconds spawnSync takes. */
+export const JUDGE_TIMEOUT_MAX_S = 365 * 24 * 60 * 60;
+
+/**
+ * The seconds a judge has to answer, from HIVE_JUDGE_TIMEOUT, or why its
+ * value is not a positive number of seconds, at most JUDGE_TIMEOUT_MAX_S. A
+ * fraction is taken, and judge() rounds it up to a whole millisecond.
+ */
 export function judgeTimeout(env: NodeJS.ProcessEnv): { ok: true; seconds: number } | { ok: false; message: string } {
   const set = env.HIVE_JUDGE_TIMEOUT;
   if (set === undefined || set === "") return { ok: true, seconds: JUDGE_TIMEOUT_S };
   const seconds = Number(set);
-  if (set.trim() === "" || !Number.isFinite(seconds) || seconds <= 0) {
-    return { ok: false, message: `HIVE_JUDGE_TIMEOUT is ${JSON.stringify(set)}, and is a positive number of seconds` };
+  if (set.trim() === "" || !Number.isFinite(seconds) || seconds <= 0 || seconds > JUDGE_TIMEOUT_MAX_S) {
+    return {
+      ok: false,
+      message: `HIVE_JUDGE_TIMEOUT is ${JSON.stringify(set)}, and is a positive number of seconds, at most ${JUDGE_TIMEOUT_MAX_S}`,
+    };
   }
   return { ok: true, seconds };
 }
@@ -81,7 +91,8 @@ export function judge(judgment: Judgment, env: NodeJS.ProcessEnv, seconds: numbe
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: MAX_OUTPUT,
-    timeout: seconds * 1000,
+    // A whole number of milliseconds, which is all spawnSync takes.
+    timeout: Math.ceil(seconds * 1000),
     // SIGKILL, since spawnSync sends one signal and then waits for the exit, which a judge that ignores SIGTERM would never give.
     killSignal: "SIGKILL",
   });

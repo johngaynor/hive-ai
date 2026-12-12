@@ -39,12 +39,13 @@ export type Target =
 export type Targeted = { ok: true; target: Target } | { ok: false; about: string; why: string };
 
 /**
- * Whether the run logs its sessions. A run of a blueprint logs each, with its
- * id; a run with no blueprint starts its foreman's session with no id of
- * hive's, and logs none, so its transcript can't be found.
+ * Whether the run has no blueprint, as the model its start logged says. A run
+ * of a blueprint logs each session it starts, with its id; a run with no
+ * blueprint starts its foreman's session with no id of hive's, and logs none,
+ * so its transcript can't be found.
  */
-function logsSessions(events: RunEvent[]): boolean {
-  return events.some((event) => event.kind === "session" || event.kind === "stage");
+function withoutBlueprint(events: RunEvent[]): boolean {
+  return events.find((event): event is StartEvent => event.kind === "start")?.factory.blueprint === null;
 }
 
 /** Each distinct session in the events, in the order it was first logged. */
@@ -70,7 +71,8 @@ function sessionsOf(events: RunEvent[]): SessionRef[] {
  *   what its session said after its hand-off too, as it ended its turn. Its
  *   sessions are those logged in it; each is judged only within that time.
  * - `scopeMode: task` is the whole run, every session in it. A run with no
- *   blueprint logs no session, so it is judged from run.md and its changes.
+ *   blueprint logs no session, and one that failed before its first stage
+ *   started none, so either is judged from run.md and its changes.
  */
 export function targets(scorer: ResolvedScorer, events: RunEvent[]): Targeted[] {
   const target = scorer.target;
@@ -78,9 +80,9 @@ export function targets(scorer: ResolvedScorer, events: RunEvent[]): Targeted[] 
     return target.workers.flatMap((worker): Targeted[] => {
       const sessions = sessionsOf(events.filter((event): event is SessionEvent => event.kind === "session" && event.worker === worker));
       if (sessions.length === 0) {
-        const why = logsSessions(events)
-          ? `no session of the worker ${worker} is logged in the run`
-          : `the run logs no session, as a run with no blueprint does not, so no session of the worker ${worker} can be found`;
+        const why = withoutBlueprint(events)
+          ? `the run logs no session, as a run with no blueprint does not, so no session of the worker ${worker} can be found`
+          : `no session of the worker ${worker} is logged in the run`;
         return [{ ok: false, about: `the worker ${worker}`, why }];
       }
       return sessions.map((ref) => ({ ok: true, target: { kind: "session", ...ref } }));
@@ -282,13 +284,14 @@ export function judgePrompt(scorer: ResolvedScorer): string {
 }
 
 /** What the judge is asked: which target, of which run, and what each file in its folder holds. */
-function judgeMessage(scorer: ResolvedScorer, target: Target, runId: string, files: { file: string; about: string }[]): string {
+function judgeMessage(scorer: ResolvedScorer, target: Target, run: RunSource, files: { file: string; about: string }[]): string {
+  const why = withoutBlueprint(run.events) ? "logs no session, as a run with no blueprint does not" : "started no session";
   const unlogged =
     target.kind === "run" && target.sessions.length === 0
-      ? ["", "The run logs no session, as a run with no blueprint does not, so no transcript is here: judge it from what run.md and the patches show."]
+      ? ["", `The run ${why}, so no transcript is here: judge it from what run.md and the patches show.`]
       : [];
   return [
-    `Judge ${describeTarget(target)} of the run ${runId}, by the rubric of ${scorer.name}. The folder you are in holds:`,
+    `Judge ${describeTarget(target)} of the run ${run.id}, by the rubric of ${scorer.name}. The folder you are in holds:`,
     "",
     ...files.map((file) => `- ${file.file}: ${file.about}.`),
     ...unlogged,
@@ -360,7 +363,7 @@ function judgeTarget(
     folder = mkdtempSync(path.join(tmpdir(), "hive-score-"));
     const written = material(target, run, folder, configDir);
     if (!written.ok) return { ok: false, why: written.why };
-    const message = judgeMessage(scorer, target, run.id, written.files);
+    const message = judgeMessage(scorer, target, run, written.files);
     return judge({ cwd: folder, prompt: judgePrompt(scorer), message, model: scorer.model }, env, seconds);
   } catch (error) {
     return { ok: false, why: `hive could not write its material to judge: ${(error as Error).message}` };
