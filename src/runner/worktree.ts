@@ -5,7 +5,7 @@
 // default branch merged in, never rebased, for its session to settle.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export type WorktreeResult = { ok: true } | { ok: false; message: string };
@@ -189,8 +189,13 @@ export function push(worktree: string, branch: string): GitStep<object> {
 export function mergeBase(worktree: string, base: string): GitStep<{ files: string[] }> {
   if (merging(worktree)) {
     const recorded = conflictRecord(worktree);
-    return recorded === null ? unmerged(worktree) : { ok: true, files: recorded };
+    if (!recorded.ok) return recorded;
+    return recorded.files === null ? unmerged(worktree) : { ok: true, files: recorded.files };
   }
+  // A record of an earlier merge is removed before this one starts, so that a hive stopped between the merge and its
+  // record reads the merge's conflicts from git's index when it picks the run up, never the earlier files.
+  const cleared = clearConflicts(worktree);
+  if (!cleared.ok) return cleared;
   const fetched = gitIn(worktree, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`]);
   if (!fetched.ok) return fetched;
   const result = spawnSync("git", ["-C", worktree, "merge", "--no-commit", "--no-ff", "--quiet", `refs/remotes/origin/${base}`], {
@@ -233,14 +238,31 @@ function recordConflicts(worktree: string, files: string[]): GitStep<{}> {
   return { ok: true };
 }
 
-/** The files the worktree's last merge of its default branch by hive left in conflict, or `null` when it kept none. */
-function conflictRecord(worktree: string): string[] | null {
+/** Removes the worktree's record of the files a merge left in conflict, when it has one. */
+function clearConflicts(worktree: string): GitStep<{}> {
   const where = conflictFile(worktree);
-  if (!where.ok) return null;
+  if (!where.ok) return where;
   try {
-    return paths(readFileSync(where.file, "utf8"));
-  } catch {
-    return null;
+    rmSync(where.file, { force: true });
+  } catch (error) {
+    return { ok: false, message: `${where.file} could not be removed: ${(error as Error).message}` };
+  }
+  return { ok: true };
+}
+
+/**
+ * The files the merge of its default branch that hive started last in the
+ * worktree left in conflict, or `null` when it kept none, as when it was
+ * stopped before it kept them. Gives why the record could not be read.
+ */
+function conflictRecord(worktree: string): GitStep<{ files: string[] | null }> {
+  const where = conflictFile(worktree);
+  if (!where.ok) return where;
+  try {
+    return { ok: true, files: paths(readFileSync(where.file, "utf8")) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ok: true, files: null };
+    return { ok: false, message: `${where.file} could not be read: ${(error as Error).message}` };
   }
 }
 
@@ -273,7 +295,9 @@ const CONFLICT_MARKER = /^(<{7}|>{7})( |$)/m;
  * like a marker of its own. Gives why a file could not be read.
  */
 export function unsettled(worktree: string): GitStep<{ files: string[] }> {
-  let conflicted = conflictRecord(worktree);
+  const recorded = conflictRecord(worktree);
+  if (!recorded.ok) return recorded;
+  let conflicted = recorded.files;
   if (conflicted === null) {
     if (!merging(worktree)) return { ok: true, files: [] };
     const listed = unmerged(worktree);

@@ -6,6 +6,7 @@ import type { TestContext } from "node:test";
 import { REPO, deliveryEnv, git, githubClone, loggedEvents, runCli, tempDir, tempHome, writeTree } from "./helpers.ts";
 import type { GithubClone, Run } from "./helpers.ts";
 import { isAlive } from "../src/commands/resume.ts";
+import { mergeBase, unsettled } from "../src/runner/worktree.ts";
 import { foldRun, readEvents } from "../src/store/log.ts";
 
 const FAKE_CLAUDE = path.join(REPO, "test", "fixtures", "fake-claude");
@@ -253,4 +254,43 @@ test("a delivery stage that fails after it opened a pull request logs that pull 
   assert.match(log.stdout, new RegExp(`^\\S+Z {2}pulls {4}at deliver: acme/shop#1 ${url}$`, "m"));
   // The run has ended, so it waits for nothing.
   assert.equal(foldRun(id, readEvents(s.home, id))!.status, "failed");
+});
+
+test("a merge of the default branch that a hive stopped before it kept its conflicts is read from git's index, never from an earlier merge's record", (t) => {
+  const shop = githubClone(t, "shop");
+  const plain = ["-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+  const work = shop.path;
+  const main = tempDir(t);
+  git(main, "clone", "-q", shop.origin, ".");
+  // Gives `file` one text on the run's branch and another on main, so that merging main in conflicts on it.
+  const conflictOn = (file: string) => {
+    writeFileSync(path.join(work, file), "The run's line.\n");
+    git(work, "add", file);
+    git(work, ...plain, "commit", "-q", "-m", `the run's ${file}`);
+    writeFileSync(path.join(main, file), "main's line.\n");
+    git(main, "add", file);
+    git(main, ...plain, "commit", "-q", "-m", `main's ${file}`);
+    git(main, "push", "-q", "origin", "main");
+  };
+  git(work, "checkout", "-q", "-b", "hive/run");
+
+  // The first send-back's merge keeps a.txt, which the session settles and delivery commits.
+  conflictOn("a.txt");
+  assert.deepEqual(mergeBase(work, "main"), { ok: true, files: ["a.txt"] });
+  writeFileSync(path.join(work, "a.txt"), "Settled.\n");
+  git(work, "add", "a.txt");
+  git(work, ...plain, "commit", "-q", "--no-edit");
+
+  // The second's merge is stopped once its record of a.txt is gone, here by a fetch that fails, and the merge is then
+  // made as a hive stopped before it kept its conflicts leaves it.
+  conflictOn("b.txt");
+  git(work, "remote", "set-url", "origin", path.join(tempDir(t), "gone"));
+  assert.equal(mergeBase(work, "main").ok, false);
+  git(work, "remote", "set-url", "origin", shop.url);
+  git(work, "fetch", "-q", "origin", "main:refs/remotes/origin/main");
+  assert.throws(() => git(work, "merge", "--no-commit", "--no-ff", "--quiet", "refs/remotes/origin/main"));
+
+  // Picked up, the merge under way is read from git's index: b.txt, which still holds its markers.
+  assert.deepEqual(mergeBase(work, "main"), { ok: true, files: ["b.txt"] });
+  assert.deepEqual(unsettled(work), { ok: true, files: ["b.txt"] });
 });

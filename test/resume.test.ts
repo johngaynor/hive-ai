@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -17,7 +17,7 @@ import {
   writeTree,
 } from "./helpers.ts";
 import { PICKED_UP } from "../src/blueprint.ts";
-import { claimPickup, isAlive } from "../src/commands/resume.ts";
+import { claimPickup, isAlive, takePickup } from "../src/commands/resume.ts";
 import { readTree } from "../src/loader/read.ts";
 import { resolve } from "../src/loader/resolve.ts";
 import type { ResolvedFactory } from "../src/model.ts";
@@ -452,4 +452,46 @@ test("a claim handed on whose hive resume ended is taken over under its lock, by
   assert.ok(!existsSync(lock));
   // The claim taken over is live: a second claimant is refused.
   assert.equal(claimPickup(dir, "r", 1), `run r is being picked up by another hive resume, pid ${process.pid}`);
+});
+
+test("hive resume takes a claim handed to it under the claim's lock, and never once another process has taken it over", (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "pickup.1");
+  const lock = `${file}.lock`;
+  const gone = spawnSync("true").pid!;
+  writeFileSync(file, `${gone}\nhanded\n`);
+
+  // While another process holds the lock, the claim is not taken, and is left as it is.
+  writeFileSync(lock, `${process.pid}\n`);
+  assert.equal(takePickup(dir, 1, "handed"), false);
+  assert.equal(readFileSync(file, "utf8"), `${gone}\nhanded\n`);
+  rmSync(lock);
+
+  // Taken over by another claimant first, the claim no longer holds the token, so hive resume does not take it.
+  assert.equal(claimPickup(dir, "r", 1, "theirs"), null);
+  assert.equal(takePickup(dir, 1, "handed"), false);
+  assert.equal(readFileSync(file, "utf8"), `${process.pid}\ntheirs\n`);
+
+  // A claim that still holds the token is taken, and the lock is gone after.
+  writeFileSync(file, `${process.pid}\nhanded\n`);
+  assert.equal(takePickup(dir, 1, "handed"), true);
+  assert.equal(readFileSync(file, "utf8"), `${process.pid}\n`);
+  assert.ok(!existsSync(lock));
+});
+
+test("a claim in a run folder hive can't write is refused with why, not thrown, and leaves nothing behind", (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "pickup.1");
+  const gone = spawnSync("true").pid!;
+  writeFileSync(file, `${gone}\nhanded\n`);
+  chmodSync(dir, 0o555);
+  try {
+    assert.match(claimPickup(dir, "r", 1)!, new RegExp(`^run r could not be claimed in ${file}: EACCES`));
+    assert.match(takePickup(dir, 1, "handed") as string, new RegExp(`^the claim handed on in ${file} could not be taken: EACCES`));
+    assert.match(claimPickup(dir, "r", 2)!, /^run r could not be claimed in .*pickup\.2: EACCES/);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  assert.equal(readFileSync(file, "utf8"), `${gone}\nhanded\n`);
+  assert.deepEqual(readdirSync(dir), ["pickup.1"]);
 });

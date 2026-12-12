@@ -102,6 +102,16 @@ export const PICKUP_TOKEN = "HIVE_PICKUP_TOKEN";
  */
 export function claimPickup(dir: string, id: string, n: number, token?: string): string | null {
   const file = path.join(dir, `pickup.${n}`);
+  try {
+    return claim(file, id, token);
+  } catch (error) {
+    // A run folder hive can't write, or a full disk: said, not thrown, so that a hive watch goes on to the other runs.
+    return `run ${id} could not be claimed in ${file}: ${(error as Error).message}`;
+  }
+}
+
+/** claimPickup's claim of `file`, which throws when a file call fails. */
+function claim(file: string, id: string, token: string | undefined): string | null {
   const mine = token === undefined ? `${process.pid}\n` : `${process.pid}\n${token}\n`;
   // A claim that changes while hive reads it, removed by a hive resume that gave it up or replaced by one that took it
   // over, is read again.
@@ -115,8 +125,10 @@ export function claimPickup(dir: string, id: string, n: number, token?: string):
       if (text === null) continue;
       const [first, handed] = text.split("\n");
       const pid = Number.parseInt(first!, 10);
-      // A claim handed on by hive watch that its hive resume never took, which ended, picked up nothing: it logs its
-      // pickup as soon as it takes the claim, and takes it without the token. So it is taken over.
+      // A claim handed on whose pid ended picked up nothing: the pid is hive watch's until it passes the claim on, and
+      // then its hive resume's, which takes the claim, under its lock, before it logs its pickup, and writes it without
+      // the token. So it is taken over, under the same lock, and only while it is still the claim read: a hive resume
+      // that took it first leaves another claim, and one that comes to it after finds its token gone.
       if (Number.isInteger(pid) && !isAlive(pid) && handed !== undefined && handed !== "") {
         const taken = takeOver(file, text, mine);
         if (taken === "moved") continue;
@@ -129,9 +141,13 @@ export function claimPickup(dir: string, id: string, n: number, token?: string):
     }
     try {
       writeSync(fd, mine);
-    } finally {
+    } catch (error) {
+      // A claim with no pid in it would hold the run for good.
       closeSync(fd);
+      rmSync(file, { force: true });
+      throw error;
     }
+    closeSync(fd);
     return null;
   }
   return `run ${id} is being picked up by another hive resume: its claim ${file} changed each time hive read it`;
@@ -165,12 +181,13 @@ function withClaimLock<T>(file: string, act: () => T): { held: true; result: T }
     }
     return { held: false, why: `another hive is taking over its claim${Number.isInteger(pid) ? `, pid ${pid}` : ""}` };
   }
+  // The lock is removed however `act` ends, and even when its pid could not be written.
   try {
-    writeSync(fd, `${process.pid}\n`);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    try {
+      writeSync(fd, `${process.pid}\n`);
+    } finally {
+      closeSync(fd);
+    }
     return { held: true, result: act() };
   } finally {
     rmSync(lock, { force: true });
@@ -187,12 +204,21 @@ function withClaimLock<T>(file: string, act: () => T): { held: true; result: T }
 function takeOver(file: string, stale: string, mine: string): "taken" | "moved" | string {
   const locked = withClaimLock(file, () => {
     if (readClaim(file) !== stale) return "moved" as const;
-    const aside = `${file}.${process.pid}`;
-    writeFileSync(aside, mine);
-    renameSync(aside, file);
+    replaceClaim(file, mine);
     return "taken" as const;
   });
   return locked.held ? locked.result : locked.why;
+}
+
+/** Puts `text` in the claim file in one step, written aside and renamed into place, leaving nothing aside if it fails. */
+function replaceClaim(file: string, text: string): void {
+  const aside = `${file}.${process.pid}`;
+  try {
+    writeFileSync(aside, text);
+    renameSync(aside, file);
+  } finally {
+    rmSync(aside, { force: true });
+  }
 }
 
 /**
@@ -238,20 +264,21 @@ function giveUpPickup(dir: string, token: string): void {
  * Takes the run's pickup `n`, claimed by another process and handed to this
  * one by its token: when pickup.<n> holds the token, it is rewritten with
  * this process's pid, so that a later claimant finds it running. Gives
- * whether it was taken.
+ * whether it was taken, or why it could not be read or written.
  */
-export function takePickup(dir: string, n: number, token: string): boolean {
+export function takePickup(dir: string, n: number, token: string): boolean | string {
   const file = path.join(dir, `pickup.${n}`);
-  let text: string;
   try {
-    text = readFileSync(file, "utf8");
+    // Under the claim's lock, as a takeover is, so that the two never both hold it.
+    const locked = withClaimLock(file, () => {
+      if (readClaim(file)?.split("\n")[1] !== token) return false;
+      replaceClaim(file, `${process.pid}\n`);
+      return true;
+    });
+    return locked.held ? locked.result : false;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
+    return `the claim handed on in ${file} could not be taken: ${(error as Error).message}`;
   }
-  if (text.split("\n")[1] !== token) return false;
-  writeFileSync(file, `${process.pid}\n`);
-  return true;
 }
 
 /** The number of the run's next pickup: one more than the pickups its log holds. */
@@ -314,8 +341,8 @@ async function pickUp(
 
   const run = { id, dir: runDir(home, id) };
   const n = nextPickup(events);
-  const handed = token !== null && takePickup(run.dir, n, token);
-  const claimed = handed ? null : claimPickup(run.dir, id, n);
+  const handed = token === null ? false : takePickup(run.dir, n, token);
+  const claimed = handed === true ? null : typeof handed === "string" ? `run ${id}: ${handed}` : claimPickup(run.dir, id, n);
   if (claimed !== null) {
     output.err(`hive: ${claimed}`);
     output.err(`hive: run ${id} was not picked up`);
