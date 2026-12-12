@@ -367,7 +367,7 @@ configurations:
           type: codex
           model: gpt
           auth: null
-tasks: [two, one]
+tasks: [.two, one]
 `,
     "benchmarks/footer/tasks/one.yaml": `title: One
 prompt: Add a footer.
@@ -380,7 +380,8 @@ startingRepoRefs:
     repo: docs
     ref: ${SHA.toUpperCase()}
 `,
-    "benchmarks/footer/tasks/two.yaml": `title: Two
+    // A task's slug may start with a dot.
+    "benchmarks/footer/tasks/.two.yaml": `title: Two
 prompt: Add a header.
 successCriteria: The README starts with a header.
 startingRepoRefs:
@@ -422,7 +423,7 @@ startingRepoRefs:
       ],
       tasks: [
         {
-          slug: "two",
+          slug: ".two",
           title: "Two",
           prompt: "Add a header.",
           successCriteria: "The README starts with a header.",

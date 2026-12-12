@@ -97,9 +97,10 @@ task's `startingRepoRefs`, in the shorthand `<forge>:<owner>/<repo>@<commit>`
 or the object form, becomes `{ codeForge, owner, name, commit }`, where an
 owner may hold a `/`, and the name is what follows the last one.
 
-`examples/sdlc` has a scorer, `review-rigour`, which scores its review stage,
-and a suite, `footer`, which runs one task through the whole blueprint at a
-pinned commit of hive-ai, on two models of the foreman.
+`examples/sdlc` declares a scorer, `review-rigour`, of its review stage, and
+a suite, `footer`, of the whole blueprint, with one task at a pinned commit
+of hive-ai and two configurations, each with another model for the foreman.
+Hive reads them, but runs neither yet.
 
 ## Hive's home
 

@@ -162,7 +162,7 @@ interface RawAuth {
 
 interface RawSettings {
   model?: string | null;
-  harness?: RawHarness | null;
+  harness?: RawHarness;
   runner?: string | null;
   secrets?: string[];
   mcpServers?: Record<string, McpServer>;
@@ -282,14 +282,11 @@ interface Settings {
 // ---------------------------------------------------------------------------
 // The rules
 
-/**
- * The harness a level gets from the one above it and its own `model` or
- * `harness`. A suite's configuration overrides a worker's harness with it too.
- */
+/** The harness a level gets from the one above it and its own `model` or `harness`. */
 export function overrideHarness(above: Harness, level: RawSettings): Harness {
   if (typeof level.model === "string") return { ...above, type: DEFAULT_HARNESS, model: level.model };
   const harness = level.harness;
-  if (harness == null) return { ...above };
+  if (harness === undefined) return { ...above };
   const resolved = { ...above };
   if (typeof harness.type === "string") resolved.type = harness.type;
   // An empty model is kept: it defers to the harness's own default.

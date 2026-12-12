@@ -495,6 +495,9 @@ function checkSuites(
     // A tasks that is not a list has its error from the schema, and the files are not checked against it.
     if (data.tasks === undefined || Array.isArray(data.tasks)) {
       const listed = new Set<unknown>(data.tasks ?? []);
+      // The files readTree read, which resolve takes each task from, matched by their exact names, so that a
+      // slug that differs from its file's name in case alone, which a case-insensitive disk finds, has no file.
+      const read = new Set(suite.tasks.map((task) => task.slug));
       for (const [i, slug] of ((data.tasks as unknown[] | undefined) ?? []).entries()) {
         if (typeof slug !== "string" || slug.trim() === "") continue;
         const field = formatField(["tasks", i]);
@@ -502,12 +505,12 @@ function checkSuites(
           errors.push({ file, field, message: `${slug} is not a task's slug, which is its file's name in tasks/, without .yaml` });
           continue;
         }
+        if (read.has(slug)) continue;
         const rel = `benchmarks/${suite.slug}/tasks/${slug}.yaml`;
         const kind = treeFileKind(root, rel);
         // readTree has said already that a symlink is not followed, or that a file can't be read.
-        if (kind !== "file" && kind !== "symlink" && !kind.startsWith("unreadable")) {
-          errors.push({ file, field, message: `${rel} ${fileProblem(kind)}` });
-        }
+        if (kind === "symlink" || kind.startsWith("unreadable")) continue;
+        errors.push({ file, field, message: `${rel} ${fileProblem(kind === "file" ? "missing" : kind)}` });
       }
       for (const task of suite.tasks) {
         if (!listed.has(task.slug)) {

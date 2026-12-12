@@ -565,6 +565,17 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     line: "benchmarks/footer/tasks/two.yaml: is not listed in the tasks of benchmarks/footer/suite.yaml; each task file is listed there once",
   },
   {
+    name: "a task file not listed whose name starts with a dot",
+    files: scoredTree({ "benchmarks/footer/tasks/.draft.yaml": TASK }),
+    line: "benchmarks/footer/tasks/.draft.yaml: is not listed in the tasks of benchmarks/footer/suite.yaml; each task file is listed there once",
+  },
+  {
+    // A case-insensitive disk finds one.yaml for One, but its name is not One's.
+    name: "a task listed by its file's name in another case",
+    files: scoredTree({ "benchmarks/footer/suite.yaml": SUITE.replace("tasks: [one]", "tasks: [one, One]") }),
+    line: "benchmarks/footer/suite.yaml: tasks[1]: benchmarks/footer/tasks/One.yaml does not exist",
+  },
+  {
     name: "two configurations with one name",
     files: scoredTree({ "benchmarks/footer/suite.yaml": SUITE.replace("tasks:", "  - name: sonnet\n    workers: []\ntasks:") }),
     line: "benchmarks/footer/suite.yaml: configurations[1].name: sonnet is the name of configurations[0] too; each configuration's name is used once in a suite",

@@ -179,7 +179,8 @@ function readBenchmarks(root: string, errors: TreeError[]): SuiteFile[] {
     const parsed = text === undefined ? undefined : parseYaml(text, file, 0, errors);
     const tasks: TaskFile[] = [];
     const folder = `benchmarks/${slug}/tasks`;
-    for (const entry of listFolder(root, folder, errors)) {
+    // A task's slug may start with a dot: OFS names no file in tasks/ that is not a task.
+    for (const entry of listFolder(root, folder, errors, { dotNames: true })) {
       if (!entry.name.endsWith(".yaml") || entry.isDirectory()) continue;
       const taskFile = `${folder}/${entry.name}`;
       if (entry.isSymbolicLink()) {
@@ -214,11 +215,12 @@ function folderNames(root: string, rel: string, errors: TreeError[]): string[] {
 }
 
 /**
- * What is in the tree's folder `rel`, sorted by name, leaving out names that
- * start with a dot, or nothing when it is missing. A folder that is a symlink,
- * is not a folder or can't be read is reported, and gives nothing.
+ * What is in the tree's folder `rel`, sorted by name, or nothing when it is
+ * missing. Names that start with a dot are left out, unless `dotNames` is
+ * set. A folder that is a symlink, is not a folder or can't be read is
+ * reported, and gives nothing.
  */
-function listFolder(root: string, rel: string, errors: TreeError[]): Dirent[] {
+function listFolder(root: string, rel: string, errors: TreeError[], options: { dotNames?: boolean } = {}): Dirent[] {
   // Each folder on the way to it has been listed already, and is no symlink.
   const kind = kindOf(path.join(root, rel));
   if (kind === "missing") return [];
@@ -238,7 +240,7 @@ function listFolder(root: string, rel: string, errors: TreeError[]): Dirent[] {
     return [];
   }
   return listed
-    .filter((entry) => !entry.name.startsWith("."))
+    .filter((entry) => options.dotNames === true || !entry.name.startsWith("."))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
