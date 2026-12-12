@@ -276,7 +276,7 @@ test("a merge of the default branch that a hive stopped before it kept its confl
 
   // The first send-back's merge keeps a.txt, which the session settles and delivery commits.
   conflictOn("a.txt");
-  assert.deepEqual(mergeBase(work, "main"), { ok: true, files: ["a.txt"] });
+  assert.deepEqual(mergeBase(work, "main", "first"), { ok: true, files: ["a.txt"] });
   writeFileSync(path.join(work, "a.txt"), "Settled.\n");
   git(work, "add", "a.txt");
   git(work, ...plain, "commit", "-q", "--no-edit");
@@ -285,12 +285,44 @@ test("a merge of the default branch that a hive stopped before it kept its confl
   // made as a hive stopped before it kept its conflicts leaves it.
   conflictOn("b.txt");
   git(work, "remote", "set-url", "origin", path.join(tempDir(t), "gone"));
-  assert.equal(mergeBase(work, "main").ok, false);
+  assert.equal(mergeBase(work, "main", "second").ok, false);
   git(work, "remote", "set-url", "origin", shop.url);
   git(work, "fetch", "-q", "origin", "main:refs/remotes/origin/main");
   assert.throws(() => git(work, "merge", "--no-commit", "--no-ff", "--quiet", "refs/remotes/origin/main"));
 
   // Picked up, the merge under way is read from git's index: b.txt, which still holds its markers.
-  assert.deepEqual(mergeBase(work, "main"), { ok: true, files: ["b.txt"] });
-  assert.deepEqual(unsettled(work), { ok: true, files: ["b.txt"] });
+  assert.deepEqual(mergeBase(work, "main", "second"), { ok: true, files: ["b.txt"] });
+  assert.deepEqual(unsettled(work, "second"), { ok: true, files: ["b.txt"] });
 });
+
+const sessionGit: { name: string; does: string[][] }[] = [
+  { name: "stages the file with its markers", does: [["add", "a.txt"]] },
+  { name: "commits the merge itself, markers and all", does: [["add", "a.txt"], ["commit", "-q", "--no-edit"]] },
+];
+
+for (const row of sessionGit) {
+  test(`a file left in conflict is still checked for markers when the session ${row.name}, and when hive is then stopped and picks the stage up`, (t) => {
+    const shop = githubClone(t, "shop");
+    const plain = ["-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+    const work = shop.path;
+    const main = tempDir(t);
+    git(main, "clone", "-q", shop.origin, ".");
+    git(work, "checkout", "-q", "-b", "hive/run");
+    writeFileSync(path.join(work, "a.txt"), "The run's line.\n");
+    git(work, "add", "a.txt");
+    git(work, ...plain, "commit", "-q", "-m", "the run's a.txt");
+    writeFileSync(path.join(main, "a.txt"), "main's line.\n");
+    git(main, "add", "a.txt");
+    git(main, ...plain, "commit", "-q", "-m", "main's a.txt");
+    git(main, "push", "-q", "origin", "main");
+
+    assert.deepEqual(mergeBase(work, "main", "sent"), { ok: true, files: ["a.txt"] });
+    for (const args of row.does) git(work, ...plain, ...args);
+    assert.deepEqual(unsettled(work, "sent"), { ok: true, files: ["a.txt"] });
+    // Picked up, the stage merges main in again for the same send-back, and keeps a.txt.
+    assert.deepEqual(mergeBase(work, "main", "sent"), { ok: true, files: ["a.txt"] });
+    assert.deepEqual(unsettled(work, "sent"), { ok: true, files: ["a.txt"] });
+    // A later send-back's check takes none of this one's files.
+    assert.deepEqual(unsettled(work, "later"), { ok: true, files: [] });
+  });
+}

@@ -446,7 +446,7 @@ function mergeDefaults(r: StagesRun, from: RunState, sendBack: SendBackEvent): {
     const key = `${pull.owner}/${pull.name}`;
     const base = from.start.repositories.find((repo) => repo.owner === pull.owner && repo.name === pull.name)?.base ?? null;
     if (base === null) return { ok: false, reason: `${key}'s worktree is on no branch cut from its origin's default branch, so hive can't merge it in` };
-    const merged = mergeBase(path.join(r.run.dir, "work", pull.owner, pull.name), base);
+    const merged = mergeBase(path.join(r.run.dir, "work", pull.owner, pull.name), base, sendBack.at);
     if (!merged.ok) return { ok: false, reason: `hive could not merge ${key}'s default branch in, for the conflict of ${pull.url}: ${merged.message}` };
     conflicted.push({ repo: key, files: merged.files });
   }

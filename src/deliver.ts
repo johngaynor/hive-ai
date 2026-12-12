@@ -128,7 +128,7 @@ function conflictUnsettled(dir: string, events: readonly RunEvent[]): string | n
   const reasons: string[] = [];
   for (const pull of sendBack.pulls) {
     const key = `${pull.owner}/${pull.name}`;
-    const found = unsettled(path.join(dir, "work", pull.owner, pull.name));
+    const found = unsettled(path.join(dir, "work", pull.owner, pull.name), sendBack.at);
     if (!found.ok) return found.message;
     if (found.files.length > 0) reasons.push(`${key}'s merge of its default branch still has conflict markers in ${listed(found.files)}`);
   }

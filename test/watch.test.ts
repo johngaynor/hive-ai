@@ -854,7 +854,10 @@ test("two hive watch at once send a run back once, as only one claims its pickup
   await backAtDelivery(s, id);
   const kinds = kindsOf(s, id);
   assert.equal(kinds.filter((kind) => kind === "sendback").length, 1);
-  assert.deepEqual(kinds.slice(kinds.indexOf("sendback")), ["sendback", "resumed", "stage", "session", "handoff", "stage", "pulls"]);
+  // The watch that did not claim the run may log what it saw of GitHub at any point while the other sends it back, as
+  // when it runs slower: a seen event is what a watch saw, which moves nothing, so the order is checked without them.
+  const moves = kinds.slice(kinds.indexOf("sendback")).filter((kind) => kind !== "seen");
+  assert.deepEqual(moves, ["sendback", "resumed", "stage", "session", "handoff", "stage", "pulls"]);
 });
 
 test("hive watch sends back a run in conflict in two repositories, and deliver pushes neither when one is left unsettled", async (t) => {

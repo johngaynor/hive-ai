@@ -275,7 +275,9 @@ export function takePickup(dir: string, n: number, token: string): boolean | str
       replaceClaim(file, `${process.pid}\n`);
       return true;
     });
-    return locked.held ? locked.result : false;
+    // A lock held, as by a process that ended holding it, is said, not taken as no claim: else this hive would find the
+    // claim handed to it, with its own pid, and say another holds it.
+    return locked.held ? locked.result : `the claim handed on in ${file} could not be taken: ${locked.why}`;
   } catch (error) {
     return `the claim handed on in ${file} could not be taken: ${(error as Error).message}`;
   }

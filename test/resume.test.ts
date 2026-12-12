@@ -461,10 +461,13 @@ test("hive resume takes a claim handed to it under the claim's lock, and never o
   const gone = spawnSync("true").pid!;
   writeFileSync(file, `${gone}\nhanded\n`);
 
-  // While another process holds the lock, the claim is not taken, and is left as it is.
+  // While another process holds the lock, the claim is not taken, and is left as it is, with why said.
   writeFileSync(lock, `${process.pid}\n`);
-  assert.equal(takePickup(dir, 1, "handed"), false);
+  assert.equal(takePickup(dir, 1, "handed"), `the claim handed on in ${file} could not be taken: another hive is taking over its claim, pid ${process.pid}`);
   assert.equal(readFileSync(file, "utf8"), `${gone}\nhanded\n`);
+  // A lock left by a process that ended is named, with how to clear it.
+  writeFileSync(lock, `${gone}\n`);
+  assert.equal(takePickup(dir, 1, "handed"), `the claim handed on in ${file} could not be taken: the lock on its claim was left by pid ${gone}, which ended: remove ${lock} to pick it up`);
   rmSync(lock);
 
   // Taken over by another claimant first, the claim no longer holds the token, so hive resume does not take it.

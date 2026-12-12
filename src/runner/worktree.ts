@@ -5,7 +5,7 @@
 // default branch merged in, never rebased, for its session to settle.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export type WorktreeResult = { ok: true } | { ok: false; message: string };
@@ -182,37 +182,40 @@ export function push(worktree: string, branch: string): GitStep<object> {
  * so that the merge is left under way, for the session to settle its
  * conflicts by editing files, and for the delivery stage's next commit to
  * conclude it. Never rebases. A merge already under way, as for a run
- * picked up once it had merged, is left as it is. Gives the files in
- * conflict, from the worktree's root, `[]` when it merged clean, or why it
- * failed.
+ * picked up once it had merged, is left as it is. Keeps the files in
+ * conflict for the send-back `sendBack`, the time it was logged at, with
+ * those its earlier merges kept, and gives them, from the worktree's root,
+ * `[]` when it merged clean, or why it failed.
  */
-export function mergeBase(worktree: string, base: string): GitStep<{ files: string[] }> {
-  if (merging(worktree)) {
-    const recorded = conflictRecord(worktree);
-    if (!recorded.ok) return recorded;
-    return recorded.files === null ? unmerged(worktree) : { ok: true, files: recorded.files };
+export function mergeBase(worktree: string, base: string, sendBack: string): GitStep<{ files: string[] }> {
+  // The files a merge for this send-back left in conflict before, as a merge the session concluded by its own commit,
+  // markers and all, before hive was stopped and picked the stage up, are kept: the merge again adds to them.
+  const recorded = conflictRecord(worktree, sendBack);
+  if (!recorded.ok) return recorded;
+  if (!merging(worktree)) {
+    const fetched = gitIn(worktree, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+    if (!fetched.ok) return fetched;
+    const result = spawnSync("git", ["-C", worktree, "merge", "--no-commit", "--no-ff", "--quiet", `refs/remotes/origin/${base}`], {
+      encoding: "utf8",
+      env: noninteractive(worktree, process.env),
+      timeout: GIT_TIMEOUT_MS,
+    });
+    if (result.error !== undefined) return { ok: false, message: `git merge in ${worktree}: ${couldNotRun(result.error)}` };
+    // git merge exits 1 when it stops on conflicts, and leaves the merge under way.
+    const listed = unmerged(worktree);
+    if (!listed.ok) return listed;
+    if (result.status !== 0 && listed.files.length === 0) {
+      const said = result.stderr.trim() || result.stdout.trim() || `exit code ${result.status}`;
+      return { ok: false, message: `git merge origin/${base} failed in ${worktree}: ${said}` };
+    }
   }
-  // A record of an earlier merge is removed before this one starts, so that a hive stopped between the merge and its
-  // record reads the merge's conflicts from git's index when it picks the run up, never the earlier files.
-  const cleared = clearConflicts(worktree);
-  if (!cleared.ok) return cleared;
-  const fetched = gitIn(worktree, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`]);
-  if (!fetched.ok) return fetched;
-  const result = spawnSync("git", ["-C", worktree, "merge", "--no-commit", "--no-ff", "--quiet", `refs/remotes/origin/${base}`], {
-    encoding: "utf8",
-    env: noninteractive(worktree, process.env),
-    timeout: GIT_TIMEOUT_MS,
-  });
-  if (result.error !== undefined) return { ok: false, message: `git merge in ${worktree}: ${couldNotRun(result.error)}` };
-  // git merge exits 1 when it stops on conflicts, and leaves the merge under way.
+  // A merge under way, whether this one or one a hive stopped before it kept its record left, is read from git's
+  // index, which no session has touched yet when hive merges or picks the stage up.
   const listed = unmerged(worktree);
   if (!listed.ok) return listed;
-  if (result.status !== 0 && listed.files.length === 0) {
-    const said = result.stderr.trim() || result.stdout.trim() || `exit code ${result.status}`;
-    return { ok: false, message: `git merge origin/${base} failed in ${worktree}: ${said}` };
-  }
-  const recorded = recordConflicts(worktree, listed.files);
-  return recorded.ok ? listed : recorded;
+  const files = [...new Set([...(recorded.files ?? []), ...listed.files])];
+  const kept = recordConflicts(worktree, sendBack, files);
+  return kept.ok ? { ok: true, files } : kept;
 }
 
 /**
@@ -226,44 +229,45 @@ function conflictFile(worktree: string): GitStep<{ file: string }> {
   return found.ok ? { ok: true, file: found.stdout.trim() } : found;
 }
 
-/** Keeps the files of the merge hive started that git left in conflict, NUL-separated, in place of any kept before. */
-function recordConflicts(worktree: string, files: string[]): GitStep<{}> {
+/**
+ * Keeps the files that hive's merges for the send-back `sendBack`, as the
+ * time it was logged at, left in conflict: its name on the first line, then
+ * the files, NUL-separated, in place of any kept before. Written aside and
+ * renamed into place, so that it is never read half written.
+ */
+function recordConflicts(worktree: string, sendBack: string, files: string[]): GitStep<{}> {
   const where = conflictFile(worktree);
   if (!where.ok) return where;
+  const aside = `${where.file}.${process.pid}`;
   try {
-    writeFileSync(where.file, files.map((file) => `${file}\0`).join(""));
+    writeFileSync(aside, `${sendBack}\n${files.map((file) => `${file}\0`).join("")}`);
+    renameSync(aside, where.file);
   } catch (error) {
+    rmSync(aside, { force: true });
     return { ok: false, message: `${where.file} could not be written: ${(error as Error).message}` };
   }
   return { ok: true };
 }
 
-/** Removes the worktree's record of the files a merge left in conflict, when it has one. */
-function clearConflicts(worktree: string): GitStep<{}> {
-  const where = conflictFile(worktree);
-  if (!where.ok) return where;
-  try {
-    rmSync(where.file, { force: true });
-  } catch (error) {
-    return { ok: false, message: `${where.file} could not be removed: ${(error as Error).message}` };
-  }
-  return { ok: true };
-}
-
 /**
- * The files the merge of its default branch that hive started last in the
- * worktree left in conflict, or `null` when it kept none, as when it was
- * stopped before it kept them. Gives why the record could not be read.
+ * The files hive's merges for the send-back `sendBack` left in conflict, or
+ * `null` when the worktree kept none for it: none at all, as when hive was
+ * stopped before it kept them, or one for an earlier send-back, which is
+ * none of this one's. Gives why the record could not be read.
  */
-function conflictRecord(worktree: string): GitStep<{ files: string[] | null }> {
+function conflictRecord(worktree: string, sendBack: string): GitStep<{ files: string[] | null }> {
   const where = conflictFile(worktree);
   if (!where.ok) return where;
+  let text: string;
   try {
-    return { ok: true, files: paths(readFileSync(where.file, "utf8")) };
+    text = readFileSync(where.file, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ok: true, files: null };
     return { ok: false, message: `${where.file} could not be read: ${(error as Error).message}` };
   }
+  const newline = text.indexOf("\n");
+  if (newline === -1 || text.slice(0, newline) !== sendBack) return { ok: true, files: null };
+  return { ok: true, files: paths(text.slice(newline + 1)) };
 }
 
 /** Whether a merge is under way in the worktree: its MERGE_HEAD names a commit. */
@@ -287,15 +291,15 @@ const CONFLICT_MARKER = /^(<{7}|>{7})( |$)/m;
 
 /**
  * The files of the worktree that still hold a conflict marker, from its root,
- * among those git left in conflict when hive last merged its default branch
- * in, as it kept them, or as git's index lists them while a merge it kept
- * nothing for is under way: so that a delivery stage never commits a conflict
+ * among those git left in conflict when hive merged its default branch in
+ * for the send-back `sendBack`, as it kept them, or as git's index lists them
+ * while a merge it kept nothing for is under way: so that a delivery stage never commits a conflict
  * the session left unsettled, whatever it did with git's index or commits,
  * and never refuses a file the default branch brought in that holds a line
  * like a marker of its own. Gives why a file could not be read.
  */
-export function unsettled(worktree: string): GitStep<{ files: string[] }> {
-  const recorded = conflictRecord(worktree);
+export function unsettled(worktree: string, sendBack: string): GitStep<{ files: string[] }> {
+  const recorded = conflictRecord(worktree, sendBack);
   if (!recorded.ok) return recorded;
   let conflicted = recorded.files;
   if (conflicted === null) {
