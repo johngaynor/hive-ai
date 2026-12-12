@@ -1086,12 +1086,16 @@ x-hive:
       approval: approve
 ```
 
-A trial that comes to a gate its suite answers takes that answer as
-`hive answer` takes a human's, with the words `given by the benchmark suite
-<slug>`, which its log keeps, and goes on: to the edge the answer takes, or
-on to the stage its hand-off named. An answer whose edge goes back, such as
-`changes` to plan, is taken as written, and the stage's `maxEntries` ends the
-loop. `hive validate` reports an answer to a stage the blueprint doesn't
+A trial that comes to a gate its suite answers takes that answer itself, in
+its own run, so that it never waits there and no one is asked: hive logs the
+gate and the answer, with `by: "suite"` and the words `given by the benchmark
+suite <slug>`, and goes on, as on a human's answer, to the edge the answer
+takes, or to the next gate, or on to the stage its hand-off named. The stage
+it enters is told the suite gave the answer, not a human. An answer whose
+edge goes back, such as `changes` to plan, is taken as written, and the
+stage's `maxEntries` ends the loop. An answer whose edge goes to `end`, as
+one into a delivery stage does in a trial, ends the trial there, as done,
+judged on its work so far. `hive validate` reports an answer to a stage the blueprint doesn't
 have, to a gate the stage doesn't have, or that the gate doesn't list, and
 answers in a tree with no blueprint.
 

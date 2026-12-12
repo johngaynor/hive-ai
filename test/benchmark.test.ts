@@ -373,8 +373,25 @@ const REVIEW_GATE = `      gates:
             answers: [agree, disagree]
 `;
 
+/**
+ * A gate, ship, on review, whose answer approve takes an edge into the
+ * delivery stage, which a trial sends to end, as a row of endings gives the
+ * factory.
+ */
+const SHIP_GATE = `      gates:
+        ship:
+          prompt: Ship it?
+          outputs: approve or hold
+          x-hive:
+            answers: [approve, hold]
+      to:
+        - stage: deliver
+          when: It is approved to ship.
+          x-hive: { answer: { ship: approve } }
+`;
+
 /** What the run's log holds of the answer the suite footer gives plan's approval. */
-const APPROVED = { stage: "plan", gate: "approval", answer: "approve", words: "given by the benchmark suite footer" };
+const APPROVED = { stage: "plan", gate: "approval", answer: "approve", words: "given by the benchmark suite footer", by: "suite" };
 
 /** Plan's hand-off that opens its gate, approval. */
 const PLANNED_RISKY = "stage: plan\nstatus: done\nnext: build\ngates: approval\nsummary: Planned a risky change.";
@@ -395,6 +412,8 @@ const endings: {
   entered: string[];
   /** What the run's log holds of each answer, but its time. */
   answers?: Record<string, unknown>[];
+  /** A session the trial ran, by its call, and what its message tells it of the suite's answers. */
+  told?: { call: number; says: string };
 }[] = [
   {
     name: "a trial that comes to plan's gate ends there, as done",
@@ -409,6 +428,19 @@ const endings: {
     end: "the session handed off done",
     entered: ["plan", "build", "review"],
     answers: [APPROVED],
+    told: {
+      call: 2,
+      says: "The gate approval of the stage plan was answered approve, given by the benchmark suite footer, which took the run to this stage.",
+    },
+  },
+  {
+    name: "a trial whose suite answers review's gate with an answer whose edge goes into the delivery stage ends there, as done",
+    factory: SDLC_FACTORY.replace("      prompt: Review the change.\n      to:\n", `      prompt: Review the change.\n${SHIP_GATE}`),
+    more: "x-hive: { answers: { plan: { approval: approve }, review: { ship: approve } } }\n",
+    blocks: [PLANNED_RISKY, "stage: build\nstatus: done\nnext: review\nsummary: Built it.", "stage: review\nstatus: done\nnext: end\nsummary: It passes."],
+    end: "the trial ends at the gate ship of the stage review, where its benchmark suite answered approve, whose edge goes to end, and is judged on its work so far",
+    entered: ["plan", "build", "review"],
+    answers: [APPROVED, { ...APPROVED, stage: "review", gate: "ship" }],
   },
   {
     name: "a trial whose suite answers only review's gate still ends at plan's gate",
@@ -452,6 +484,13 @@ for (const row of endings) {
       logged.filter((event) => event.kind === "answer").map(({ at: _, ...answer }) => answer),
       (row.answers ?? []).map((answer) => ({ kind: "answer", ...answer })),
     );
+    // The trial took the suite's answers in its own run, so no one was asked to answer a gate, nor told a human did.
+    assert.doesNotMatch(run.stderr, /hive answer|waits at the gate/);
+    if (row.told !== undefined) {
+      const message = argv(s, row.told.call).join("\n");
+      assert.ok(message.includes(row.told.says), message);
+      assert.doesNotMatch(message, /The human/);
+    }
     const end = logged.at(-1)!;
     assert.equal(end.kind, "end");
     assert.equal(end.outcome, "done");

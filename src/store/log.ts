@@ -157,10 +157,17 @@ export interface AnswerEvent {
   gate: string;
   /** One of the gate's answers. */
   answer: string;
-  /** What the human said with it, or `""`; for one hive watch recorded, what the forge showed. */
+  /**
+   * What the human said with it, or `""`; for one hive watch recorded, what the
+   * forge showed; for a benchmark's trial, the suite that gave it.
+   */
   words: string;
-  /** `watch` when hive watch recorded it, from what the forge showed. Absent for one hive answer recorded. */
-  by?: "watch";
+  /**
+   * `watch` when hive watch recorded it, from what the forge showed, or
+   * `suite` when a benchmark's trial took it from its suite's answers, in its
+   * own run. Absent for one hive answer recorded.
+   */
+  by?: "watch" | "suite";
 }
 
 /** A pull request a delivery stage opened, or found open and brought up to date, for one repository. */
@@ -340,6 +347,14 @@ export function makeRun(home: string, now: Date = new Date()): { id: string; dir
 /** Adds an event to the end of a run's log. */
 export function appendEvent(dir: string, event: RunEvent): void {
   appendFileSync(logFile(dir), `${JSON.stringify(event)}\n`);
+}
+
+/**
+ * Appends the events to the run's log in one write, so that whoever reads the
+ * log finds all of them or none, as a gate and what closes it at once.
+ */
+export function appendEvents(dir: string, events: readonly RunEvent[]): void {
+  appendFileSync(logFile(dir), events.map((event) => `${JSON.stringify(event)}\n`).join(""));
 }
 
 export class UnknownRunError extends Error {}

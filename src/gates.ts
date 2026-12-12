@@ -16,6 +16,10 @@
 // An answer is checked against the run's state, folded from its log, before
 // anything is recorded, as a hand-off is: a session never answers a gate.
 //
+// A benchmark's trial answers a gate its suite gives an answer for itself, in
+// its own run (blueprint.ts), logged by `suite`, with no one asked; it never
+// comes here.
+//
 // A delivery stage's gate is answered merged or closed only by hive watch,
 // from what a human did on GitHub: hive answer refuses both. merged's edge to
 // end ends the run done, rather than failed, since the work was taken; closed's

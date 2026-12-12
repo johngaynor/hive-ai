@@ -424,7 +424,8 @@ fetched from the clone's origin by its SHA, with nothing that can ask. Every
 other repository a run prepares is detached where a run's branch would start,
 so that a trial makes no branch. At a gate the suite answers under its
 x-hive answers, as { <stage>: { <gate>: <answer> } }, a trial takes that
-answer, as hive answer takes a human's, and goes on. A trial that comes to
+answer itself, logged as the suite's, and goes on, with no one asked, or
+ends there, as done, when its edge goes to end. A trial that comes to
 any other gate ends there, as done, with a reason that names the gate, so
 that hive waiting does not list it, and is judged on its work so far.
 

@@ -37,6 +37,15 @@
 // answer given at the stage, in turn, and what the human said. A run picked up after a gated stage's
 // hand-off with an open gate that has no answer yet is put at that gate.
 //
+// A benchmark's trial answers a gate its suite gives an answer for itself, in
+// its own run, with no one asked and nothing left waiting: it logs the gate
+// and the suite's answer, by `suite`, in one write, and goes on as on a
+// human's answer, to the edge the answer takes, or to the next open gate, or
+// once each is answered, to the stage the hand-off named. A suite's answer
+// whose edge goes to `end` ends the trial there, as done, since a trial is
+// judged on its work so far whatever ends it. At a gate its suite gives no
+// answer for, it gives an ending that waits there, which a trial ends at.
+//
 // A stage marked `x-hive: { deliver: pull-request }` is run by hive itself,
 // with no session (deliver.ts): it puts the run's work up as pull requests and
 // gives an ending that waits for their checks, with nothing of the run left
@@ -61,7 +70,7 @@ import type { BlueprintScope, BlueprintStage, ResolvedWorker } from "./model.ts"
 import { watchSession } from "./run.ts";
 import type { Ending } from "./run.ts";
 import type { Output } from "./commands/validate.ts";
-import { appendEvent, foldRun, readEvents } from "./store/log.ts";
+import { appendEvent, appendEvents, foldRun, readEvents } from "./store/log.ts";
 import type { HandoffEvent, RunEvent, RunState } from "./store/log.ts";
 
 /** Where the next stage of a hand-off of `done` is `end`, the run ends. */
@@ -231,6 +240,12 @@ export interface StagesRun {
    * where it goes on from. Absent for a new run, which enters `first`.
    */
   from?: RunState;
+  /**
+   * For a benchmark's trial, the answer its suite gives the gate `gate` of the
+   * stage `stage`, with the words that name the suite, which the run takes
+   * itself, or `undefined` when the suite gives none. Absent for any other run.
+   */
+  suiteAnswer?: (stage: string, gate: string) => { answer: string; words: string } | undefined;
 }
 
 /** What a session that was stopped or killed partway through a stage is told when hive resume picks the run up. */
@@ -254,8 +269,10 @@ const NO_SESSION: SessionExit = { code: null, signal: null, error: null, passed:
  * with no session, and why the run ends failed there as `failure`, or as
  * `done` for merged at a delivery stage, or, at a delivery stage, with no
  * session, with the pull requests it opened, which it logs, as `checks`, or
- * why it could not as `failure`. Neither the run's end,
- * nor its stop, nor its gate is logged here.
+ * why it could not as `failure`, or, for a benchmark's trial, as `done`, on
+ * its suite's answer whose edge goes to end. Neither the run's end, nor its
+ * stop, nor the gate it waits at is logged here: only each gate a trial's
+ * suite answers, with the answer (takeSuiteAnswers).
  */
 export async function runStages(r: StagesRun): Promise<Ending> {
   const at = () => new Date().toISOString();
@@ -368,14 +385,62 @@ export async function runStages(r: StagesRun): Promise<Ending> {
     if (exit.passed !== null && (handoff === null || moves(handoff.status, handoff.next))) {
       return { ...ending, stopped: { signal: exit.passed, stage: name } };
     }
-    // A hand-off that opens gates waits at the first, with its session ended, for a human's answer.
+    // A hand-off that opens gates waits at the first, with its session ended, for a human's answer, but at
+    // each gate a trial's suite answers, which the run takes itself.
     const gated = handoff === null ? undefined : atGate(stage, handoff, []);
-    if (gated !== undefined) return { ...ending, gate: gated };
-    if (handoff === null || !moves(handoff.status, handoff.next)) return ending;
-    name = handoff.next!;
+    let next = handoff?.next;
+    if (gated !== undefined) {
+      const answered = takeSuiteAnswers(r, stage, handoff!, gated);
+      if (answered.gate !== undefined) return { ...ending, gate: answered.gate };
+      if (answered.done !== undefined) return { ...ending, done: answered.done };
+      next = answered.next ?? next;
+    }
+    if (handoff === null || !moves(handoff.status, next)) return ending;
+    name = next!;
     const capped = capReached(r, name);
     if (capped !== null) return { ...ending, failure: capped, fromSession: false };
   }
+}
+
+/**
+ * Takes the answers a trial's suite gives the gates a stage's hand-off opens,
+ * from `gated`, the first, in turn: logs each gate and the suite's answer to
+ * it, by `suite`, in one write, so that the run is never seen waiting there,
+ * and goes on as on a human's answer. Gives the gate the run waits at, the
+ * first its suite gives no answer for, or that of any run that is no trial;
+ * or why the trial ends done, on an answer whose edge goes to end; or the
+ * stage the edge an answer takes goes to; or nothing, once each gate passes,
+ * for the move the hand-off says.
+ */
+function takeSuiteAnswers(
+  r: StagesRun,
+  stage: BlueprintStage,
+  handoff: HandoffEvent,
+  gated: NonNullable<Ending["gate"]>,
+): { gate?: NonNullable<Ending["gate"]>; done?: string; next?: string } {
+  const answered: string[] = [];
+  let gate: Ending["gate"] = gated;
+  while (gate !== undefined) {
+    const given = r.suiteAnswer?.(stage.name, gate.gate);
+    if (given === undefined) return { gate };
+    const at = new Date().toISOString();
+    const { prompt, answers } = gate;
+    appendEvents(r.run.dir, [
+      { kind: "gate", at, stage: stage.name, gate: gate.gate, prompt, answers },
+      { kind: "answer", at, stage: stage.name, gate: gate.gate, answer: given.answer, words: given.words, by: "suite" },
+    ]);
+    r.output.err(`hive: run ${r.run.id}: the gate ${gate.gate} of the stage ${stage.name} is answered ${given.answer}, ${given.words}`);
+    const taken = takenEdge(stage, { gate: gate.gate, answer: given.answer });
+    if (taken === END) {
+      return {
+        done: `the trial ends at the gate ${gate.gate} of the stage ${stage.name}, where its benchmark suite answered ${given.answer}, whose edge goes to end, and is judged on its work so far`,
+      };
+    }
+    if (taken !== null) return { next: taken };
+    answered.push(gate.gate);
+    gate = atGate(stage, handoff, answered);
+  }
+  return {};
 }
 
 /**

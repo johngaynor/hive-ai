@@ -7,8 +7,9 @@
 // stage, or the whole blueprint with each edge into a delivery stage sent to
 // end, so that no trial pushes or opens a pull request. It starts from the
 // commits its task pins (run.ts). At a gate the suite gives an answer for
-// under its `x-hive.answers`, the trial takes that answer, as hive answer
-// takes a human's, and goes on, and at any other gate it ends there.
+// under its `x-hive.answers`, the trial takes that answer itself, in its own
+// run, logged as the suite's, and goes on, and at any other gate it ends
+// there, so that no trial ever waits for a human.
 // Then the suite's correctness scorer, a judge as hive score's are, judges
 // its run against its task's success criteria, pass or fail. Trials run one
 // at a time, and each step is logged to the benchmark's result
@@ -18,7 +19,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { isDelivery } from "./blueprint.ts";
-import { takeAnswer } from "./commands/answer.ts";
 import { judge } from "./harness/judge.ts";
 import type { Verdict } from "./harness/judge.ts";
 import { claudeConfigDir } from "./harness/transcript.ts";
@@ -34,8 +34,8 @@ import type {
   ResolvedSuite,
   SuiteConfiguration,
 } from "./model.ts";
-import { endTrialAtGate, runModel, suiteAnswer } from "./run.ts";
-import type { RunFolder, RunOptions } from "./run.ts";
+import { runModel } from "./run.ts";
+import type { RunOptions } from "./run.ts";
 import { judgePrompt, runMaterial } from "./score.ts";
 import { appendBenchmarkEvent, makeBenchmark } from "./store/benchmarks.ts";
 import type { BenchmarkEvent } from "./store/benchmarks.ts";
@@ -223,36 +223,6 @@ export interface SuiteRun {
   each?: (event: BenchmarkEvent) => void;
 }
 
-/**
- * Answers each gate a trial's run waits at that the suite gives an answer
- * for, through takeAnswer, as hive answer takes a human's, with words that
- * name the suite, which carries the run on to its end or its next gate, until
- * it ends, stops, or waits at a gate the suite gives no answer for, where it
- * ends the run, as a trial that comes to such a gate ends. Once the benchmark
- * has been sent a stop signal, it answers no gate, and ends a run that waits
- * at one there. An answer refused is said, and the run ended at its gate.
- */
-async function answerGates(run: RunFolder, suite: ResolvedSuite, options: RunOptions, stopping: () => NodeJS.Signals | null): Promise<void> {
-  const { home, env, output } = options;
-  for (;;) {
-    const state = foldRun(run.id, readEvents(home, run.id));
-    if (state === null || state.end !== null || state.waiting === null) return;
-    const waiting = state.waiting;
-    const answer = stopping() === null ? suiteAnswer(suite.answers, waiting.stage, waiting.gate) : undefined;
-    if (answer === undefined) {
-      endTrialAtGate(run, waiting, output);
-      return;
-    }
-    const words = `given by the benchmark suite ${suite.slug}`;
-    const taken = await takeAnswer(home, run.id, waiting.gate, answer, words, undefined, env, output);
-    if (!taken.ok) {
-      for (const reason of taken.reasons) output.err(`hive: run ${run.id}: the suite's answer ${answer} was refused: ${reason}`);
-      endTrialAtGate(run, waiting, output);
-      return;
-    }
-  }
-}
-
 /** The signals that stop a benchmark once the trial or judge at work has ended. */
 const STOPPING: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
@@ -303,7 +273,7 @@ export async function runSuite(r: SuiteRun): Promise<{ id: string; dir: string }
         options.output.err(`hive: benchmark ${benchmark.id}: ${describeTrial(of.task, of.configuration)} starts`);
         const ran = await runModel(model.factory, r.tree, task.prompt, options, {
           pins: task.startingRepoRefs,
-          answers: suite.answers,
+          answers: { suite: suite.slug, gates: suite.answers },
           started: (run) => log({ kind: "trial", at: at(), ...of, run: run.id }),
           stopping: () => stopped,
         });
@@ -311,7 +281,6 @@ export async function runSuite(r: SuiteRun): Promise<{ id: string; dir: string }
           log({ kind: "notrun", at: at(), ...of, reason: ran.problems.join("; ") });
           continue;
         }
-        await answerGates(ran.run, suite, options, () => stopped);
         const id = ran.run.id;
         const events = readEvents(home, id);
         const state = foldRun(id, events);
