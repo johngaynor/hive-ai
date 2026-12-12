@@ -130,7 +130,9 @@ export interface RefusedEvent {
 /**
  * The run stopping at a gate once its stage has handed off, which only hive
  * run, hive resume and hive answer log, with nothing of the run left running.
- * It waits there until a human answers.
+ * It waits there until a human answers. A benchmark's trial logs it too, in
+ * hive benchmark, with what closes it in the same write: its suite's answer,
+ * or the trial's end, so that a trial never waits there.
  */
 export interface GateEvent {
   kind: "gate";
@@ -148,7 +150,9 @@ export interface GateEvent {
 /**
  * A human's answer to the gate the run waits at, which hive answer checked and
  * recorded, or, for what a human did on the forge, as merging a delivery
- * stage's pull requests, hive watch.
+ * stage's pull requests, hive watch; or, by `suite`, the answer a benchmark's
+ * trial took from its suite's `x-hive.answers`, in its own run, with no one
+ * asked.
  */
 export interface AnswerEvent {
   kind: "answer";
@@ -157,10 +161,17 @@ export interface AnswerEvent {
   gate: string;
   /** One of the gate's answers. */
   answer: string;
-  /** What the human said with it, or `""`; for one hive watch recorded, what the forge showed. */
+  /**
+   * What the human said with it, or `""`; for one hive watch recorded, what the
+   * forge showed; for a benchmark's trial, the suite that gave it.
+   */
   words: string;
-  /** `watch` when hive watch recorded it, from what the forge showed. Absent for one hive answer recorded. */
-  by?: "watch";
+  /**
+   * `watch` when hive watch recorded it, from what the forge showed, or
+   * `suite` when a benchmark's trial took it from its suite's answers, in its
+   * own run. Absent for one hive answer recorded.
+   */
+  by?: "watch" | "suite";
 }
 
 /** A pull request a delivery stage opened, or found open and brought up to date, for one repository. */
@@ -341,6 +352,14 @@ export function makeRun(home: string, now: Date = new Date()): { id: string; dir
 /** Adds an event to the end of a run's log. */
 export function appendEvent(dir: string, event: RunEvent): void {
   appendFileSync(logFile(dir), `${JSON.stringify(event)}\n`);
+}
+
+/**
+ * Appends the events to the run's log in one write, so that whoever reads the
+ * log finds all of them or none, as a gate and what closes it at once.
+ */
+export function appendEvents(dir: string, events: readonly RunEvent[]): void {
+  appendFileSync(logFile(dir), events.map((event) => `${JSON.stringify(event)}\n`).join(""));
 }
 
 export class UnknownRunError extends Error {}

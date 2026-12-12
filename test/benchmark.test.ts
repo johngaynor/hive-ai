@@ -364,18 +364,104 @@ for (const row of targets) {
   });
 }
 
+/** A gate, check, on review, which a row of endings gives the factory. */
+const REVIEW_GATE = `      gates:
+        check:
+          prompt: Is the review right?
+          outputs: agree or disagree
+          x-hive:
+            answers: [agree, disagree]
+`;
+
+/**
+ * A gate, ship, on review, whose answer approve takes an edge into the
+ * delivery stage, which a trial sends to end, as a row of endings gives the
+ * factory.
+ */
+const SHIP_GATE = `      gates:
+        ship:
+          prompt: Ship it?
+          outputs: approve or hold
+          x-hive:
+            answers: [approve, hold]
+      to:
+        - stage: deliver
+          when: It is approved to ship.
+          x-hive: { answer: { ship: approve } }
+`;
+
+/** What the run's log holds of the answer the suite footer gives plan's approval. */
+const APPROVED = { stage: "plan", gate: "approval", answer: "approve", words: "given by the benchmark suite footer", by: "suite" };
+
+/** Plan's hand-off that opens its gate, approval. */
+const PLANNED_RISKY = "stage: plan\nstatus: done\nnext: build\ngates: approval\nsummary: Planned a risky change.";
+
+/** The reason of the end of a trial that ends at plan's approval. */
+const ENDS_AT_APPROVAL = "the trial ends at the gate approval of the stage plan, as a benchmark's trial does, and is judged on its work so far";
+
 const endings: {
   name: string;
+  /** The factory, when it is not SDLC_FACTORY. */
+  factory?: string;
+  /** The suite's lines between its target and its tasks. */
+  more?: string;
   blocks: string[];
   /** The run's end's reason. */
   end: string;
   /** The stages the run entered. */
   entered: string[];
+  /** What the run's log holds of each answer, but its time. */
+  answers?: Record<string, unknown>[];
+  /** A session the trial ran, by its call, and what its message tells it of the suite's answers. */
+  told?: { call: number; says: string };
+  /** The call whose session interrupts hive before it hands off, as a human's Ctrl-C would, which stops the benchmark. */
+  interrupt?: number;
 }[] = [
   {
     name: "a trial that comes to plan's gate ends there, as done",
-    blocks: ["stage: plan\nstatus: done\nnext: build\ngates: approval\nsummary: Planned a risky change."],
-    end: "the trial ends at the gate approval of the stage plan, as a benchmark's trial does, and is judged on its work so far",
+    blocks: [PLANNED_RISKY],
+    end: ENDS_AT_APPROVAL,
+    entered: ["plan"],
+  },
+  {
+    name: "a trial whose suite answers plan's approval approve goes on through build and review, and ends before the delivery stage",
+    more: "x-hive: { answers: { plan: { approval: approve } } }\n",
+    blocks: [PLANNED_RISKY, "stage: build\nstatus: done\nnext: review\nsummary: Built it.", "stage: review\nstatus: done\nnext: end\nsummary: It passes."],
+    end: "the session handed off done",
+    entered: ["plan", "build", "review"],
+    answers: [APPROVED],
+    told: {
+      call: 2,
+      says: "The gate approval of the stage plan was answered approve, given by the benchmark suite footer, which took the run to this stage.",
+    },
+  },
+  {
+    name: "a trial whose suite answers review's gate with an answer whose edge goes into the delivery stage ends there, as done",
+    factory: SDLC_FACTORY.replace("      prompt: Review the change.\n      to:\n", `      prompt: Review the change.\n${SHIP_GATE}`),
+    more: "x-hive: { answers: { plan: { approval: approve }, review: { ship: approve } } }\n",
+    blocks: [PLANNED_RISKY, "stage: build\nstatus: done\nnext: review\nsummary: Built it.", "stage: review\nstatus: done\nnext: end\nsummary: It passes."],
+    end: "the trial ends at the gate ship of the stage review, where its benchmark suite answered approve, whose edge goes to end, and is judged on its work so far",
+    entered: ["plan", "build", "review"],
+    answers: [APPROVED, { ...APPROVED, stage: "review", gate: "ship" }],
+  },
+  {
+    name: "a trial interrupted in review's session takes no answer of its suite's, and ends at review's gate",
+    factory: SDLC_FACTORY.replace(
+      "      prompt: Review the change.\n      to:\n",
+      `      prompt: Review the change.\n${SHIP_GATE}        - stage: build\n          when: It is held.\n          x-hive: { answer: { ship: hold } }\n`,
+    ),
+    more: "x-hive: { answers: { review: { ship: hold } } }\n",
+    blocks: ["stage: plan\nstatus: done\nnext: build\ngates: none\nsummary: Planned it.", "stage: build\nstatus: done\nnext: review\nsummary: Built it.", "stage: review\nstatus: done\nnext: end\nsummary: It passes."],
+    interrupt: 3,
+    end: "the trial ends at the gate ship of the stage review, as a benchmark's trial does, and is judged on its work so far",
+    entered: ["plan", "build", "review"],
+  },
+  {
+    name: "a trial whose suite answers only review's gate still ends at plan's gate",
+    factory: SDLC_FACTORY.replace("      prompt: Review the change.\n", `      prompt: Review the change.\n${REVIEW_GATE}`),
+    more: "x-hive: { answers: { review: { check: agree } } }\n",
+    blocks: [PLANNED_RISKY],
+    end: ENDS_AT_APPROVAL,
     entered: ["plan"],
   },
   {
@@ -392,12 +478,19 @@ const endings: {
 
 for (const row of endings) {
   test(`hive benchmark: ${row.name}, and is judged on its work so far`, (t) => {
-    const s = setup(t, { "factory.yaml": SDLC_FACTORY, "benchmarks/footer/suite.yaml": suite("scopeMode: task", "", ["footer"]) });
+    const s = setup(t, {
+      "factory.yaml": row.factory ?? SDLC_FACTORY,
+      "benchmarks/footer/suite.yaml": suite("scopeMode: task", row.more ?? "", ["footer"]),
+    });
     writeTask(s, "footer", task([`johngaynor/hive-ai@${s.first}`]));
     const originBefore = refs(s.clone.origin);
+    if (row.interrupt !== undefined) s.env[`FAKE_CLAUDE_${row.interrupt}_INTERRUPT`] = "1";
 
     const run = benchmark(s, [{ blocks: row.blocks, judge: reply("fail") }]);
     assert.equal(run.code, 0, run.stderr);
+    // The judge's is the one call after the trial's sessions, so no session started after an interrupt.
+    assert.equal(calls(s), row.blocks.length + 1);
+    assert.deepEqual(result(s).at(-1)!.stopped, row.interrupt === undefined ? null : "SIGINT");
 
     const [id] = trialRuns(s);
     const logged = runEvents(s, id!);
@@ -405,6 +498,17 @@ for (const row of endings) {
       logged.filter((event) => event.kind === "stage").map((event) => event.stage),
       row.entered,
     );
+    assert.deepEqual(
+      logged.filter((event) => event.kind === "answer").map(({ at: _, ...answer }) => answer),
+      (row.answers ?? []).map((answer) => ({ kind: "answer", ...answer })),
+    );
+    // The trial took the suite's answers in its own run, so no one was asked to answer a gate, nor told a human did.
+    assert.doesNotMatch(run.stderr, /hive answer|waits at the gate/);
+    if (row.told !== undefined) {
+      const message = argv(s, row.told.call).join("\n");
+      assert.ok(message.includes(row.told.says), message);
+      assert.doesNotMatch(message, /The human/);
+    }
     const end = logged.at(-1)!;
     assert.equal(end.kind, "end");
     assert.equal(end.outcome, "done");

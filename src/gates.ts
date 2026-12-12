@@ -16,6 +16,10 @@
 // An answer is checked against the run's state, folded from its log, before
 // anything is recorded, as a hand-off is: a session never answers a gate.
 //
+// A benchmark's trial answers a gate its suite gives an answer for itself, in
+// its own run (blueprint.ts), logged by `suite`, with no one asked; it never
+// comes here.
+//
 // A delivery stage's gate is answered merged or closed only by hive watch,
 // from what a human did on GitHub: hive answer refuses both. merged's edge to
 // end ends the run done, rather than failed, since the work was taken; closed's
@@ -73,9 +77,14 @@ export function takenEdge(stage: BlueprintStage, answer: Pick<AnswerEvent, "gate
 /**
  * Why the run ends on an answer whose edge goes to `end`, which its end logs:
  * the gate, its stage, the answer, and what the human said with it, in the
- * words answerPart gives a stage the run enters on an answer.
+ * words answerPart gives a stage the run enters on an answer; or, for a
+ * benchmark's trial on its suite's answer, by `suite`, that the trial ends
+ * there, judged on its work so far.
  */
 export function answerEndReason(answer: AnswerEvent): string {
+  if (answer.by === "suite") {
+    return `the trial ends at the gate ${answer.gate} of the stage ${answer.stage}, where its benchmark suite answered ${answer.answer}, whose edge goes to end, and is judged on its work so far`;
+  }
   const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
   return `the human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which takes the run to end. ${said}`;
 }

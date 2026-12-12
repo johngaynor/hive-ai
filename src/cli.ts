@@ -428,9 +428,12 @@ Each repository a task pins is a detached worktree at the commit it pins,
 which is looked for in the clone set with hive repo set, and otherwise
 fetched from the clone's origin by its SHA, with nothing that can ask. Every
 other repository a run prepares is detached where a run's branch would start,
-so that a trial makes no branch. A trial that comes to a gate ends there, as
-done, with a reason that names the gate, so that hive waiting does not list
-it, and is judged on its work so far.
+so that a trial makes no branch. At a gate the suite answers under its
+x-hive answers, as { <stage>: { <gate>: <answer> } }, a trial takes that
+answer itself, logged as the suite's, and goes on, with no one asked, or
+ends there, as done, when its edge goes to end. A trial that comes to
+any other gate ends there, as done, with a reason that names the gate, so
+that hive waiting does not list it, and is judged on its work so far.
 
 Then the suite's correctness scorer judges each trial's run, from what it did,
 the transcripts of its sessions and the change it made, as hive score judges

@@ -21,8 +21,10 @@
 //
 // A benchmark's trial (benchmark.ts) is run the same way, from a model derived
 // for it, with no delivery stage, from the commits its task pins: each
-// worktree is made detached, so that it makes no branch, and a trial that
-// comes to a gate ends there, as done, rather than waiting for an answer.
+// worktree is made detached, so that it makes no branch. A trial takes the
+// answer its suite gives a gate itself, in its own run (blueprint.ts), and
+// one that comes to any other gate ends there, as done, rather than waiting
+// for an answer, so that no trial is ever left waiting at a gate.
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -38,7 +40,7 @@ import { readTree } from "./loader/read.ts";
 import { DEFAULT_HARNESS, resolve } from "./loader/resolve.ts";
 import type { RepoPin, Repository, ResolvedFactory } from "./model.ts";
 import { addWorktree, originUrl, pinnedCommit, startPoint } from "./runner/worktree.ts";
-import { appendEvent, foldRun, makeRun, readEvents } from "./store/log.ts";
+import { appendEvent, appendEvents, foldRun, makeRun, readEvents } from "./store/log.ts";
 import type { HandoffEvent, Pull, RunRepository } from "./store/log.ts";
 
 export interface RunOptions {
@@ -95,10 +97,18 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
  * its task pins, each repository's worktree made detached at its pin, and
  * every other one detached where a run's would start, so that a trial makes
  * no branch. A pinned repository the model does not prepare is prepared too.
- * A trial that comes to a gate ends there, as done, judged on its work so far.
+ * A trial takes the answer its suite gives a gate itself, and goes on, and
+ * one that comes to any other gate ends there, as done, judged on its work so
+ * far.
  */
 export interface Trial {
   pins: RepoPin[];
+  /**
+   * The answers the trial's suite gives the blueprint's gates, by stage and
+   * then by gate, as its `x-hive.answers` gives them, with the suite's slug,
+   * which the words of each answer name.
+   */
+  answers?: { suite: string; gates: Record<string, Record<string, string>> };
   /** Called once the trial's run is made, and its start logged, before anything of it runs. */
   started?: (run: RunFolder) => void;
   /**
@@ -283,6 +293,7 @@ export async function runModel(
         spec: (worker) => workerSpec(factory, worker, run, home, hive),
         env,
         output,
+        suiteAnswer: trial === undefined ? undefined : (stage, gate) => trialAnswer(trial, stage, gate),
       });
     } else {
       output.err(`hive: run ${run.id}: the foreman ${foreman.name} is at work in ${spec.cwd}`);
@@ -294,6 +305,21 @@ export async function runModel(
   }
   if (trial !== undefined && ending.gate !== undefined) return { started: true, run, code: endAtGate(run, ending.gate, output) };
   return { started: true, run, code: finishRun(run, ending, output) };
+}
+
+/**
+ * The answer the trial's suite gives the gate `gate` of the stage `stage`,
+ * with words that name the suite, or `undefined` when it gives none, or once
+ * the benchmark has been sent a stop signal. Only the
+ * answers' own keys are read, so that a stage or gate named as a key every
+ * object has, such as `constructor`, has no answer from them.
+ */
+function trialAnswer(trial: Trial, stage: string, gate: string): { answer: string; words: string } | undefined {
+  // Once the benchmark has been sent a stop signal, its suite answers no gate, so that no session starts after it.
+  if (trial.answers === undefined || (trial.stopping?.() ?? null) !== null) return undefined;
+  const { suite, gates } = trial.answers;
+  if (!Object.hasOwn(gates, stage) || !Object.hasOwn(gates[stage]!, gate)) return undefined;
+  return { answer: gates[stage]![gate]!, words: `given by the benchmark suite ${suite}` };
 }
 
 /**
@@ -319,14 +345,18 @@ function trialRepositories(factory: ResolvedFactory, pins: RepoPin[]): Repositor
 }
 
 /**
- * Ends a trial's run at the gate its stage opened: logs the gate, then the
- * run's end, as done, with a reason that names the gate, so that no one is
- * asked to answer it, and says so. Gives hive's exit code for done, 0.
+ * Ends a trial's run at the gate its stage opened: logs the gate and the
+ * run's end, as done, with a reason that names the gate, in one write, so
+ * that the run is never seen waiting there and no one is asked to answer it,
+ * and says so. Gives hive's exit code for done, 0.
  */
 function endAtGate(run: RunFolder, gate: NonNullable<Ending["gate"]>, output: Output): number {
-  appendEvent(run.dir, { kind: "gate", at: at(), stage: gate.stage, gate: gate.gate, prompt: gate.prompt, answers: gate.answers });
   const reason = `the trial ends at the gate ${gate.gate} of the stage ${gate.stage}, as a benchmark's trial does, and is judged on its work so far`;
-  appendEvent(run.dir, { kind: "end", at: at(), outcome: "done", reason, exitCode: null, signal: null });
+  const now = at();
+  appendEvents(run.dir, [
+    { kind: "gate", at: now, stage: gate.stage, gate: gate.gate, prompt: gate.prompt, answers: gate.answers },
+    { kind: "end", at: now, outcome: "done", reason, exitCode: null, signal: null },
+  ]);
   output.err(`hive: run ${run.id} done: ${reason}`);
   return 0;
 }

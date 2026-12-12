@@ -6,7 +6,10 @@
 // worker it names, and only what the suite benchmarks, a worker alone, one
 // stage, or the whole blueprint with each edge into a delivery stage sent to
 // end, so that no trial pushes or opens a pull request. It starts from the
-// commits its task pins (run.ts), and a trial that comes to a gate ends there.
+// commits its task pins (run.ts). At a gate the suite gives an answer for
+// under its `x-hive.answers`, the trial takes that answer itself, in its own
+// run, logged as the suite's, and goes on, and at any other gate it ends
+// there, so that no trial ever waits for a human.
 // Then the suite's correctness scorer, a judge as hive score's are, judges
 // its run against its task's success criteria, pass or fail. Trials run one
 // at a time, and each step is logged to the benchmark's result
@@ -121,7 +124,8 @@ export function correctnessScorer(factory: ResolvedFactory, suite: ResolvedSuite
     "pins, which has ended. Judge whether its work meets the task's success criteria, from what run.md says the run did,",
     "the transcripts of its sessions, and above all the patches of the change it made in each repository.",
     "",
-    "A trial ends at the first gate it comes to, and never puts its work up, so judge the work it did by then, as it is.",
+    "A trial ends at the first gate it comes to that its suite gives no answer for, and never puts its work up, so judge the",
+    "work it did by then, as it is.",
     "",
     `## The task: ${task.title}`,
     "",
@@ -269,6 +273,7 @@ export async function runSuite(r: SuiteRun): Promise<{ id: string; dir: string }
         options.output.err(`hive: benchmark ${benchmark.id}: ${describeTrial(of.task, of.configuration)} starts`);
         const ran = await runModel(model.factory, r.tree, task.prompt, options, {
           pins: task.startingRepoRefs,
+          answers: { suite: suite.slug, gates: suite.answers },
           started: (run) => log({ kind: "trial", at: at(), ...of, run: run.id }),
           stopping: () => stopped,
         });

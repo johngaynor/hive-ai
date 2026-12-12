@@ -365,30 +365,38 @@ function checkRules(tree: Tree): TreeError[] {
   // The stages a scorer or a suite may name, `null` when there is no
   // blueprint, or `undefined` when factory.yaml or its blueprint could not be
   // read, which says nothing either way.
+  // Each stage's gates, by its name, for the answers a suite gives them, by the same rule.
   let stages: ReadonlySet<string> | null | undefined;
-  if (factory && factory.blueprint === undefined) stages = null;
-  else if (factory && isRecord(factory.blueprint)) stages = stageNamesOf(factory.blueprint);
+  let gates: ReadonlyMap<string, Record<string, unknown>> | null | undefined;
+  if (factory && factory.blueprint === undefined) stages = gates = null;
+  else if (factory && isRecord(factory.blueprint)) {
+    gates = stageGatesOf(factory.blueprint);
+    stages = new Set(gates.keys());
+  }
   checkAutomations(tree.root, tree.automations, factory, workerNames, stages, errors);
   checkWebhooks(tree.webhooks, errors);
   if (factory) checkRunner(tree.root, FACTORY, ["scorerDefaults", "runner"], recordAt(factory, "scorerDefaults")?.runner, errors);
   checkScorers(tree.root, tree.scorers, workerNames, stages, errors);
-  checkSuites(tree.root, tree.benchmarks, workerNames, stages, errors);
+  checkSuites(tree.root, tree.benchmarks, workerNames, stages, gates, errors);
   return errors;
 }
 
-/** Every stage's name in a blueprint, in nested scopes too, which are each used once in it. */
-function stageNamesOf(blueprint: Record<string, unknown>): Set<string> {
-  const names = new Set<string>();
+/**
+ * Every stage's gates in a blueprint, by the stage's name, in nested scopes
+ * too, whose names are each used once in it: `{}` for a stage with none.
+ */
+function stageGatesOf(blueprint: Record<string, unknown>): Map<string, Record<string, unknown>> {
+  const gates = new Map<string, Record<string, unknown>>();
   const scopes = [blueprint.stages];
   while (scopes.length > 0) {
     const stages = scopes.pop();
     if (!isRecord(stages)) continue;
     for (const [name, stage] of Object.entries(stages)) {
-      names.add(name);
+      if (!gates.has(name)) gates.set(name, isRecord(stage) && isRecord(stage.gates) ? stage.gates : {});
       if (isRecord(stage)) scopes.push(stage.stages);
     }
   }
-  return names;
+  return gates;
 }
 
 /**
@@ -585,13 +593,16 @@ function checkLabels(file: string, frontmatter: Record<string, unknown>, errors:
  * §5.8: each suite's name is used by no other suite; the worker or stage it
  * benchmarks exists, and a stage needs a blueprint; each task it lists has
  * its file in tasks/, and each file there is listed; and its configurations'
- * names are each used once, and each worker they override exists.
+ * names are each used once, and each worker they override exists. Hive's
+ * own `x-hive` on it gives the answers its trials take at the blueprint's
+ * gates (checkSuiteHive).
  */
 function checkSuites(
   root: string,
   suites: readonly SuiteFile[],
   workerNames: ReadonlySet<string>,
   stages: ReadonlySet<string> | null | undefined,
+  gates: ReadonlyMap<string, Record<string, unknown>> | null | undefined,
   errors: TreeError[],
 ): void {
   const named = new Map<string, string>();
@@ -602,6 +613,7 @@ function checkSuites(
     checkDuplicateName(file, data.name, named, "suite", errors);
     checkTarget(file, ["worker"], "worker", data.worker, workerNames, stages, errors);
     checkTarget(file, ["stage"], "stage", data.stage, workerNames, stages, errors);
+    checkSuiteHive(data["x-hive"], gates, (at, message) => errors.push({ file, field: formatField(["x-hive", ...at]), message }));
 
     // A tasks that is not a list has its error from the schema, and the files are not checked against it.
     if (data.tasks === undefined || Array.isArray(data.tasks)) {
@@ -650,6 +662,63 @@ function checkSuites(
       for (const [k, override] of configuration.workers.entries()) {
         if (!isRecord(override)) continue;
         checkTarget(file, ["configurations", i, "workers", k, "worker"], "worker", override.worker, workerNames, stages, errors);
+      }
+    }
+  }
+}
+
+/** The keys hive reads under `x-hive` on a suite. */
+const SUITE_KEYS = ["answers"];
+
+/**
+ * Hive's own keys on a suite: a mapping with only `answers`, the answers its
+ * trials give the blueprint's gates, as `{ <stage>: { <gate>: <answer> } }`.
+ * Each stage is one of the blueprint's, each gate one of its gates, and each
+ * answer one the gate lists. `gates` is each stage's gates, `null` when there
+ * is no blueprint, or `undefined` when it could not be read, and then the
+ * answers are not checked against it. A key hive does not read is an error,
+ * as on a stage.
+ */
+function checkSuiteHive(
+  hive: unknown,
+  gates: ReadonlyMap<string, Record<string, unknown>> | null | undefined,
+  add: (at: (string | number)[], message: string) => void,
+): void {
+  if (hive === undefined) return;
+  if (!isRecord(hive)) {
+    add([], "must be a mapping, such as { answers: { plan: { approval: approve } } }");
+    return;
+  }
+  for (const [key, value] of Object.entries(hive)) {
+    if (!SUITE_KEYS.includes(key)) {
+      add([key], `is not a key hive reads on a suite; a suite's x-hive takes ${SUITE_KEYS.join(", ")}`);
+      continue;
+    }
+    if (!isRecord(value)) {
+      add([key], "must be a mapping of each stage to the answers its gates take, such as { plan: { approval: approve } }");
+      continue;
+    }
+    if (gates === null) {
+      add([key], "answers a blueprint's gates, and factory.yaml has no blueprint");
+      continue;
+    }
+    for (const [stage, answers] of Object.entries(value)) {
+      if (!isRecord(answers)) {
+        add([key, stage], "must be a mapping of the stage's gates to the answer each takes, such as { approval: approve }");
+        continue;
+      }
+      const stageGates = gates?.get(stage);
+      if (gates !== undefined && stageGates === undefined) {
+        add([key, stage], `there is no stage named ${stage} in the blueprint`);
+        continue;
+      }
+      for (const [gate, answer] of Object.entries(answers)) {
+        if (typeof answer !== "string") {
+          add([key, stage, gate], "must be one of the answers the gate lists under x-hive: answers");
+          continue;
+        }
+        const problem = stageGates === undefined ? null : gateAnswerProblem(stage, stageGates, gate, answer);
+        if (problem !== null) add([key, stage, gate], problem);
       }
     }
   }
@@ -1119,14 +1188,24 @@ function edgeAnswerProblem(value: unknown, from: { name: string; gates: Record<s
     return "must name one gate of the stage and one of its answers, such as { approve: changes }";
   }
   const [gate, answer] = entries[0]! as [string, string];
-  const gates = Object.keys(from.gates);
-  if (!gates.includes(gate)) {
-    return `${gate} is not a gate of the stage ${from.name}, ${gates.length === 0 ? "which has no gates" : `whose gates are ${gates.join(", ")}`}`;
+  return gateAnswerProblem(from.name, from.gates, gate, answer, "takes an edge");
+}
+
+/**
+ * What is wrong with the answer `answer` to the gate `gate` of the stage
+ * `stage`, whose gates are `gates`, or `null` when nothing is: the gate is
+ * one of them, and lists the answer under its `x-hive.answers`. `does` says
+ * what the answer would do, for a gate that lists none.
+ */
+function gateAnswerProblem(stage: string, gates: Record<string, unknown>, gate: string, answer: string, does = "is given"): string | null {
+  const names = Object.keys(gates);
+  if (!Object.hasOwn(gates, gate)) {
+    return `${gate} is not a gate of the stage ${stage}, ${names.length === 0 ? "which has no gates" : `whose gates are ${names.join(", ")}`}`;
   }
-  const raw = from.gates[gate];
+  const raw = gates[gate];
   const hive = isRecord(raw) ? raw["x-hive"] : undefined;
   const answers = isRecord(hive) && Array.isArray(hive.answers) ? hive.answers.filter((a): a is string => typeof a === "string") : [];
-  if (answers.length === 0) return `the gate ${gate} lists no answers under x-hive: answers, so no answer to it takes an edge`;
+  if (answers.length === 0) return `the gate ${gate} lists no answers under x-hive: answers, so no answer to it ${does}`;
   if (!answers.includes(answer)) return `the gate ${gate} takes ${orList(answers)}, not ${answer}`;
   return null;
 }

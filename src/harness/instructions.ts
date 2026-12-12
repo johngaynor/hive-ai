@@ -12,7 +12,8 @@
 // inputs, the ask and what the run's stages have handed off. When the run
 // comes back to the foreman, its session is told first what those children
 // handed off. A stage the run enters on a human's answers to gates is told
-// each answer and what the human said, whoever runs it.
+// each answer and what the human said, whoever runs it, and on a benchmark's
+// trial's suite's answers, each answer and the suite that gave it.
 
 import { NO_GATES, answerOnlyEdges, declaresOutputs, stageTargets, whenGates } from "../handoff.ts";
 import type { BlueprintStage } from "../model.ts";
@@ -171,18 +172,22 @@ Give these lines, each once, and no others.`;
 }
 
 /**
- * What a stage the run entered on a human's answers to gates is told: for
- * each answer, in turn, the gate, its stage, the answer, and what the human
- * said with it. Each passed its gate, but the last, which took the run to
- * this stage.
+ * What a stage the run entered on answers to gates is told: for each answer,
+ * in turn, the gate, its stage, the answer, and what the human said with it,
+ * or, for one a benchmark's trial took from its suite, the suite that gave it.
+ * Each passed its gate, but the last, which took the run to this stage.
  */
 export function answerPart(answers: readonly AnswerEvent[]): string {
   const lines = answers.map((answer, i) => {
-    const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
     const what = i === answers.length - 1 ? "took the run to this stage" : "passed it";
+    if (answer.by === "suite") {
+      return `The gate ${answer.gate} of the stage ${answer.stage} was answered ${answer.answer}, ${answer.words}, which ${what}.`;
+    }
+    const said = answer.words === "" ? "They said nothing more." : `They said: ${answer.words}`;
     return `The human answered the gate ${answer.gate} of the stage ${answer.stage}: ${answer.answer}, which ${what}. ${said}`;
   });
-  return `## The human's ${answers.length === 1 ? "answer" : "answers"}\n\n${lines.join("\n")}`;
+  const whose = answers.some((answer) => answer.by === "suite") ? "The" : "The human's";
+  return `## ${whose} ${answers.length === 1 ? "answer" : "answers"}\n\n${lines.join("\n")}`;
 }
 
 /** The ask, as the first message a session gets in a run gives it. */

@@ -4,6 +4,11 @@ description: >-
   compare the foreman on two models.
 # The whole run is benchmarked, from define to deliver.
 scopeMode: task
+# Hive's own: each trial approves the Plan at plan's gate, and goes on to build.
+x-hive:
+  answers:
+    plan:
+      approval: approve
 configurations:
   - name: sonnet
     workers:

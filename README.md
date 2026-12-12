@@ -36,7 +36,7 @@ against the OFS v0.1 schemas, which are pinned in `schemas/ofs-0.1/`, and the
 spec's cross-file rules, such as that exactly one worker is the foreman, and
 that every stage of a blueprint can reach `end`, and hive's own `x-hive` keys
 on a blueprint and its stages, as [below](#run-a-blueprint-of-several-stages)
-says. It prints each error as `<file>: <field>: <message>` and exits 1, or
+says, and on a suite, as [Run a benchmark](#run-a-benchmark) says. It prints each error as `<file>: <field>: <message>` and exits 1, or
 says the tree is valid and exits 0. Runners, in `runners/`, are not checked
 yet: it says so when a tree has them.
 
@@ -399,7 +399,8 @@ after the stage handed off, before its gate was logged, it puts at the gate,
 as `hive run` would have, and exits 3; and one whose answer is logged but
 which did not go on, as when `hive answer` was killed, it carries on from the
 answer, or, where the answer's edge goes to `end`, ends the run failed, as
-[Wait at a gate](#wait-at-a-gate) says.
+[Wait at a gate](#wait-at-a-gate) says, but a benchmark's trial done, on its
+suite's answer, as [Run a benchmark](#run-a-benchmark) says.
 
 It refuses, says why, logs nothing and exits 1, for a run that does not
 exist, that has ended, that has no blueprint, that waits at a gate, which
@@ -579,8 +580,9 @@ stage's work down outright, as well as send it back or let it go on:
 On that answer, `hive answer` records it, with the words, then ends the run
 there, as failed. It enters no other stage, starts no session and asks none
 of the stage's other gates. The spec gives `end` no outcome, and a human who
-turns a stage's work down has said no to the run, so a run ended on an answer
-always ends failed. `hive answer` says so, naming the gate, the answer and
+turns a stage's work down has said no to the run, so a run ended on a human's
+answer always ends failed. A benchmark's trial ended on its suite's answer
+ends done, as [Run a benchmark](#run-a-benchmark) says. `hive answer` says so, naming the gate, the answer and
 the words, and exits 1, as for any run that ends failed:
 
 ```
@@ -599,7 +601,9 @@ same reason:
 The run has ended, so `hive waiting` no longer lists it, and `hive answer`
 and `hive resume` refuse it, as any run that has ended. When the answer is
 logged but the end is not, as when `hive answer` was killed, `hive resume`
-ends the run the same way, starts no session, and exits 1.
+ends the run the same way, starts no session, and exits 1; but a benchmark's
+trial killed after its suite's answer to `end` was logged it ends done, with
+the trial's reason, and exits 0.
 
 `hive waiting` lists each run that waits at a gate, oldest first, by when its
 gate was logged, so that a human can see what waits on them without knowing
@@ -998,6 +1002,7 @@ worker, the foreman or a child run's, and its id, each hand-off with its status 
 a stage, the stage, the next stage, the gates it named and the outputs, a refused hand-off with
 its reasons, a stop, with its signal and stage, a gate, with what it asks
 and the answers it takes, an answer, with the gate and what the human said,
+or for a benchmark's trial, the suite that gave it,
 each `hive resume`, `hive answer` or `hive watch` that picked the run up, with its pid, a
 delivery stage's pull requests, what `hive watch` saw of them on GitHub, as
 a `seen` line with each one's link, state, head and checks, an answer `hive
@@ -1111,11 +1116,37 @@ does not declare needs a clone set all the same. Every other repository a run
 prepares starts where a run's branch would, at origin's default branch or
 else the clone's HEAD, but detached, so that a trial makes no branch.
 
-A trial that comes to a gate ends there: hive logs the gate, then the run's
-end, as done, with a reason that names the gate, so that `hive waiting` does
-not list it and no one is asked to answer it. It is judged on its work so
-far. So a trial of `examples/sdlc`'s `footer` suite stops at plan's
-approval, and never builds.
+A suite can answer the blueprint's gates for its trials, under hive's own
+`x-hive` key, which OFS leaves to the runtime: `answers` maps a stage to a
+mapping of each of its gates to the answer its trials give it, one the gate
+lists under its `x-hive.answers`:
+
+```yaml
+x-hive:
+  answers:
+    plan:
+      approval: approve
+```
+
+A trial that comes to a gate its suite answers takes that answer itself, in
+its own run, so that it never waits there and no one is asked: hive logs the
+gate and the answer, with `by: "suite"` and the words `given by the benchmark
+suite <slug>`, and goes on, as on a human's answer, to the edge the answer
+takes, or to the next gate, or on to the stage its hand-off named. The stage
+it enters is told the suite gave the answer, not a human. An answer whose
+edge goes back, such as `changes` to plan, is taken as written, and the
+stage's `maxEntries` ends the loop. An answer whose edge goes to `end`, as
+one into a delivery stage does in a trial, ends the trial there, as done,
+judged on its work so far. `hive validate` reports an answer to a stage the blueprint doesn't
+have, to a gate the stage doesn't have, or that the gate doesn't list, and
+answers in a tree with no blueprint.
+
+A trial that comes to any other gate ends there: hive logs the gate, then the
+run's end, as done, with a reason that names the gate, so that `hive waiting`
+does not list it and no one is asked to answer it. It is judged on its work
+so far. So a trial of `examples/sdlc`'s `footer` suite, which answers plan's
+approval `approve`, goes on through build and review, and ends where review
+would go to deliver.
 
 Then the suite's correctness scorer judges the trial's run as `hive score`
 judges a whole run, from `run.md`, the transcripts of its sessions and the
@@ -1154,8 +1185,10 @@ Benchmark 20261212T055230Z-c3d4 of Footer, kept in /Users/me/.hive/benchmarks/20
 
 An interrupt, a terminate or a hangup is passed on to the session at work,
 as `hive run` passes it, and stops the benchmark once that trial has ended,
-with the trials after it not run. A benchmark that was stopped or killed is
-not picked up again.
+with the trials after it not run. Once it has been sent one, a trial takes no
+answer of its suite's, which would start another session, and ends at the
+gate instead, judged on its work so far. A benchmark that was stopped or
+killed is not picked up again.
 
 It refuses, says why, and runs nothing, for a tree that is not valid, and a
 suite the tree does not declare, naming those it does. It exits 0 when every

@@ -572,6 +572,7 @@ startingRepoRefs:
           ],
         },
       ],
+      answers: {},
     },
   } satisfies ResolvedFactory["benchmarks"]);
 });
