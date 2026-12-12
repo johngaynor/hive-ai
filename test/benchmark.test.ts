@@ -777,3 +777,155 @@ for (const row of refusals) {
     assert.equal(existsSync(path.join(s.home, "benchmarks")), false);
   });
 }
+
+/** The id of the result a run of hive benchmark kept, from its last line. */
+function keptId(run: Run): string {
+  const id = /^Benchmark (\S+) of /m.exec(run.stdout)?.[1];
+  assert.ok(id !== undefined, run.stdout);
+  return id;
+}
+
+test("hive compare puts two results of a suite side by side, task by task, with each one's pass rate", (t) => {
+  const s = setup(t, {
+    "factory.yaml": FACTORY,
+    "benchmarks/footer/suite.yaml": suite("worker: foreman", CONFIGURATIONS, ["footer"]),
+  });
+  writeTask(s, "footer", task([`johngaynor/hive-ai@${s.first}`]));
+  const done = "status: done\nsummary: Added the footer.";
+
+  // The tree at its first commit: the task passes under both configurations.
+  const before = commitTree(s);
+  const first = benchmark(s, [{ blocks: [done], judge: reply("pass") }, { blocks: [done], judge: reply("pass") }]);
+  assert.equal(first.code, 0, first.stderr);
+
+  // The tree at a second commit, with the large configuration dropped, then edited past it: the task fails.
+  writeFileSync(path.join(s.tree, "benchmarks", "footer", "suite.yaml"), suite("worker: foreman", CONFIGURATIONS.split("  - name: large")[0]!, ["footer"]));
+  git(s.tree, "-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+    "-c", "core.hooksPath=/dev/null", "commit", "-q", "-am", "only the small configuration");
+  const after = git(s.tree, "rev-parse", "HEAD");
+  writeFileSync(path.join(s.tree, "factory.yaml"), `${FACTORY}# Edited.\n`);
+  const again = { ...s, env: { ...s.env, FAKE_CLAUDE_RECORD: tempDir(t) } };
+  const second = benchmark(again, [{ blocks: [done], judge: reply("fail") }]);
+  assert.equal(second.code, 0, second.stderr);
+
+  const a = keptId(first);
+  const b = keptId(second);
+  const run = runCli(["compare", a, b], { env: s.env });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(run.stderr, "");
+  assert.equal(
+    run.stdout,
+    [
+      "Two results of the suite Footer, side by side:",
+      `  first   ${a}  of the tree at ${before}, unchanged since`,
+      `  second  ${b}  of the tree at ${after}, with changes since`,
+      "",
+      "  trial                        first  second",
+      "  the task footer under small  pass   fail",
+      "  the task footer under large  pass   -",
+      "",
+      "  first   2/2 passed",
+      "  second  0/1 passed",
+      "",
+    ].join("\n"),
+  );
+});
+
+/** Writes a result's log by hand into the home's benchmarks/, as hive benchmark would keep it. */
+function writeResult(home: string, id: string, events: Record<string, unknown>[]): void {
+  const dir = path.join(home, "benchmarks", id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "log.jsonl"), events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+}
+
+const AT = "2026-12-12T10:00:00.000Z";
+
+/** A result's start, of the suite named `name`, with the tasks given and no configurations, in no git clone. */
+function startOf(name: string, tasks: string[]): Record<string, unknown> {
+  return { kind: "start", at: AT, suite: { slug: "footer", name }, tree: "/tree", commit: null, changed: null, tasks, configurations: [] };
+}
+
+test("hive compare names how each trial ended, or that it never did, and counts only a pass as passed", (t) => {
+  const home = tempHome(t);
+  const a = "20261212T100000Z-aaaa";
+  const b = "20261212T110000Z-bbbb";
+  const tasks = ["passed", "failed", "skipped", "unjudged", "stopped"];
+  writeResult(home, a, [
+    startOf("Footer", tasks),
+    { kind: "trial", at: AT, task: "passed", configuration: null, run: "r1" },
+    { kind: "verdict", at: AT, task: "passed", configuration: null, run: "r1", verdict: "pass", reason: "" },
+    { kind: "trial", at: AT, task: "failed", configuration: null, run: "r2" },
+    { kind: "verdict", at: AT, task: "failed", configuration: null, run: "r2", verdict: "fail", reason: "" },
+    { kind: "notrun", at: AT, task: "skipped", configuration: null, reason: "no clone" },
+    { kind: "trial", at: AT, task: "unjudged", configuration: null, run: "r3" },
+    { kind: "unjudged", at: AT, task: "unjudged", configuration: null, run: "r3", reason: "no label" },
+    // Stopped by a signal before its last trial, which never ran.
+    { kind: "end", at: AT, stopped: "SIGINT" },
+  ]);
+  // Ended with no end, during its first trial.
+  writeResult(home, b, [startOf("Footer", tasks), { kind: "trial", at: AT, task: "passed", configuration: null, run: "r4" }]);
+
+  const run = runCli(["compare", a, b], { env: { HIVE_HOME: home } });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(
+    run.stdout,
+    [
+      "Two results of the suite Footer, side by side:",
+      `  first   ${a}  of the tree in no git commit, stopped on SIGINT with the trials after it not run`,
+      `  second  ${b}  of the tree in no git commit, which has no end`,
+      "",
+      "  trial              first       second",
+      "  the task passed    pass        not ended",
+      "  the task failed    fail        not run",
+      "  the task skipped   not run     not run",
+      "  the task unjudged  not judged  not run",
+      "  the task stopped   not run     not run",
+      "",
+      "  first   1/5 passed",
+      "  second  0/5 passed",
+      "",
+    ].join("\n"),
+  );
+});
+
+const compareRefusals: { name: string; args: (home: string) => string[]; says: RegExp }[] = [
+  {
+    name: "two results of different suites",
+    args: () => ["compare", "20261212T100000Z-aaaa", "20261212T110000Z-cccc"],
+    says: /^hive: 20261212T100000Z-aaaa is a result of the suite Footer, and 20261212T110000Z-cccc of the suite Header, so they can't be compared\n$/,
+  },
+  {
+    name: "an id the home keeps no result for",
+    args: () => ["compare", "20261212T100000Z-aaaa", "20261212T120000Z-dddd"],
+    says: /^hive: no benchmark result 20261212T120000Z-dddd in .*\/benchmarks\n$/,
+  },
+  {
+    name: "an id that is no result's id, which is never made a path",
+    args: () => ["compare", "../20261212T100000Z-aaaa", "20261212T100000Z-aaaa"],
+    says: /^hive: no benchmark result \.\.\/20261212T100000Z-aaaa in .*\/benchmarks\n$/,
+  },
+  {
+    name: "a result whose log has no start",
+    args: () => ["compare", "20261212T100000Z-aaaa", "20261212T130000Z-eeee"],
+    says: /^hive: benchmark 20261212T130000Z-eeee in .*\/benchmarks logged no start, so it has no result\n$/,
+  },
+];
+
+for (const row of compareRefusals) {
+  test(`hive compare refuses, saying why: ${row.name}`, (t) => {
+    const home = tempHome(t);
+    writeResult(home, "20261212T100000Z-aaaa", [startOf("Footer", ["footer"])]);
+    writeResult(home, "20261212T110000Z-cccc", [startOf("Header", ["footer"])]);
+    writeResult(home, "20261212T130000Z-eeee", [{ kind: "end", at: AT, stopped: null }]);
+    const run = runCli(row.args(home), { env: { HIVE_HOME: home } });
+    assert.equal(run.code, 1);
+    assert.equal(run.stdout, "");
+    assert.match(run.stderr, row.says);
+  });
+}
+
+test("hive compare takes two results, and says so on a usage error", () => {
+  const run = runCli(["compare", "20261212T100000Z-aaaa"]);
+  assert.equal(run.code, 2);
+  assert.match(run.stderr, /^hive: compare takes two results\n\nUsage: hive compare <result> <result>\n/);
+});

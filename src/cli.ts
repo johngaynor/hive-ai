@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { runAnswer } from "./commands/answer.ts";
 import { runBenchmark } from "./commands/benchmark.ts";
+import { runCompare } from "./commands/compare.ts";
 import { runHandoff } from "./commands/handoff.ts";
 import { runLog } from "./commands/log.ts";
 import { runRepoSet } from "./commands/repo.ts";
@@ -40,6 +41,8 @@ Commands:
                     Judge a run that has ended with the tree's scorers, and print each score
   benchmark <tree> <suite>
                     Run a benchmark suite's tasks from their pinned commits, judge each, and keep the result
+  compare <result> <result>
+                    Put two kept results of a benchmark suite side by side, task by task
 
 Hive keeps what belongs to this machine in HIVE_HOME, or ~/.hive.
 
@@ -459,6 +462,30 @@ refuses, and 2 on a usage error, as a HIVE_JUDGE_TIMEOUT that is not a
 positive number of seconds, at most 31536000, a year.
 `;
 
+const COMPARE_HELP = `Usage: hive compare <result> <result>
+
+Puts two results of the same benchmark suite that hive benchmark kept in
+HIVE_HOME/benchmarks/ side by side, such as of the tree at two commits, or
+before and after a change to a prompt or a model. It changes nothing.
+
+It names each result by its id, the commit the tree was at, and whether the
+tree had changed since, then gives a row for each task under each
+configuration, in the first result's order, then any only the second has,
+with how it ended in each:
+
+  pass, fail, not judged, not run, as for a trial after a stop signal,
+  not ended, as for a benchmark killed during it, or - when the result has
+  no such trial
+
+then each result's pass rate, as <passed>/<trials> passed. A trial that did
+not pass, however it ended, is not counted as passed.
+
+It refuses, and says why, for an id with no result, and for results of
+different suites, as each one's start names its suite.
+
+Exits 0 with the comparison, 1 when it refuses, and 2 on a usage error.
+`;
+
 const out = (line: string) => process.stdout.write(`${line}\n`);
 const err = (line: string) => process.stderr.write(`${line}\n`);
 
@@ -585,6 +612,13 @@ async function main(argv: string[]): Promise<number> {
       if (!timeout.ok) return usage(timeout.message, BENCHMARK_HELP);
       return runBenchmark(rest[0]!, rest[1]!, timeout.seconds, hiveHome(), process.env, { out, err });
     }
+    case "compare":
+      if (help) {
+        process.stdout.write(COMPARE_HELP);
+        return 0;
+      }
+      if (rest.length !== 2) return usage("compare takes two results", COMPARE_HELP);
+      return runCompare([rest[0]!, rest[1]!], hiveHome(), { out, err });
     default:
       return usage(`${command} is not a hive command`, HELP);
   }

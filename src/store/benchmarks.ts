@@ -6,7 +6,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { newRunId } from "./log.ts";
+import { RUN_ID, newRunId } from "./log.ts";
 
 /** A benchmark's start, which names the suite, the tree and the commit it was at, and every trial it will run. */
 export interface BenchmarkStartEvent {
@@ -143,6 +143,28 @@ export function readBenchmarkEvents(dir: string): BenchmarkEvent[] {
         throw new Error(`${file}:${i + 1}: not an event hive can read`);
       }
     });
+}
+
+export class UnknownResultError extends Error {}
+
+/**
+ * The kept result `id` in the home's benchmarks/, folded from its events, or
+ * an UnknownResultError when there is none, or its log has no start.
+ */
+export function readResult(home: string, id: string): BenchmarkState {
+  const unknown = () => new UnknownResultError(`no benchmark result ${id} in ${benchmarksDir(home)}`);
+  // An id is checked before it is made a path, so `../x` names no result.
+  if (!RUN_ID.test(id)) throw unknown();
+  let events: BenchmarkEvent[];
+  try {
+    events = readBenchmarkEvents(path.join(benchmarksDir(home), id));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw unknown();
+    throw error;
+  }
+  const state = foldBenchmark(id, events);
+  if (state === null) throw new UnknownResultError(`benchmark ${id} in ${benchmarksDir(home)} logged no start, so it has no result`);
+  return state;
 }
 
 /** The trials a start names: each task under each of its configurations, or once with none. */

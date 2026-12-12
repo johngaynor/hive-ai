@@ -289,7 +289,8 @@ export interface RunState {
   end: EndEvent | null;
 }
 
-const RUN_ID = /^\d{8}T\d{6}Z-[0-9a-f]{4}$/;
+/** The form of a run's id, which a benchmark's id takes too. */
+export const RUN_ID = /^\d{8}T\d{6}Z-[0-9a-f]{4}$/;
 
 /** A run id: the UTC time to the second, then 4 hex characters, as in `20261211T055237Z-a1b2`. */
 export function newRunId(now: Date = new Date()): string {
