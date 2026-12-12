@@ -812,7 +812,9 @@ conflict first, it sends the run back:
    other runs in the same pass, so that one run's session never holds the
    others up. A claim that hive resume does not take, as when it refuses
    the run, it gives up, and one whose hive resume ended before it took it
-   is taken over. A hive that carried the run on before, as a `hive watch` that
+   is taken over, by one process alone: it holds `pickup.<n>.lock`, made
+   exclusively, while it checks the claim is still the one it read and puts
+   its own in its place. A hive that carried the run on before, as a `hive watch` that
    took `closed` back to build in its own process, has left the run waiting
    on GitHub since, so its pid, still running, does not keep `hive resume`
    from it.
@@ -826,14 +828,17 @@ conflict first, it sends the run back:
    that the session settles the conflict markers by editing the files, with
    no git of its own. When the run comes back to the delivery stage, its
    next commit concludes the merge, and goes up on the same branch and pull
-   request, with no rebase and no forced push. A file changed since the
-   head the run was sent back at, in any repository the send-back names,
-   that still holds a conflict marker ends the run failed there, naming the
-   file, with nothing committed or pushed in any repository: hive does not
-   take the session's word that it settled it, whatever it did with git. A
-   conflict git leaves no marker in, as in a binary file, or a file changed
-   on one side and removed on the other, is settled by what the session
-   leaves in the file, which hive can't check.
+   request, with no rebase and no forced push. A file git left in
+   conflict when hive merged the default branch in, in any repository the
+   send-back names, that still holds a conflict marker ends the run failed
+   there, naming the file, with nothing committed or pushed in any
+   repository: hive keeps that list of files in the worktree's git folder,
+   so it does not take the session's word that it settled them, whatever it
+   did with git, and a file the default branch brought in that holds a line
+   like a marker of its own is never refused. A conflict git leaves no
+   marker in, as in a binary file, or a file changed on one side and
+   removed on the other, is settled by what the session leaves in the file,
+   which hive can't check.
 
 Each `gh` call hive makes is stopped after 5 minutes, and each git command
 that reaches a remote, makes a worktree or merges, after 10, so that a forge

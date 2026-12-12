@@ -33,7 +33,7 @@
 import { checkBlueprint, runStages } from "../blueprint.ts";
 import { describeEnd, failRun, finishRun, makeWorktrees, workerSpec } from "../run.ts";
 import type { Ending } from "../run.ts";
-import { closeSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { UnknownRunError, appendEvent, foldRun, readEvents, runDir } from "../store/log.ts";
 import type { RunEvent, RunState } from "../store/log.ts";
@@ -100,32 +100,99 @@ export const PICKUP_TOKEN = "HIVE_PICKUP_TOKEN";
  * claim to another process, a token on the next line. Gives `null` when it is
  * claimed, or why it can't be.
  */
-export function claimPickup(dir: string, id: string, n: number, token?: string, retakeable = true): string | null {
+export function claimPickup(dir: string, id: string, n: number, token?: string): string | null {
   const file = path.join(dir, `pickup.${n}`);
+  const mine = token === undefined ? `${process.pid}\n` : `${process.pid}\n${token}\n`;
+  // A claim that changes while hive reads it, removed by a hive resume that gave it up or replaced by one that took it
+  // over, is read again.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let fd: number;
+    try {
+      fd = openSync(file, "wx");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const text = readClaim(file);
+      if (text === null) continue;
+      const [first, handed] = text.split("\n");
+      const pid = Number.parseInt(first!, 10);
+      // A claim handed on by hive watch that its hive resume never took, which ended, picked up nothing: it logs its
+      // pickup as soon as it takes the claim, and takes it without the token. So it is taken over.
+      if (Number.isInteger(pid) && !isAlive(pid) && handed !== undefined && handed !== "") {
+        const taken = takeOver(file, text, mine);
+        if (taken === "moved") continue;
+        return taken === "taken" ? null : `run ${id}: ${taken}`;
+      }
+      if (Number.isInteger(pid) && !isAlive(pid)) {
+        return `run ${id} was claimed by hive resume, pid ${pid}, which ended before it logged its pickup: remove ${file} to pick it up`;
+      }
+      return `run ${id} is being picked up by another hive resume${Number.isInteger(pid) ? `, pid ${pid}` : ""}`;
+    }
+    try {
+      writeSync(fd, mine);
+    } finally {
+      closeSync(fd);
+    }
+    return null;
+  }
+  return `run ${id} is being picked up by another hive resume: its claim ${file} changed each time hive read it`;
+}
+
+/** A claim file's text, or `null` when it is gone. */
+function readClaim(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/**
+ * Runs `act` holding the claim file's lock, `<file>.lock`, made exclusively,
+ * so that no two processes replace or remove one claim at once. Gives
+ * `act`'s result, or why the lock is held.
+ */
+function withClaimLock<T>(file: string, act: () => T): { held: true; result: T } | { held: false; why: string } {
+  const lock = `${file}.lock`;
   let fd: number;
   try {
-    fd = openSync(file, "wx");
+    fd = openSync(lock, "wx");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const [first, handed] = readFileSync(file, "utf8").split("\n");
-    const pid = Number.parseInt(first!, 10);
-    // A claim handed on by hive watch that its hive resume never took, which ended, picked up nothing: it logs its
-    // pickup as soon as it takes the claim, and takes it without the token. So it is taken over.
-    if (Number.isInteger(pid) && !isAlive(pid) && handed !== undefined && handed !== "" && retakeable) {
-      rmSync(file, { force: true });
-      return claimPickup(dir, id, n, token, false);
-    }
+    const pid = Number.parseInt(readClaim(lock) ?? "", 10);
     if (Number.isInteger(pid) && !isAlive(pid)) {
-      return `run ${id} was claimed by hive resume, pid ${pid}, which ended before it logged its pickup: remove ${file} to pick it up`;
+      return { held: false, why: `the lock on its claim was left by pid ${pid}, which ended: remove ${lock} to pick it up` };
     }
-    return `run ${id} is being picked up by another hive resume${Number.isInteger(pid) ? `, pid ${pid}` : ""}`;
+    return { held: false, why: `another hive is taking over its claim${Number.isInteger(pid) ? `, pid ${pid}` : ""}` };
   }
   try {
-    writeSync(fd, token === undefined ? `${process.pid}\n` : `${process.pid}\n${token}\n`);
+    writeSync(fd, `${process.pid}\n`);
   } finally {
     closeSync(fd);
   }
-  return null;
+  try {
+    return { held: true, result: act() };
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
+/**
+ * Replaces a claim whose process ended with `mine`, under the claim's lock,
+ * and only while the claim is still the `stale` text read: `taken`, or
+ * `moved` when another process changed it first, or why it can't be taken.
+ * The new claim is written aside and renamed into place, so that it is never
+ * read half written.
+ */
+function takeOver(file: string, stale: string, mine: string): "taken" | "moved" | string {
+  const locked = withClaimLock(file, () => {
+    if (readClaim(file) !== stale) return "moved" as const;
+    const aside = `${file}.${process.pid}`;
+    writeFileSync(aside, mine);
+    renameSync(aside, file);
+    return "taken" as const;
+  });
+  return locked.held ? locked.result : locked.why;
 }
 
 /**
@@ -143,7 +210,11 @@ export function passPickup(dir: string, n: number, token: string, pid: number): 
   }
 }
 
-/** Removes each claim of the run's that holds the token, as a hive resume does that was handed it and picks nothing up. */
+/**
+ * Removes each claim of the run's that holds the token, as a hive resume does
+ * that was handed it and picks nothing up, under the claim's lock, so that it
+ * never removes a claim another process has just taken over.
+ */
 function giveUpPickup(dir: string, token: string): void {
   let names: string[];
   try {
@@ -152,10 +223,13 @@ function giveUpPickup(dir: string, token: string): void {
     return;
   }
   for (const name of names) {
+    const file = path.join(dir, name);
     try {
-      if (readFileSync(path.join(dir, name), "utf8").split("\n")[1] === token) rmSync(path.join(dir, name), { force: true });
+      withClaimLock(file, () => {
+        if (readClaim(file)?.split("\n")[1] === token) rmSync(file, { force: true });
+      });
     } catch {
-      // Gone already.
+      // Gone already, or locked by another: there is nothing of this hive's left to give up.
     }
   }
 }

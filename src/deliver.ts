@@ -8,10 +8,11 @@
 // branch to the clone's origin, never forced, and opens a pull request into the default
 // branch the run's branch was cut from, on the forge the repository's
 // codeForge names. The commit concludes a merge of the default branch that a
-// send-back on a conflict left under way, but only once no file changed since
-// the head it was sent back at, in any repository it names, holds a conflict
-// marker, which is checked before anything is committed: else the run ends
-// failed, naming them, with nothing committed or pushed. A repository with no change gets no pull request, and a run
+// send-back on a conflict left under way, but only once no file git left in
+// conflict when hive merged the default branch in, in any repository it
+// names, holds a conflict marker, which is checked before anything is
+// committed: else the run ends failed, naming them, with nothing committed or
+// pushed. A repository with no change gets no pull request, and a run
 // with no change anywhere ends failed. It logs the pull requests, which the
 // run then waits on, for their checks. A step that fails once a pull request
 // is open ends the run failed too, but logs the pull requests opened so far,
@@ -116,8 +117,8 @@ export function deliverStage(d: DeliverRun): Delivered {
 /**
  * Why the delivery may not commit, or `null`: when the run comes back from a
  * send-back on a conflict, with no delivery since, each file of a repository
- * it named that holds a conflict marker, among the files changed since the
- * head it was sent back at.
+ * it named that holds a conflict marker, among the files git left in conflict
+ * when hive merged its default branch in.
  */
 function conflictUnsettled(dir: string, events: readonly RunEvent[]): string | null {
   const sent = events.findLastIndex((event) => event.kind === "sendback");
@@ -127,7 +128,7 @@ function conflictUnsettled(dir: string, events: readonly RunEvent[]): string | n
   const reasons: string[] = [];
   for (const pull of sendBack.pulls) {
     const key = `${pull.owner}/${pull.name}`;
-    const found = unsettled(path.join(dir, "work", pull.owner, pull.name), pull.head);
+    const found = unsettled(path.join(dir, "work", pull.owner, pull.name));
     if (!found.ok) return found.message;
     if (found.files.length > 0) reasons.push(`${key}'s merge of its default branch still has conflict markers in ${listed(found.files)}`);
   }

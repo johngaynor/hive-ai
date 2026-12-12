@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -17,7 +17,7 @@ import {
   writeTree,
 } from "./helpers.ts";
 import { PICKED_UP } from "../src/blueprint.ts";
-import { isAlive } from "../src/commands/resume.ts";
+import { claimPickup, isAlive } from "../src/commands/resume.ts";
 import { readTree } from "../src/loader/read.ts";
 import { resolve } from "../src/loader/resolve.ts";
 import type { ResolvedFactory } from "../src/model.ts";
@@ -427,4 +427,29 @@ test("of two hive resume started at once on one run, one picks it up and the oth
   const stopped = await other.done;
   assert.equal(stopped.code, 1, stopped.stderr);
   assert.deepEqual(kinds(s, id).slice(4), ["resumed", "session resumed", "stopped"]);
+});
+
+test("a claim handed on whose hive resume ended is taken over under its lock, by one process alone", (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "pickup.1");
+  const lock = `${file}.lock`;
+  const gone = spawnSync("true").pid!;
+  const stale = `${gone}\nhanded\n`;
+  writeFileSync(file, stale);
+
+  // While another process holds the lock to take the claim over, this one stands back and leaves the claim as it is.
+  writeFileSync(lock, `${process.pid}\n`);
+  assert.equal(claimPickup(dir, "r", 1), `run r: another hive is taking over its claim, pid ${process.pid}`);
+  assert.equal(readFileSync(file, "utf8"), stale);
+  // A lock left by a process that ended is named, with how to clear it.
+  writeFileSync(lock, `${gone}\n`);
+  assert.equal(claimPickup(dir, "r", 1), `run r: the lock on its claim was left by pid ${gone}, which ended: remove ${lock} to pick it up`);
+
+  // With no lock held, the claim is taken over, and the lock is gone after.
+  rmSync(lock);
+  assert.equal(claimPickup(dir, "r", 1, "mine"), null);
+  assert.equal(readFileSync(file, "utf8"), `${process.pid}\nmine\n`);
+  assert.ok(!existsSync(lock));
+  // The claim taken over is live: a second claimant is refused.
+  assert.equal(claimPickup(dir, "r", 1), `run r is being picked up by another hive resume, pid ${process.pid}`);
 });

@@ -5,7 +5,7 @@
 // default branch merged in, never rebased, for its session to settle.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export type WorktreeResult = { ok: true } | { ok: false; message: string };
@@ -187,7 +187,10 @@ export function push(worktree: string, branch: string): GitStep<object> {
  * failed.
  */
 export function mergeBase(worktree: string, base: string): GitStep<{ files: string[] }> {
-  if (merging(worktree)) return unmerged(worktree);
+  if (merging(worktree)) {
+    const recorded = conflictRecord(worktree);
+    return recorded === null ? unmerged(worktree) : { ok: true, files: recorded };
+  }
   const fetched = gitIn(worktree, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`]);
   if (!fetched.ok) return fetched;
   const result = spawnSync("git", ["-C", worktree, "merge", "--no-commit", "--no-ff", "--quiet", `refs/remotes/origin/${base}`], {
@@ -203,7 +206,42 @@ export function mergeBase(worktree: string, base: string): GitStep<{ files: stri
     const said = result.stderr.trim() || result.stdout.trim() || `exit code ${result.status}`;
     return { ok: false, message: `git merge origin/${base} failed in ${worktree}: ${said}` };
   }
-  return listed;
+  const recorded = recordConflicts(worktree, listed.files);
+  return recorded.ok ? listed : recorded;
+}
+
+/**
+ * Where the worktree keeps the files git left in conflict when hive merged
+ * its default branch in: a file in the worktree's own git folder, which no
+ * commit takes and which outlives the merge, whatever the session does with
+ * git's index or commits.
+ */
+function conflictFile(worktree: string): GitStep<{ file: string }> {
+  const found = gitIn(worktree, ["rev-parse", "--path-format=absolute", "--git-path", "hive-conflicts"]);
+  return found.ok ? { ok: true, file: found.stdout.trim() } : found;
+}
+
+/** Keeps the files of the merge hive started that git left in conflict, NUL-separated, in place of any kept before. */
+function recordConflicts(worktree: string, files: string[]): GitStep<{}> {
+  const where = conflictFile(worktree);
+  if (!where.ok) return where;
+  try {
+    writeFileSync(where.file, files.map((file) => `${file}\0`).join(""));
+  } catch (error) {
+    return { ok: false, message: `${where.file} could not be written: ${(error as Error).message}` };
+  }
+  return { ok: true };
+}
+
+/** The files the worktree's last merge of its default branch by hive left in conflict, or `null` when it kept none. */
+function conflictRecord(worktree: string): string[] | null {
+  const where = conflictFile(worktree);
+  if (!where.ok) return null;
+  try {
+    return paths(readFileSync(where.file, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 /** Whether a merge is under way in the worktree: its MERGE_HEAD names a commit. */
@@ -226,20 +264,24 @@ function unmerged(worktree: string): GitStep<{ files: string[] }> {
 const CONFLICT_MARKER = /^(<{7}|>{7})( |$)/m;
 
 /**
- * The files in the worktree that hold a conflict marker, from its root, among
- * every file that differs from the commit `since`, as the head a run was sent
- * back on a conflict at, whether committed since, staged or not, or new and
- * not ignored: so that a delivery stage never commits a conflict the session
- * left unsettled, whatever it did with git's index or commits. Gives why a
- * file could not be read.
+ * The files of the worktree that still hold a conflict marker, from its root,
+ * among those git left in conflict when hive last merged its default branch
+ * in, as it kept them, or as git's index lists them while a merge it kept
+ * nothing for is under way: so that a delivery stage never commits a conflict
+ * the session left unsettled, whatever it did with git's index or commits,
+ * and never refuses a file the default branch brought in that holds a line
+ * like a marker of its own. Gives why a file could not be read.
  */
-export function unsettled(worktree: string, since: string): GitStep<{ files: string[] }> {
-  const changed = gitIn(worktree, ["diff", "-z", "--name-only", since]);
-  if (!changed.ok) return changed;
-  const untracked = gitIn(worktree, ["ls-files", "-z", "--others", "--exclude-standard"]);
-  if (!untracked.ok) return untracked;
+export function unsettled(worktree: string): GitStep<{ files: string[] }> {
+  let conflicted = conflictRecord(worktree);
+  if (conflicted === null) {
+    if (!merging(worktree)) return { ok: true, files: [] };
+    const listed = unmerged(worktree);
+    if (!listed.ok) return listed;
+    conflicted = listed.files;
+  }
   const files: string[] = [];
-  for (const file of new Set([...paths(changed.stdout), ...paths(untracked.stdout)])) {
+  for (const file of conflicted) {
     let text: string;
     try {
       text = readFileSync(path.join(worktree, file), "utf8");

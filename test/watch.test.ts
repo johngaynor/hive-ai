@@ -902,3 +902,37 @@ test("a claim hive watch handed on that no hive resume takes is given up when th
   await backAtDelivery(s, id);
   assert.equal(kindsOf(s, id).filter((kind) => kind === "sendback").length, 1);
 });
+
+test("hive watch sends back a run in conflict whose head was made on GitHub, on a main that brings in a line like a conflict marker, and deliver settles it", async (t) => {
+  const s = setup(t, [["acme/shop/footer.html"], []]);
+  s.env.FAKE_CLAUDE_2_SETTLE = "acme/shop/footer.html";
+  const id = deliver(s);
+  const branch = `hive/${id}`;
+  const clone = s.clones.shop.path;
+  const plain = ["-c", "user.name=hive test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+  // As GitHub's Update branch, or a person, does: a commit on the run's branch that the run's worktree never fetched.
+  git(clone, "fetch", "-q", "origin", branch);
+  git(clone, "checkout", "-q", "-b", "on-github", "FETCH_HEAD");
+  writeFileSync(path.join(clone, "notes.txt"), "A note pushed on GitHub.\n");
+  git(clone, "add", "notes.txt");
+  git(clone, ...plain, "commit", "-q", "-m", "a note");
+  git(clone, "push", "-q", "origin", `HEAD:${branch}`);
+  const head = git(clone, "rev-parse", "HEAD");
+  git(clone, "checkout", "-q", "main");
+  // main brings in a doc that shows a conflict, which is none of the run's.
+  const doc = "<<<<<<< ours\nour line\n=======\ntheir line\n>>>>>>> theirs";
+  writeFileSync(path.join(clone, "CONFLICTS.md"), `${doc}\n`);
+  git(clone, "add", "CONFLICTS.md");
+  git(clone, ...plain, "commit", "-q", "-m", "a doc on conflicts");
+  conflictOnMain(s);
+  setPull(s, "shop", 1, { state: "OPEN", checks: "PENDING", head, mergeable: "CONFLICTING" });
+  openOnGithub(s);
+
+  const watched = watch(s);
+  assert.equal(watched.code, 0, watched.stderr);
+  await backAtDelivery(s, id);
+  assert.equal(git(s.clones.shop.origin, "show", `${branch}:footer.html`), "Settled by call 2.");
+  // main's doc is pushed as it is, and the commit made on GitHub is kept, with no forced push.
+  assert.equal(git(s.clones.shop.origin, "show", `${branch}:CONFLICTS.md`), doc);
+  git(s.clones.shop.origin, "merge-base", "--is-ancestor", head, branch);
+});
