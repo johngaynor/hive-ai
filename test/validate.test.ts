@@ -14,6 +14,13 @@ for (const example of ["minimal", "one-stage", "sdlc"]) {
   });
 }
 
+test("the ocnus example tree is valid, with nothing on stderr", () => {
+  const run = runCli(["validate", "examples/ocnus"]);
+  assert.equal(run.stderr, "");
+  assert.equal(run.code, 0);
+  assert.equal(run.stdout, "examples/ocnus: valid\n");
+});
+
 const FACTORY = `schemaVersion: "0.1"
 name: Test factory
 repositories:

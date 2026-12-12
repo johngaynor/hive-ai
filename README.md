@@ -42,6 +42,12 @@ has them.
 repository and an empty model on the `claude-code` harness, which leaves the
 model to Claude Code, and a foreman worker.
 
+`examples/ocnus` is a larger one: the steps of
+[ocnus](https://github.com/johngaynor/ocnus-ai) written as a tree. It has four
+workers, and a blueprint of two nested scopes, the write-up phase and the
+build phase, each with its stages, its gates and the edges between them. Its
+stage prompts are short summaries of ocnus's skills, not their text.
+
 ## See the resolved model
 
 ```sh
