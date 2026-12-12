@@ -12,7 +12,9 @@
 //    stage's gate, and every pull request merged is the answer merged, each
 //    recorded by the watch, with what GitHub showed as its words, through the
 //    same claim, record and carry-on as hive answer: merged ends the run done,
-//    and closed ends it as an answer's edge to end does. When the gate has not
+//    and closed takes its edge, which ends the run as an answer's edge to end
+//    does, or takes it to a stage, whose session runs in the pass, and from
+//    which it may come back to wait on GitHub again. When the gate has not
 //    opened yet, it is logged first.
 // 3. Otherwise, with the gate not open, it opens the gate once the checks on
 //    each pull request's newest commit have passed, or no check has shown on
@@ -30,6 +32,7 @@ import type { Forge, PullAnswer, PullRef, PullSeen } from "./forge/forge.ts";
 import { listed } from "./handoff.ts";
 import { takeAnswer } from "./commands/answer.ts";
 import { isAlive } from "./commands/resume.ts";
+import { WAITING_EXIT } from "./run.ts";
 import type { Output } from "./commands/validate.ts";
 import { UnknownRunError, appendEvent, foldRun, listRuns, readEvents, runDir } from "./store/log.ts";
 import type { GateEvent, Pull, RunEvent, RunState, SeenEvent } from "./store/log.ts";
@@ -192,7 +195,9 @@ async function watchRun(
       for (const reason of taken.reasons) output.err(`hive: run ${run.id}: ${reason}`);
       return { kind: null, waits: true };
     }
-    return { kind: answer, waits: false };
+    // The answer's edge may take the run to a stage rather than to end, as closed may, from which it can come back
+    // to wait on GitHub again: the carry-on's exit says whether it waits.
+    return { kind: answer, waits: taken.code === WAITING_EXIT };
   }
 
   if (!open && seen.every((pull) => pull.checks === "passed" || noChecksFor(seens, pull, now))) {

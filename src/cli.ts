@@ -30,7 +30,7 @@ Commands:
                     Answer the gate a run waits at, and carry the run on
   waiting           List the runs that wait at a gate, with what each asks
   watch [--once]    Watch the pull requests of the runs that wait on GitHub: ask to merge once
-                    their checks pass, and end each run when they are merged or closed
+                    their checks pass, and move each run on when they are merged or closed
   handoff <run>     Record how a run's session says its work ended, from a block on stdin
   log <run>         Print what a run did, in order
 
@@ -166,7 +166,7 @@ run with no change anywhere ends failed. hive run then says that the run
 waits for the checks of its pull requests, naming each, and exits 3, with
 nothing of the run left running. hive watch opens the stage's gate once the
 checks pass, and ends the run when the pull requests are merged, as done,
-or closed, as failed. The stage has one gate, with no when,
+or takes closed's edge when one is closed. The stage has one gate, with no when,
 whose x-hive answers list merged and closed, an edge for each answer, with
 merged's to end, and an edge to a stage for each of check-failed and
 conflict, named under the edge's x-hive: forge. It has no other edge. A run
@@ -281,8 +281,9 @@ logs what it saw in a run's log, as a seen event, when it differs from what
 it saw last. Then, for each run:
 
 - When a pull request was closed without merging, it records the answer
-  closed to the stage's gate, which ends the run as an answer's edge to end
-  does, as failed.
+  closed to the stage's gate, which takes its edge: to end, which ends the
+  run as an answer's edge to end does, as failed, or to a stage, whose
+  session runs in the pass.
 - When every pull request was merged, it records the answer merged, which
   ends the run as done.
 - Otherwise, once every check on each pull request's newest commit has

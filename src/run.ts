@@ -320,7 +320,7 @@ export function finishRun(run: RunFolder, ending: Ending, output: Output): numbe
     output.err(
       `hive: run ${run.id} waits at the stage ${stage} for the checks of its pull requests: ${listed(pulls.map((pull) => pull.url))}`,
     );
-    output.err(`hive: hive watch asks to merge them once their checks pass, and ends the run when they are merged or closed`);
+    output.err(`hive: hive watch asks to merge them once their checks pass, and moves the run on when they are merged or closed`);
     return WAITING_EXIT;
   }
   if (ending.done !== undefined) {

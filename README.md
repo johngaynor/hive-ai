@@ -694,8 +694,10 @@ that differs from what it saw last in the stage's current entry. Then, for
 each run:
 
 1. When a pull request was closed without merging, it records the answer
-   `closed` to the stage's gate, which ends the run as an answer's edge to
-   `end` does, as failed.
+   `closed` to the stage's gate, which takes its edge: to `end`, as
+   `examples/sdlc` has it, which ends the run as an answer's edge to `end`
+   does, as failed, or to a stage, whose session runs in the pass, and from
+   which the run may come back to wait on GitHub again.
 2. When every pull request was merged, it records the answer `merged`,
    which ends the run as done.
 3. Otherwise, once every check on each pull request's newest commit has

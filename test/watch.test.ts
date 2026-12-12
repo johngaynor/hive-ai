@@ -71,7 +71,7 @@ interface Setup {
  * fake gh and the fake claude, whose call <n> hands build off after writing
  * to the files `writes[n - 1]` names, from the run's work/.
  */
-function setup(t: TestContext, writes: string[][]): Setup {
+function setup(t: TestContext, writes: string[][], factory = FACTORY): Setup {
   const home = tempHome(t);
   const record = { claude: tempDir(t), gh: tempDir(t) };
   const clones = { shop: githubClone(t, "shop", "acme"), docs: githubClone(t, "docs", "acme") };
@@ -94,7 +94,7 @@ function setup(t: TestContext, writes: string[][]): Setup {
     const set = runCli(["repo", "set", `acme/${name}`, clone.path], { env });
     assert.equal(set.code, 0, set.stderr);
   }
-  const tree = writeTree(t, { "factory.yaml": FACTORY, "workers/foreman/worker.md": "---\nworkerRole: foreman\n---\nYou are the foreman.\n" });
+  const tree = writeTree(t, { "factory.yaml": factory, "workers/foreman/worker.md": "---\nworkerRole: foreman\n---\nYou are the foreman.\n" });
   return { home, tree, record, clones, env };
 }
 
@@ -362,6 +362,25 @@ for (const row of ends) {
     assert.match(log.stdout, new RegExp(`^\\S+Z {2}answer {3}${answer} to merge at deliver by hive watch: GitHub shows`, "m"));
   });
 }
+
+test("hive watch, when closed takes the run back to a stage rather than to end, keeps watching the run it carried on, which waits on GitHub again", (t) => {
+  // The tree's closed edge goes back to build, which delivers again and waits for the new pull request's checks.
+  const factory = FACTORY.replace("        - stage: end\n          when: it is closed", "        - stage: build\n          when: it is closed");
+  assert.notEqual(factory, FACTORY);
+  const s = setup(t, [["acme/shop/footer.html"], ["acme/shop/footer.html"]], factory);
+  const id = deliver(s);
+  setPull(s, "shop", 1, { state: "CLOSED", checks: "PENDING" });
+
+  const watched = watch(s);
+  assert.equal(watched.code, 0, watched.stderr);
+  const kinds = kindsOf(s, id);
+  assert.deepEqual(kinds.slice(kinds.lastIndexOf("answer")), ["answer", "resumed", "stage", "session", "handoff", "stage", "pulls"]);
+  const state = stateOf(s, id);
+  assert.equal(state.status, "checking");
+  // The run waits on GitHub again, so the watch does not say that none does.
+  assert.doesNotMatch(watched.stderr, /no run waits on GitHub/);
+  mergedNothing(s);
+});
 
 for (const answer of ["merged", "closed"]) {
   test(`hive answer refuses ${answer} at the delivery stage's open gate, and records nothing`, (t) => {
