@@ -261,13 +261,16 @@ export interface TreeVersion {
  * The commit the git clone that holds the tree is at, and whether the tree
  * has changed since: whether `git status` sees a change in its folder, or in
  * any of `files`, the files of the tree the loader read, from its root, each
- * of which counts though git ignores it. git reads the clone's .git for it,
- * outside the tree's root, which CLAUDE.md allows here alone; it reaches no
- * remote and takes no lock.
+ * of which counts though git ignores it. git reads the clone's .git, the
+ * .gitignore files above the tree and the git config for it, outside the
+ * tree's root, which CLAUDE.md allows here alone; it reaches no
+ * remote and takes no lock. Each path is given to git as it is named, never
+ * as a pattern, so that a file named with `*`, `?`, `[` or a leading `:`
+ * names that file alone.
  */
 export function treeVersion(root: string, files: readonly string[]): TreeVersion {
-  const git = (...args: string[]) =>
-    spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "1" };
+  const git = (...args: string[]) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env });
   const ran = (result: ReturnType<typeof git>) => result.error === undefined && result.status === 0;
   const head = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}");
   if (!ran(head)) return { commit: null, changed: null };

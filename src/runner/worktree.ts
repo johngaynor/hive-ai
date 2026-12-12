@@ -80,37 +80,61 @@ export interface Bounded {
   error: string | null;
   /** Whether it was stopped at its limit. */
   timedOut: boolean;
+  /** The interrupt, terminate or hangup hive was sent while it ran, and passed on to it, or `null`. */
+  passed: NodeJS.Signals | null;
 }
+
+/** The signals passed on to a git command that runs in a group of its own, which the terminal's no longer reach. */
+const PASSED: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 /**
  * Runs git with `args` in a process group of its own, with nothing on its
  * stdin, and once `ms` have passed kills the whole group: git, and each
  * process it started to reach a remote, such as ssh or git-remote-https,
  * which would otherwise be left waiting on the network after git was killed.
+ * Since the terminal's signals no longer reach the group, an interrupt, a
+ * terminate or a hangup hive is sent while git runs is passed on to the
+ * whole group, as a session's are passed on to it.
  */
 export function boundedGit(args: string[], env: NodeJS.ProcessEnv, ms: number): Promise<Bounded> {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let passed: NodeJS.Signals | null = null;
     let settled = false;
     const child = spawn("git", args, { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const signalGroup = (signal: NodeJS.Signals) => {
       try {
         // The group's id is git's pid, since it leads a group of its own.
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+        if (child.pid !== undefined) process.kill(-child.pid, signal);
       } catch {
         // The group has ended already.
       }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      signalGroup("SIGKILL");
     }, ms);
-    const done = (result: Omit<Bounded, "stdout" | "stderr" | "timedOut">) => {
+    const handlers = PASSED.map(
+      (signal) =>
+        [
+          signal,
+          () => {
+            passed ??= signal;
+            signalGroup(signal);
+          },
+        ] as const,
+    );
+    for (const [signal, handler] of handlers) process.on(signal, handler);
+    const done = (result: Omit<Bounded, "stdout" | "stderr" | "timedOut" | "passed">) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ ...result, stdout, stderr, timedOut });
+      for (const [signal, handler] of handlers) process.off(signal, handler);
+      resolve({ ...result, stdout, stderr, timedOut, passed });
     };
     child.on("error", (error) => done({ status: null, error: error.message }));
     child.on("close", (status) => done({ status, error: null }));
@@ -137,22 +161,28 @@ export async function pinnedCommit(
   // Read as a commit's SHA alone, so that nothing in it is taken as an option or a revision of another kind.
   if (!/^[0-9a-f]{40}$/i.test(sha)) return { ok: false, reason: `${sha} is not a commit's full SHA` };
   const commit = sha.toLowerCase();
+  const stopped = (what: string, result: Bounded) =>
+    result.passed !== null ? `${what} was stopped by ${result.passed}, which hive passed on to it` : null;
   const look = async (): Promise<boolean | string> => {
     const found = await git("cat-file", "-e", `${commit}^{commit}`);
     if (found.timedOut) return `git cat-file did not end within ${limit}, so hive stopped it`;
-    return found.status === 0;
+    return stopped("git cat-file", found) ?? found.status === 0;
   };
   const had = await look();
   if (typeof had === "string") return { ok: false, reason: had };
   if (had) return { ok: true, commit };
   const remote = await git("remote", "get-url", "origin");
   if (remote.timedOut) return { ok: false, reason: `git remote did not end within ${limit}, so hive stopped it` };
+  const remoteStopped = stopped("git remote", remote);
+  if (remoteStopped !== null) return { ok: false, reason: remoteStopped };
   if (remote.status !== 0) return { ok: false, reason: "the clone does not have it, and has no origin to fetch it from" };
   const fetch = await git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit);
   if (fetch.timedOut) {
     return { ok: false, reason: `the clone does not have it, and git fetch from its origin did not end within ${limit}, so hive stopped it` };
   }
   if (fetch.error !== null) return { ok: false, reason: `the clone does not have it, and git could not run: ${fetch.error}` };
+  const fetchStopped = stopped("git fetch from its origin", fetch);
+  if (fetchStopped !== null) return { ok: false, reason: `the clone does not have it, and ${fetchStopped}` };
   if (fetch.status !== 0) {
     return { ok: false, reason: `neither the clone nor its origin has it: git fetch origin failed: ${oneLine(fetch.stderr) || `exit code ${fetch.status}`}` };
   }

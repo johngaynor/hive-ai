@@ -61,7 +61,8 @@ for it.
   and never reads outside the tree's root, but for one call: `treeVersion`,
   in `src/loader/read.ts`, asks git which commit of its clone the tree is in,
   and whether the tree's files have changed since, for a benchmark's result,
-  and git reads the clone's `.git` for that.
+  and git reads the clone's `.git`, the `.gitignore` files above the tree and
+  the git config for that.
 - **The schemas in `schemas/ofs-0.1/` are never edited.** They are Warp's, copied
   byte for byte at the commit `SOURCE.md` names.
 - **Hive's own keys in a tree go under `x-hive`.** OFS allows extension keys

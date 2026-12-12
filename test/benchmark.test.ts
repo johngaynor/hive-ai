@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFi
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { REPO, deliveryEnv, git, gitClone, githubClone, runCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
+import { REPO, deliveryEnv, git, gitClone, githubClone, runCli, startCli, tempDir, tempHome, waitFor, writeTree } from "./helpers.ts";
 import { pinnedCommit } from "../src/runner/worktree.ts";
 import type { GithubClone, Run, TreeFiles } from "./helpers.ts";
 
@@ -539,6 +539,17 @@ const versions: {
     changed: true,
   },
   {
+    name: "a file of the tree named like a pattern, beside an ignored file the pattern would match",
+    place: (s) => {
+      writeFileSync(path.join(s.tree, "factory.yaml"), FACTORY.replace("      prompt: Make the change.\n", "      prompt:\n        file: prompts/[ab].md\n"));
+      mkdirSync(path.join(s.tree, "prompts"));
+      writeFileSync(path.join(s.tree, "prompts", "[ab].md"), "Make the change.\n");
+      writeFileSync(path.join(s.tree, "prompts", "a.md"), "Not the tree's.\n");
+      return commitTree(s, () => writeFileSync(path.join(s.tree, ".gitignore"), "prompts/a.md\n"));
+    },
+    changed: false,
+  },
+  {
     name: "a tree whose clone ignores it, and holds none of it",
     place: (s) => {
       commitTree(s, () => writeFileSync(path.join(s.tree, ".gitignore"), "*\n!.gitignore\n"));
@@ -561,30 +572,73 @@ for (const row of versions) {
   });
 }
 
-test("the fetch of a pinned commit is stopped at its limit, with the ssh it started", async (t) => {
-  const clone = gitClone(t);
+/** A fake ssh in a new folder, which writes its pid to the folder's pid, then waits on a network that never answers. */
+function hangingSsh(t: TestContext): { ssh: string; pidFile: string } {
   const folder = tempDir(t);
-  // An ssh that writes its pid, then waits on a network that never answers.
   const ssh = path.join(folder, "ssh");
   const pidFile = path.join(folder, "pid");
-  writeFileSync(ssh, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 60\n`, { mode: 0o755 });
+  writeFileSync(ssh, `#!/bin/sh\necho $$ > "${pidFile}.tmp"\nmv "${pidFile}.tmp" "${pidFile}"\nexec sleep 300\n`, { mode: 0o755 });
+  return { ssh, pidFile };
+}
+
+/** Whether a process of the pid runs. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The pid the hanging ssh wrote, once it has started. */
+async function sshPid(pidFile: string): Promise<number> {
+  await waitFor(() => existsSync(pidFile), "the fake ssh to start");
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  assert.ok(pid > 0, `the fake ssh wrote no pid: ${readFileSync(pidFile, "utf8")}`);
+  return pid;
+}
+
+test("the fetch of a pinned commit is stopped at its limit, with the ssh it started", async (t) => {
+  const clone = gitClone(t);
+  const { ssh, pidFile } = hangingSsh(t);
   git(clone.path, "remote", "add", "origin", "ssh://git@example.invalid/acme/shop.git");
 
-  const pinned = await pinnedCommit(clone.path, MISSING, { ...process.env, GIT_SSH_COMMAND: ssh }, 1000);
-  assert.deepEqual(pinned, {
+  // A limit far longer than the fake ssh takes to start, which the test waits for before the limit can pass.
+  const pinning = pinnedCommit(clone.path, MISSING, { ...process.env, GIT_SSH_COMMAND: ssh }, 5000);
+  const pid = await sshPid(pidFile);
+  assert.deepEqual(await pinning, {
     ok: false,
-    reason: "the clone does not have it, and git fetch from its origin did not end within 1 second, so hive stopped it",
+    reason: "the clone does not have it, and git fetch from its origin did not end within 5 seconds, so hive stopped it",
   });
-  const pid = Number(readFileSync(pidFile, "utf8"));
-  const alive = () => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  await waitFor(() => !alive(), "the ssh to be gone");
+  await waitFor(() => !alive(pid), "the ssh to be gone");
+});
+
+test("hive benchmark passes an interrupt on to a pinned fetch, and stops, with the trials after it not run", { timeout: 60_000 }, async (t) => {
+  const s = setup(t, { "factory.yaml": FACTORY, "benchmarks/footer/suite.yaml": suite("worker: foreman", "", ["other", "footer"]) });
+  const clone = gitClone(t);
+  git(clone.path, "remote", "add", "origin", "ssh://git@example.invalid/johngaynor/elsewhere.git");
+  const set = runCli(["repo", "set", "johngaynor/elsewhere", clone.path], { env: s.env });
+  assert.equal(set.code, 0, set.stderr);
+  writeTask(s, "other", task([`johngaynor/elsewhere@${MISSING}`]));
+  writeTask(s, "footer", task([`johngaynor/hive-ai@${s.first}`]));
+  const { ssh, pidFile } = hangingSsh(t);
+
+  const started = startCli(["benchmark", s.tree, "footer"], { env: { ...s.env, GIT_SSH_COMMAND: ssh } });
+  const pid = await sshPid(pidFile);
+  started.child.kill("SIGINT");
+  const run = await started.done;
+
+  assert.equal(run.code, 1, run.stderr);
+  await waitFor(() => !alive(pid), "the ssh to be gone");
+  const logged = result(s);
+  const notRun = logged.filter((event) => event.kind === "notrun");
+  assert.deepEqual(notRun.map((event) => event.task), ["other"]);
+  assert.match(notRun[0]!.reason as string, /git fetch from its origin was stopped by SIGINT, which hive passed on to it$/);
+  assert.equal(logged.some((event) => event.kind === "trial"), false, "the trial after it is not run");
+  assert.deepEqual(logged.at(-1)!.stopped, "SIGINT");
+  assert.deepEqual(runs(s), []);
+  assert.match(run.stdout, /: 0 of 2 trials passed \(0%\), stopped on SIGINT with the trials after it not run\.\n$/);
 });
 
 const pins: {
