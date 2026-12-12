@@ -10,6 +10,7 @@ import { runRepoSet } from "./commands/repo.ts";
 import { runResolve } from "./commands/resolve.ts";
 import { runResume } from "./commands/resume.ts";
 import { runRun } from "./commands/run.ts";
+import { runScore } from "./commands/score.ts";
 import { runValidate } from "./commands/validate.ts";
 import { runWaiting } from "./commands/waiting.ts";
 import { runWatch, watchInterval } from "./commands/watch.ts";
@@ -33,6 +34,8 @@ Commands:
                     their checks pass, and move each run on when they are merged or closed
   handoff <run>     Record how a run's session says its work ended, from a block on stdin
   log <run>         Print what a run did, in order
+  score <tree> <run>
+                    Judge a run that has ended with the tree's scorers, and print each score
 
 Hive keeps what belongs to this machine in HIVE_HOME, or ~/.hive.
 
@@ -338,6 +341,52 @@ logged: its time, its kind and what happened.
 Exits 0 with the events, 1 when there is no such run, and 2 on a usage error.
 `;
 
+const SCORE_HELP = `Usage: hive score <tree> <run>
+
+Judges the run <run> in HIVE_HOME/runs/, which has ended, with the scorers
+of the OFS tree in the folder <tree>, as the tree is now, and prints each
+score with what it rests on. It changes nothing of the run: it writes
+nothing to the run's folder, and leaves its worktrees and their indexes as
+they are.
+
+Each scorer judges each thing it targets in the run, once: each session of a
+worker its workers names, each entry of a stage its stages names, or, for
+scopeMode: task, the whole run, child runs included. The material of each is
+written to a temp folder, removed afterwards: run.md, which says what the
+run did, event by event, and the transcript of each session, which Claude
+Code keeps in CLAUDE_CONFIG_DIR, or ~/.claude, under projects/. A stage's
+entry holds only what its sessions said from the entry until the next stage
+was entered. The whole run holds every session in full, and the change of
+each worktree from the commit the run started at, new files included.
+
+A judge is a headless Claude Code session, started in that folder with the
+scorer's rubric and labels, and its model, which may only read: its tools
+are Read, Grep and Glob, and Claude Code keeps no record of it. HIVE_CLAUDE
+names the command, which is claude unless it is set. Its reply ends with a
+label: line and a reason: line, and hive checks that the label is one of the
+scorer's. samplingRate is not applied to a scoring a human asks for.
+
+Each score is printed as a line:
+
+  <scorer>, on <what it judged>, of run <run>: <label>, scoring <score>,
+  which passes at <passingScore>. <reason>
+
+or "which fails, below <passingScore>". A target gets "no score, since
+<why>" instead, and the other scores still stand, when the run never
+entered the stage or ran no session of the worker, when its session's
+transcript can no longer be found, when its material could not be written,
+or when its judge failed, or gave no label, or one that is not the
+scorer's.
+
+It refuses, says why, and judges nothing, for a tree that is not valid or
+declares no scorers, a run hive does not know, and a run that has not ended:
+one still running, stopped, waiting at a gate, or waiting for the checks of
+its pull requests.
+
+Exits 0 when every target is scored, 1 when a target has no score or it
+refuses, and 2 on a usage error.
+`;
+
 const out = (line: string) => process.stdout.write(`${line}\n`);
 const err = (line: string) => process.stderr.write(`${line}\n`);
 
@@ -444,6 +493,13 @@ async function main(argv: string[]): Promise<number> {
       }
       if (rest.length !== 1) return usage("log takes one run", LOG_HELP);
       return runLog(rest[0]!, hiveHome(), { out, err });
+    case "score":
+      if (help) {
+        process.stdout.write(SCORE_HELP);
+        return 0;
+      }
+      if (rest.length !== 2) return usage("score takes one tree and one run", SCORE_HELP);
+      return runScore(rest[0]!, rest[1]!, hiveHome(), process.env, { out, err });
     default:
       return usage(`${command} is not a hive command`, HELP);
   }

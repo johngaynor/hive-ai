@@ -963,6 +963,64 @@ delivery stage's pull requests, what `hive watch` saw of them on GitHub, as
 a `seen` line with each one's link, state, head and checks, an answer `hive
 watch` recorded, marked "by hive watch", and its end. The log is append-only, and a run's state is folded from it.
 
+## Score a run
+
+```sh
+hive score examples/sdlc 20261211T055237Z-a1b2
+```
+
+`hive score <tree> <run>` judges a run that has ended with the scorers of
+the tree, as the tree is now, which section 5.7 of the spec describes, and
+prints each score with what it rests on. It changes nothing of the run: it
+writes nothing to the run's folder, and leaves its worktrees and their
+indexes as they are.
+
+Each scorer judges each thing it targets in the run, once: each session of a
+worker its `workers` names, each entry of a stage its `stages` names, or, for
+`scopeMode: task`, the whole run, child runs included. `examples/sdlc`'s
+`review-rigour` judges each entry of its review stage, so a run whose review
+sent the change back once gets two scores.
+
+Each judgment is a headless Claude Code session, started in a temp folder
+that holds the target's material, and removed afterwards:
+
+- `run.md`: the ask, and what the run did, event by event, as `hive log`
+  prints it.
+- The transcript of each of its sessions, which hive reads from Claude Code's
+  own files, in `projects/` of `CLAUDE_CONFIG_DIR`, or `~/.claude`. A stage's
+  entry holds only what its sessions said from the entry until the run
+  entered its next stage. A tool's result longer than 4,000 characters is
+  cut, with a note saying so.
+- For the whole run, the change of each worktree from the commit the run
+  started at, new files included, as `patches/<owner>/<name>.patch`.
+
+The session is given the scorer's rubric, its labels with their scores, and
+the scorer's `model`, and may only read: its tools are Read, Grep and Glob,
+and Claude Code keeps no record of it. `HIVE_CLAUDE` names the command, as
+for a run. Its reply ends with a `label:` line and a `reason:` line, and hive
+checks that the label is one of the scorer's. `samplingRate` is not applied
+to a scoring a human asks for.
+
+Each score is a line, as:
+
+```
+Review rigour, on the stage review, entry 1, of run 20261211T055237Z-a1b2: thorough, scoring 1, which passes at 0.6. It read the diff and ran the tests.
+```
+
+or `which fails, below 0.6`. A target gets `no score, since <why>` instead,
+and the other scores still stand, when the run never entered the stage or
+ran no session of the worker, when a session's transcript can no longer be
+found, as once Claude Code has removed it, when its material could not be
+written, or when its judge failed, gave no label, or gave one that is not the
+scorer's. Hive keeps no copy of a
+transcript, so a run can only be scored while Claude Code still has them.
+
+It refuses, says why, and judges nothing, for a tree that is not valid or
+declares no scorers, a run hive does not know, and one that has not ended:
+still running, stopped, waiting at a gate or waiting for the checks of its
+pull requests. It exits 0 when every target is scored, 1 when one has no
+score or it refuses, and 2 on a usage error.
+
 ## Develop
 
 See [CLAUDE.md](CLAUDE.md) for how hive is built and tested.
