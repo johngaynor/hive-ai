@@ -623,16 +623,20 @@ test("the fetch of a pinned commit is stopped at its limit, with the ssh it star
   await waitFor(() => !alive(pid), "the ssh to be gone");
 });
 
-test("hive benchmark passes an interrupt on to a pinned fetch, starts no git after it, and stops, with the trials after it not run", { timeout: 60_000 }, async (t) => {
-  const s = setup(t, { "factory.yaml": FACTORY, "benchmarks/footer/suite.yaml": suite("worker: foreman", "", ["other", "footer"]) });
-  // Two pinned repositories, neither of whose clones has its commit, and whose origins never answer.
+test("hive benchmark passes an interrupt on to a pinned fetch, checks no repository after it, and stops, with the trials after it not run", { timeout: 60_000 }, async (t) => {
+  // After hive-ai, a repository the task pins and one it does not, whose clones' origins never answer.
+  const factory = FACTORY.replace(
+    "repositories:\n  - owner: johngaynor\n    name: hive-ai\n",
+    "repositories:\n  - owner: johngaynor\n    name: hive-ai\n  - owner: johngaynor\n    name: elsewhere\n  - owner: johngaynor\n    name: another\n",
+  );
+  const s = setup(t, { "factory.yaml": factory, "benchmarks/footer/suite.yaml": suite("worker: foreman", "", ["other", "footer"]) });
   for (const name of ["elsewhere", "another"]) {
     const clone = gitClone(t);
     git(clone.path, "remote", "add", "origin", `ssh://git@example.invalid/johngaynor/${name}.git`);
     const set = runCli(["repo", "set", `johngaynor/${name}`, clone.path], { env: s.env });
     assert.equal(set.code, 0, set.stderr);
   }
-  writeTask(s, "other", task([`johngaynor/elsewhere@${MISSING}`, `johngaynor/another@${MISSING}`]));
+  writeTask(s, "other", task([`johngaynor/elsewhere@${MISSING}`]));
   writeTask(s, "footer", task([`johngaynor/hive-ai@${s.first}`]));
   const { ssh, pidFile, starts } = hangingSsh(t);
 
@@ -649,13 +653,21 @@ test("hive benchmark passes an interrupt on to a pinned fetch, starts no git aft
   assert.deepEqual(notRun.map((event) => event.task), ["other"]);
   assert.deepEqual((notRun[0]!.reason as string).split("; ").map((part) => part.replace(/^.*?: /, "")), [
     "the clone does not have it, and git fetch from its origin was stopped by SIGINT, which hive passed on to it",
-    "hive was sent SIGINT, so it did not start git cat-file",
-    "hive was sent SIGINT, so it made no run",
+    "hive was sent SIGINT, so it checked nothing after it, and made no run",
   ]);
   assert.equal(logged.some((event) => event.kind === "trial"), false, "the trial after it is not run");
   assert.deepEqual(logged.at(-1)!.stopped, "SIGINT");
   assert.deepEqual(runs(s), []);
   assert.match(run.stdout, /: 0 of 2 trials passed \(0%\), stopped on SIGINT with the trials after it not run\.\n$/);
+});
+
+test("a pinned commit is not looked for once hive has been sent a stop signal, so no git starts", async (t) => {
+  const clone = gitClone(t);
+  const { ssh, starts } = hangingSsh(t);
+  git(clone.path, "remote", "add", "origin", "ssh://git@example.invalid/acme/shop.git");
+  const pinned = await pinnedCommit(clone.path, MISSING, { ...process.env, GIT_SSH_COMMAND: ssh }, 5000, () => "SIGTERM");
+  assert.deepEqual(pinned, { ok: false, reason: "hive was sent SIGTERM, so it did not start git cat-file" });
+  assert.equal(existsSync(starts), false, "no ssh started");
 });
 
 const pins: {

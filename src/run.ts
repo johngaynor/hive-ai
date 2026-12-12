@@ -103,9 +103,21 @@ export interface Trial {
   started?: (run: RunFolder) => void;
   /**
    * The stop signal the benchmark has been sent, if any. Once it has one, no
-   * further pin is fetched, and the trial is refused before anything is made.
+   * further repository is checked, no git command or gh is started, and the
+   * trial is refused before anything is made.
    */
   stopping?: () => NodeJS.Signals | null;
+}
+
+/**
+ * The stop signal the trial's benchmark has been sent, if any, once the event
+ * loop has turned, so that a signal that came while synchronous git ran, and
+ * whose handler has not run yet, is seen. `null` for a run that is no trial.
+ */
+async function stoppedBy(trial: Trial | undefined): Promise<NodeJS.Signals | null> {
+  if (trial?.stopping === undefined) return null;
+  await new Promise((resolve) => setImmediate(resolve));
+  return trial.stopping();
 }
 
 /** How a run of a model went: refused, with every problem found, and nothing made, or run, with hive's exit code. */
@@ -156,7 +168,11 @@ export async function runModel(
   // Each owner/name prepared so far, as it is spelled, by its folded key.
   const seen = new Map<string, string>();
   const repos = readRepos(home);
+  let stopped: NodeJS.Signals | null = null;
   for (const repo of trialRepositories(factory, [...pins.values()])) {
+    // None of the repositories after a stop signal is checked, so that none of their git is started.
+    stopped = await stoppedBy(trial);
+    if (stopped !== null) break;
     const key = repoKey(repo);
     const before = seen.get(foldedRepoKey(repo));
     if (before === key) {
@@ -226,15 +242,16 @@ export async function runModel(
         : { owner: repo.owner, name: repo.name, clone: check.path, commit, base: null, from: "head", warning: start.reason },
     );
   }
+  stopped ??= await stoppedBy(trial);
   // gh must be signed in before anything is made, rather than once the run's work is done.
-  if (delivered.length > 0) {
+  if (delivered.length > 0 && stopped === null) {
     const auth = forgeFor("github", env)!.auth();
     if (!auth.ok) {
       problems.push(`the delivery stage ${delivery} puts ${listed(delivered)} up on GitHub with gh, which is not signed in: ${auth.message}`);
     }
   }
-  const stopping = trial?.stopping?.() ?? null;
-  if (stopping !== null) problems.push(`hive was sent ${stopping}, so it made no run`);
+  stopped ??= await stoppedBy(trial);
+  if (stopped !== null) problems.push(`hive was sent ${stopped}, so it checked nothing after it, and made no run`);
   if (problems.length > 0) return { started: false, problems };
 
   const run = makeRun(home);
