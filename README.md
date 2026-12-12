@@ -176,7 +176,9 @@ Setting it again puts the new folder in place of the old one. It refuses a
 folder that is not a valid tree, with each error, as `hive validate` prints
 them. `hive tree remove <name>` takes the tree off the list, and refuses a
 name that is not listed. A tree's automations run only while it is listed:
-the list is this machine's, and no tree lists itself.
+the list is this machine's, and no tree lists itself. Each change of the
+list is logged in `HIVE_HOME/triggers/log.jsonl`, so that the schedules of
+a tree listed again are seen anew.
 
 ## Run the foreman on an ask
 
@@ -868,14 +870,15 @@ GitHub or read a run's log, or its trigger pass, below, could not resolve a
 listed tree or start a run that came due.
 
 Keeping `hive watch` running across restarts, or starting it at login, is
-not hive's yet: run it when a run waits.
+not hive's yet: run it when a run waits, and for schedules, as
+[Run on a schedule](#run-on-a-schedule) says.
 
 ## Run on a schedule
 
 An OFS automation whose trigger is `provider: schedule` and `event:
-cron_fired` starts a run of the foreman on its own, on time, with no one
-typing `hive run`, in each tree this machine lists with
-[`hive tree set`](#list-a-machines-trees):
+cron_fired` starts a run of the foreman with no one typing `hive run`, at
+the first pass of `hive watch` after its fire time, in each tree this
+machine lists with [`hive tree set`](#list-a-machines-trees):
 
 ```markdown
 ---
@@ -894,6 +897,14 @@ Each pass of `hive watch` runs a trigger pass after its watch pass. For each
 listed tree, and each of its enabled automations, it starts a run for each
 schedule whose fire time has come since its last fire. A schedule is a cron
 in UTC: five fields, a descriptor, as `@daily`, or `@every`, as below.
+
+A schedule fires only at a pass, so it fires on time only while passes run
+each minute. `hive watch` runs them each minute only while a run waits on
+GitHub, and with none, it runs one pass and exits, as
+[Watch the pull requests](#watch-the-pull-requests) says. Keeping it on
+while no run waits is not hive's yet: until it is, run `hive watch --once`
+each minute, as from the machine's crontab, so that each fire is picked up
+within the minute.
 
 - **The cron.** The fields are the minute, the hour, the day of the month,
   the month and the day of the week. Each is `*`, or a list of values, ranges
@@ -928,14 +939,24 @@ never waits on a session, and the run goes on after `hive watch` exits.
 
 Each fire starts exactly one run. What the pass did goes in an append-only
 intake log, `HIVE_HOME/triggers/log.jsonl`: a `seen` event, a `fired` event
-with the run, or with why its start was refused, and a `skipped` event.
-Before a run starts, its fire is claimed with an exclusive create in
-`HIVE_HOME/triggers/claims/`, so that of two passes that find it due at
-once, only one starts it, and a pass after it finds it done. A schedule seen
-for the first time fires nothing, so that listing a tree does not fire every
-`@daily` of it at once. A fire missed while no `hive watch` ran, as while the
-machine was off, starts one run, late, and not one for each fire time it
-missed: its ask and its start say it is late, and for how many fire times.
+with the run, or with why its start was refused, a `skipped` event, a
+`gone` event, and a `listed` event, which `hive tree set` and `hive tree
+remove` log. Before a run starts, its fire is claimed with an exclusive
+create in `HIVE_HOME/triggers/claims/`, so that of two passes that find it
+due at once, only one starts it, and a pass after it finds it done. A claim
+whose `hive` ended before it logged the fire is named, with its file, for
+you to remove, and its fire starts nothing until you do.
+
+A schedule seen for the first time fires nothing, so that listing a tree
+does not fire every `@daily` of it at once. A schedule is seen anew, and
+fires nothing for the time it was not run, when its tree is listed in
+another folder, or taken off the list and listed again, when its cron
+changes, and when a pass found it not run, as with its automation disabled,
+and logged it as `gone`. Fire times that came due with no pass between
+them, as while no `hive watch` ran, or the machine was off, start one run,
+late, and not one for each of them: its ask and its start say it is late,
+for how many fire times, and when it was picked up. A fire picked up more
+than two minutes after its fire time says so too.
 
 An automation hive does not take yet, such as one with a trigger of another
 provider, or one of a stage or of another worker than the foreman, the pass
@@ -943,7 +964,9 @@ names, with why, and logs as `skipped`, once for each change of why. It
 starts nothing for it, and the other automations still run. An automation
 with `enabled: false` starts nothing. A listed tree that is not valid any
 more is named, with its errors, and its automations start nothing until it
-is.
+is. What goes wrong with one automation, such as a file in `HIVE_HOME` that
+can't be read or written, is named, and the other automations, and the
+watch of GitHub, go on: `hive watch` then exits 1.
 
 ## Let a session run commands
 

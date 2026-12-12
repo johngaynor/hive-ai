@@ -13,7 +13,7 @@ function treesFile(home: string): string {
   return path.join(home, "trees.json");
 }
 
-/** Each listed tree's folder, by its name; `{}` when none is listed. */
+/** Each listed tree's folder, by its name; `{}` when none is listed. Throws, saying why, when the file can't be read. */
 export function readTrees(home: string): Record<string, string> {
   let text: string;
   try {
@@ -22,7 +22,12 @@ export function readTrees(home: string): Record<string, string> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
     throw error;
   }
-  const trees: unknown = JSON.parse(text);
+  let trees: unknown;
+  try {
+    trees = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${treesFile(home)} is not JSON hive can read: ${(error as Error).message}`);
+  }
   if (typeof trees !== "object" || trees === null || Array.isArray(trees)) {
     throw new Error(`${treesFile(home)} does not hold an object`);
   }

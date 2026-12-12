@@ -2,7 +2,8 @@
 // waits on GitHub, then the trigger pass (triggers/pass.ts) over the
 // automations of the trees this machine lists: once with --once, or every
 // HIVE_WATCH_INTERVAL seconds, 60 unless it is set, until a pass finds no run
-// that waits on GitHub. It refuses, and changes nothing, when it is run from
+// that waits on GitHub. A schedule waits on no run, so it fires at the next
+// pass after its fire time: with no run waiting, that is the next hive watch. It refuses, and changes nothing, when it is run from
 // inside a run's session, which HIVE_RUN marks, as hive answer does: what it
 // records is what a human did on GitHub. With gh signed out, it says so and
 // changes no run that waits on GitHub, though the trigger pass, which needs no
@@ -41,8 +42,14 @@ export async function runWatch(once: boolean, seconds: number, home: string, env
   let failed = false;
   for (;;) {
     const pass = await watchPass(home, env, output);
-    const triggered = await triggerPass(home, env, output, new Date(), thisHive());
-    if (!triggered.ok) failed = true;
+    try {
+      const triggered = await triggerPass(home, env, output, new Date(), thisHive());
+      if (!triggered.ok) failed = true;
+    } catch (error) {
+      // The pass names what fails with each automation, so this is only a guard: the watch of GitHub goes on.
+      output.err(`hive: the trigger pass failed: ${(error as Error).message}`);
+      failed = true;
+    }
     if (pass.signedOut !== undefined) {
       output.err(`hive: gh is not signed in: ${pass.signedOut}`);
       output.err("hive: sign in with gh auth login, then run hive watch again; no run that waits on GitHub was changed");

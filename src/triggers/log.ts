@@ -1,7 +1,8 @@
 // The intake log: what hive watch's trigger pass did with the automations of
-// this machine's trees, at HIVE_HOME/triggers/log.jsonl, one event as JSON on
-// each line, never rewritten. When each schedule last fired, or was first
-// seen, is a fold over it, as a run's state is over the run's log.
+// this machine's trees, and when hive tree set and hive tree remove changed
+// the list of them, at HIVE_HOME/triggers/log.jsonl, one event as JSON on each
+// line, never rewritten. When each schedule last fired, or was first seen, is
+// a fold over it, as a run's state is over the run's log.
 //
 // A fire is claimed before its run starts, by an exclusive create of a file in
 // HIVE_HOME/triggers/claims/, named by a hash of what names the fire, so that
@@ -50,7 +51,29 @@ export interface SkippedIntake {
   reason: string | null;
 }
 
-export type IntakeEvent = SeenIntake | FiredIntake | SkippedIntake;
+/**
+ * A schedule the pass ran before that it runs no more, in a tree that still
+ * resolves: its automation was disabled, removed, or aimed elsewhere, or the
+ * trigger was removed or changed. Should it run again, it is seen anew.
+ */
+export interface GoneIntake extends ScheduleId {
+  kind: "gone";
+  at: string;
+}
+
+/**
+ * hive tree set listing a tree under a name, in a folder it was not listed
+ * in, or hive tree remove taking it off, with `folder` null. What was logged
+ * of the tree's schedules before it counts no more: each is seen anew.
+ */
+export interface ListedIntake {
+  kind: "listed";
+  at: string;
+  tree: string;
+  folder: string | null;
+}
+
+export type IntakeEvent = SeenIntake | FiredIntake | SkippedIntake | GoneIntake | ListedIntake;
 
 export function triggersDir(home: string): string {
   return path.join(home, "triggers");
@@ -83,19 +106,22 @@ export function readIntake(home: string): IntakeEvent[] {
     });
 }
 
-/** Adds an event to the end of the intake log. */
+/** Adds an event to the end of the intake log, making its folder if it must. */
 export function appendIntake(home: string, event: IntakeEvent): void {
   mkdirSync(triggersDir(home), { recursive: true });
   appendFileSync(intakeFile(home), `${JSON.stringify(event)}\n`);
 }
 
+/** That a claim is this process's, or that another claimed it first: its file, and the pid it holds, when it can be read. */
+export type Claimed = { ok: true } | { ok: false; file: string; pid: number | null };
+
 /**
  * Claims what `key` names for this process, with an exclusive create of a
  * file named by its hash in triggers/claims/, which holds the key and the
- * claimant's pid. Gives whether this process has it: `false` when another
- * claimed it first.
+ * claimant's pid. Throws when the claim's file can't be made for another
+ * reason than that it is there.
  */
-export function claim(home: string, key: string): boolean {
+export function claim(home: string, key: string): Claimed {
   const dir = path.join(triggersDir(home), "claims");
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, createHash("sha256").update(key).digest("hex"));
@@ -103,18 +129,48 @@ export function claim(home: string, key: string): boolean {
   try {
     fd = openSync(file, "wx");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    let pid: number | null = null;
+    try {
+      // The claimant writes its pid just after it makes the file, so it may not be there yet.
+      const held = Number.parseInt(readFileSync(file, "utf8").split("\n")[1] ?? "", 10);
+      if (Number.isInteger(held)) pid = held;
+    } catch {
+      pid = null;
+    }
+    return { ok: false, file, pid };
   }
   try {
     writeSync(fd, `${key}\n${process.pid}\n`);
   } finally {
     closeSync(fd);
   }
-  return true;
+  return { ok: true };
 }
 
 /** Whether an event is of the schedule `id`. */
-export function ofSchedule(event: IntakeEvent, id: ScheduleId): event is SeenIntake | FiredIntake {
-  return event.kind !== "skipped" && event.tree === id.tree && event.automation === id.automation && event.schedule === id.schedule;
+export function ofSchedule(event: IntakeEvent, id: ScheduleId): event is SeenIntake | FiredIntake | GoneIntake {
+  return (
+    (event.kind === "seen" || event.kind === "fired" || event.kind === "gone") &&
+    event.tree === id.tree &&
+    event.automation === id.automation &&
+    event.schedule === id.schedule
+  );
+}
+
+/**
+ * The events of the schedule `id` that still count: those since its tree was
+ * last listed or taken off the list, and since the schedule last went, or
+ * last took another cron than `cron`. None when it is to be seen anew.
+ */
+export function scheduleHistory(intake: readonly IntakeEvent[], id: ScheduleId, cron: string): (SeenIntake | FiredIntake)[] {
+  const listed = intake.findLastIndex((event) => event.kind === "listed" && event.tree === id.tree);
+  const events = intake.slice(listed + 1).filter((event) => ofSchedule(event, id));
+  const counted: (SeenIntake | FiredIntake)[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.kind === "gone" || event.cron !== cron) break;
+    counted.unshift(event);
+  }
+  return counted;
 }

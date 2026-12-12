@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -21,7 +21,7 @@ test("hive tree set lists each tree in HIVE_HOME, in place of the one listed und
   assert.equal(first.stdout, `nightly: ${MINIMAL}\n`);
   assert.equal(runCli(["tree", "set", "shop", MINIMAL], { env }).code, 0);
   assert.deepEqual(trees(home), { nightly: MINIMAL, shop: MINIMAL });
-  assert.deepEqual(readdirSync(home), ["trees.json"]);
+  assert.deepEqual(readdirSync(home).sort(), ["trees.json", "triggers"]);
 
   const again = runCli(["tree", "set", "nightly", ONE_STAGE], { env });
   assert.equal(again.code, 0, again.stderr);
@@ -31,9 +31,17 @@ test("hive tree set lists each tree in HIVE_HOME, in place of the one listed und
   assert.equal(removed.code, 0, removed.stderr);
   assert.equal(removed.stdout, "nightly: removed\n");
   assert.deepEqual(trees(home), { shop: MINIMAL });
+
+  // Each change of the list is logged, so that the schedules of a tree listed again are seen anew; one that changes nothing is not.
+  assert.equal(runCli(["tree", "set", "shop", MINIMAL], { env }).code, 0);
+  const listed = readFileSync(path.join(home, "triggers", "log.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(
+    listed.map((event) => [event.kind, event.tree, event.folder]),
+    [["listed", "nightly", MINIMAL], ["listed", "shop", MINIMAL], ["listed", "nightly", ONE_STAGE], ["listed", "nightly", null]],
+  );
 });
 
-const refused: { name: string; args: (t: TestContext) => string[]; error: RegExp }[] = [
+const refused: { name: string; args: (t: TestContext) => string[]; error: RegExp; trees?: string }[] = [
   {
     name: "a folder that is not a valid tree, with why",
     args: (t) => ["set", "broken", writeTree(t, { "factory.yaml": "schemaVersion: \"0.1\"\nname: Broken\n" })],
@@ -46,16 +54,34 @@ const refused: { name: string; args: (t: TestContext) => string[]; error: RegExp
   },
   { name: "a name that is not a tree's", args: () => ["set", "../up", MINIMAL], error: /^hive: \.\.\/up is not a tree's name/ },
   { name: "a remove of a name that is not listed", args: () => ["remove", "nightly"], error: /^hive: no tree is listed as nightly, so nothing was removed$/m },
+  {
+    name: "a set over a trees.json hive can't read",
+    args: () => ["set", "nightly", MINIMAL],
+    trees: '{"shop":',
+    error: /^hive: .+trees\.json is not JSON hive can read: .+\nhive: nightly was not listed\n$/,
+  },
+  {
+    name: "a remove from a trees.json hive can't read",
+    args: () => ["remove", "shop"],
+    trees: '{"shop":',
+    error: /^hive: .+trees\.json is not JSON hive can read: .+\nhive: shop was not removed\n$/,
+  },
 ];
 
 for (const row of refused) {
   test(`hive tree refuses ${row.name}, and lists nothing`, (t) => {
     const home = tempHome(t);
+    const file = path.join(home, "trees.json");
+    if (row.trees !== undefined) {
+      mkdirSync(home, { recursive: true });
+      writeFileSync(file, row.trees);
+    }
     const run = runCli(["tree", ...row.args(t)], { env: { HIVE_HOME: home } });
     assert.equal(run.code, 1);
     assert.equal(run.stdout, "");
     assert.match(run.stderr, row.error);
-    assert.equal(existsSync(path.join(home, "trees.json")), false);
+    assert.equal(existsSync(file) ? readFileSync(file, "utf8") : undefined, row.trees);
+    assert.equal(existsSync(path.join(home, "triggers")), false);
   });
 }
 

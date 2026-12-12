@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -38,10 +40,10 @@ const FOREMAN = "---\nworkerRole: foreman\n---\nYou are the foreman.\n";
 
 const BODY = "Tidy the docs, and say what you changed.";
 
-/** An automation of the foreman with the model its runs take, on the schedule `cron`, named nightly. */
-function scheduled(cron = '"@daily"'): string {
+/** An automation of the foreman with the model its runs take, on the schedule `cron`, named nightly, with more frontmatter from a row. */
+function scheduled(cron = '"@daily"', more = ""): string {
   return `---
-model: claude-nightly-model
+${more}model: claude-nightly-model
 triggers:
   - provider: schedule
     event: cron_fired
@@ -197,7 +199,7 @@ const once: { name: string; passes: (s: Setup) => Promise<Pass[]>; runs: number;
       assert.equal(start.trigger.due, "2026-12-14T00:00:00.000Z");
       assert.match(
         start.ask,
-        /for its fire time 2026-12-14T00:00:00\.000Z\. The fire is late: it stands for the 3 fire times that came due since 2026-12-11T00:00:00\.000Z, while no hive watch ran\.$/,
+        /for its fire time 2026-12-14T00:00:00\.000Z\. The fire is late: it stands for the 3 fire times that came due since 2026-12-11T00:00:00\.000Z, with no pass of hive watch between them, and was picked up at 2026-12-14T09:00:00\.000Z\.$/,
       );
       const log = runCli(["log", late], { env: { HIVE_HOME: s.home } });
       assert.match(log.stdout.split("\n")[0]!, /, for its fire time 2026-12-14T00:00:00\.000Z, late, for 3 fire times$/);
@@ -257,5 +259,80 @@ test("hive watch runs the trigger pass after its watch pass, with no run waiting
     watched.stderr,
     /^hive: nightly: automations\/nightly: the schedule nightly, @daily: seen for the first time, so it fires from its next fire time on\nhive: no run waits on GitHub\n$/,
   );
-  assert.deepEqual(readFileSync(path.join(s.home, "triggers", "log.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line).kind), ["seen"]);
+  assert.deepEqual(readFileSync(path.join(s.home, "triggers", "log.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line).kind), ["listed", "seen"]);
+});
+
+/** Rewrites the tree's automation nightly, as a human editing the tree does. */
+function rewrite(s: Setup, text: string): void {
+  writeFileSync(path.join(s.tree, "automations", "nightly", "automation.md"), text);
+}
+
+const stops: { name: string; change: (s: Setup) => void; gap: boolean; restore: (s: Setup) => void }[] = [
+  {
+    name: "an automation disabled while a pass ran, then enabled again",
+    change: (s) => rewrite(s, scheduled('"@daily"', "enabled: false\n")),
+    gap: true,
+    restore: (s) => rewrite(s, scheduled()),
+  },
+  {
+    name: "a tree taken off the list, then listed again",
+    change: (s) => assert.equal(runCli(["tree", "remove", "nightly"], { env: { HIVE_HOME: s.home } }).code, 0),
+    gap: true,
+    restore: (s) => assert.equal(runCli(["tree", "set", "nightly", s.tree], { env: { HIVE_HOME: s.home } }).code, 0),
+  },
+  { name: "a schedule whose cron changed", change: () => {}, gap: false, restore: (s) => rewrite(s, scheduled('"0 6 * * *"')) },
+];
+
+for (const row of stops) {
+  test(`${row.name} is seen anew, firing nothing for the time it was not run, then fires on time`, async (t) => {
+    const s = setup(t);
+    await pass(s, SEEN);
+    assert.equal((await pass(s, DAY_AFTER)).result.started.length, 1);
+    row.change(s);
+    if (row.gap) assert.deepEqual((await pass(s, "2026-12-12T12:00:00Z")).result, { started: [], ok: true });
+    row.restore(s);
+    const back = await pass(s, "2026-12-14T12:00:00Z");
+    assert.deepEqual(back.result, { started: [], ok: true }, back.err);
+    assert.match(back.err, /: the schedule nightly, .+: seen anew, so it fires from its next fire time on$/m);
+    const next = await pass(s, "2026-12-15T06:00:30Z");
+    assert.equal(next.result.started.length, 1, next.err);
+    assert.equal(startOf(s, next.result.started[0]!.run).trigger.fires, 1);
+    await settle(s);
+  });
+}
+
+test("a fire whose run can't start, as for a repos.json hive can't read, is logged with why, once, and the pass says so", async (t) => {
+  const s = setup(t);
+  await pass(s, SEEN);
+  writeFileSync(path.join(s.home, "repos.json"), "{not json");
+  const due = await pass(s, DAY_AFTER);
+  assert.equal(due.result.ok, false);
+  assert.deepEqual(due.result.started, []);
+  assert.match(due.err, /^hive: .*repos\.json is not JSON hive can read: .+$/m);
+  assert.match(due.err, /^hive: nightly: automations\/nightly: the schedule nightly, @daily: came due at 2026-12-11T00:00:00\.000Z, and no run was started$/m);
+  const fired = readFileSync(path.join(s.home, "triggers", "log.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)).at(-1);
+  assert.equal(fired.kind, "fired");
+  assert.equal(fired.run, null);
+  assert.match(fired.refused[0], /repos\.json is not JSON hive can read/);
+  assert.deepEqual(await pass(s, DAY_AFTER), { result: { started: [], ok: true }, err: "" });
+  assert.deepEqual(runs(s), []);
+});
+
+test("a fire claimed by a hive that ended before it logged the fire is named, for a human to remove, and starts nothing", async (t) => {
+  const s = setup(t);
+  await pass(s, SEEN);
+  const key = JSON.stringify(["nightly", "nightly", "nightly", "2026-12-11T00:00:00.000Z"]);
+  const claims = path.join(s.home, "triggers", "claims");
+  mkdirSync(claims, { recursive: true });
+  const file = path.join(claims, createHash("sha256").update(key).digest("hex"));
+  const dead = spawnSync("true").pid!;
+  writeFileSync(file, `${key}\n${dead}\n`);
+  const due = await pass(s, DAY_AFTER);
+  assert.equal(due.result.ok, false);
+  assert.deepEqual(due.result.started, []);
+  assert.ok(
+    due.err.includes(`its fire time 2026-12-11T00:00:00.000Z was claimed by hive, pid ${dead}, which ended before it logged the fire: remove ${file} to fire it`),
+    due.err,
+  );
+  assert.deepEqual(runs(s), []);
 });

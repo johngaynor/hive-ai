@@ -49,7 +49,12 @@ export function readRepos(home: string): Record<string, string> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
     throw error;
   }
-  const repos: unknown = JSON.parse(text);
+  let repos: unknown;
+  try {
+    repos = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${path.join(home, "repos.json")} is not JSON hive can read: ${(error as Error).message}`);
+  }
   if (typeof repos !== "object" || repos === null || Array.isArray(repos)) {
     throw new Error(`${path.join(home, "repos.json")} does not hold an object`);
   }

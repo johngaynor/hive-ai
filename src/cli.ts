@@ -106,7 +106,9 @@ place of any listed under the name before, and refuses a folder that is not
 a valid tree, with each error, as hive validate prints them.
 
 hive tree remove takes the tree listed under <name> off the list, and
-refuses a name that is not listed.
+refuses a name that is not listed. Each change of the list is logged in
+HIVE_HOME/triggers/log.jsonl, so that the schedules of a tree listed again
+are seen anew, and fire nothing for the time it was not listed.
 
 Exits 0 when it is done, 1 when it is refused, and 2 on a usage error.
 `;
@@ -349,9 +351,14 @@ logs the run's start, then hands it to a hive resume of its own, detached,
 with its output in runs/<run>/resume.1.log. Each fire starts one run, which
 the pass claims in HIVE_HOME/triggers/claims/ and logs in
 HIVE_HOME/triggers/log.jsonl. A schedule seen for the first time fires
-nothing, and a fire missed while no hive watch ran starts one run, late, for
-all the fire times it missed. An automation hive does not take yet, as one
-of another provider, or of a stage, is named, with why, and starts nothing.
+nothing, as does one seen anew: one whose tree was listed again, whose cron
+changed, or that a pass found not run, as with its automation disabled.
+Fire times that came due with no pass between them, as while no hive watch
+ran, start one run, late, for all of them. An automation hive does not take
+yet, as one of another provider, or of a stage, is named, with why, and
+starts nothing. A schedule fires only at a pass, and with no run waiting on
+GitHub, hive watch runs one pass and exits: run hive watch --once each
+minute, as from the machine's crontab, for each fire to be on time.
 
 With --once it runs one pass. Otherwise it runs a pass every
 HIVE_WATCH_INTERVAL seconds, 60 unless it is set, until a pass finds no run
