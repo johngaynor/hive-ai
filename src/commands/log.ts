@@ -29,8 +29,13 @@ export function formatEvent(event: RunEvent): string {
     case "start": {
       const repos = event.repositories.map((repo) => {
         const commit = repo.commit.slice(0, 7);
-        // A start an earlier hive logged names no branch.
-        if (repo.branch === undefined) return `${repo.owner}/${repo.name}@${commit}`;
+        // A start an earlier hive logged names no branch, nor where its commit came from.
+        if (repo.branch === undefined && repo.from === undefined) return `${repo.owner}/${repo.name}@${commit}`;
+        // A benchmark's trial makes no branch.
+        if (repo.branch === undefined) {
+          if (repo.from === "pin") return `${repo.owner}/${repo.name} detached at its pinned commit ${commit}`;
+          return `${repo.owner}/${repo.name} detached from ${repo.from === "origin" ? `origin/${repo.base}` : "HEAD"}@${commit}`;
+        }
         const from = repo.from === "origin" ? `origin/${repo.base}` : "HEAD";
         return `${repo.owner}/${repo.name} on ${repo.branch} from ${from}@${commit}`;
       });

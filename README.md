@@ -88,7 +88,9 @@ are inherited from `scorerDefaults`, by the rules above: an omitted field
 inherits, `runner: null` inherits, and `secrets` or `mcpServers` replaces the
 inherited one, with `[]` or `{}` clearing it. A scorer never takes a model
 from `workerDefaults`: one that neither it nor `scorerDefaults` sets is `""`,
-which leaves it to Claude Code.
+which leaves it to Claude Code. The model keeps `scorerDefaults`' own model
+too, as `scorerDefaults.model`, `""` when it sets none, for a judge that is no
+scorer's, as a benchmark's correctness scorer.
 
 Benchmark suites are keyed by their slug too, and keep their `name`. Each has
 what it benchmarks, as `target`, its `correctnessScorer`, its
@@ -100,7 +102,8 @@ owner may hold a `/`, and the name is what follows the last one.
 `examples/sdlc` declares a scorer, `review-rigour`, of its review stage, and
 a suite, `footer`, of the whole blueprint, with one task at a pinned commit
 of hive-ai and two configurations, each with another model for the foreman.
-Hive reads them, but runs neither yet.
+`hive score` scores a run with the scorer, and `hive benchmark` runs the
+suite.
 
 ## Hive's home
 
@@ -1032,6 +1035,95 @@ still running, stopped, waiting at a gate or waiting for the checks of its
 pull requests. It exits 0 when every target is scored, 1 when one has no
 score or it refuses, and 2 on a usage error, as a `HIVE_JUDGE_TIMEOUT` that
 is not a positive number of seconds, at most 31536000, a year.
+
+## Run a benchmark
+
+```sh
+hive benchmark examples/sdlc footer
+```
+
+`hive benchmark <tree> <suite>` runs the benchmark suite in the tree's
+`benchmarks/<suite>/`, as the tree is now, which section 5.8 of the spec
+describes: each of its tasks once under each of its configurations, or once
+when it has none, as a trial, one at a time, in the suite's order of tasks
+and then of configurations. Each trial is judged against its task's
+`successCriteria`, and the result is kept, so that two versions of a factory
+can later be compared on the same tasks.
+
+A trial is a run of its own in `HIVE_HOME/runs/`, which `hive log` shows and
+`hive score` can score, of a model derived from the tree's, with nothing in
+the tree changed:
+
+- Each worker a configuration names takes its `model` or `harness`, as a
+  worker's own would override `workerDefaults`.
+- A suite with a `worker` runs that worker alone on the task's prompt, with
+  no blueprint, as the run's lead.
+- A suite with a `stage` runs a blueprint of that stage alone: it is entered
+  first, has no gates, and goes to `end`. A delivery stage can't be one, and
+  such a trial is not run.
+- A suite with `scopeMode: task` runs the whole blueprint, with each edge into
+  a delivery stage going to `end` instead, so that no trial pushes or opens a
+  pull request, and none needs `gh`.
+
+Each repository a task pins in its `startingRepoRefs` is a worktree detached
+at the commit it pins, which hive looks for in the clone set with
+`hive repo set`, and otherwise fetches from the clone's origin by its SHA,
+with nothing that can ask. The run's start logs it with `from: "pin"`. A
+pinned repository the factory does not prepare is prepared too, and one it
+does not declare needs a clone set all the same. Every other repository a run
+prepares starts where a run's branch would, at origin's default branch or
+else the clone's HEAD, but detached, so that a trial makes no branch.
+
+A trial that comes to a gate ends there: hive logs the gate, then the run's
+end, as done, with a reason that names the gate, so that `hive waiting` does
+not list it and no one is asked to answer it. It is judged on its work so
+far. So a trial of `examples/sdlc`'s `footer` suite stops at plan's
+approval, and never builds.
+
+Then the suite's correctness scorer judges the trial's run as `hive score`
+judges a whole run, from `run.md`, the transcripts of its sessions and the
+patch of each worktree from the commit it started at: does the work meet
+the task's `successCriteria`? It gives `pass` or `fail`, with its reason.
+Its model is the suite's `correctnessScorer.model`, else `scorerDefaults`',
+else Claude Code's own. A judge has `HIVE_JUDGE_TIMEOUT` seconds to answer,
+as for `hive score`.
+
+The result is an append-only log at `HIVE_HOME/benchmarks/<id>/log.jsonl`,
+whose id is made as a run's is. It names the suite, the tree's folder, the
+commit of the git clone the tree is in, or `null` outside one or when the
+commit does not hold the tree's `factory.yaml`, as for a tree in a folder the
+clone ignores, and whether `git status` showed a change since in the tree's
+folder or in a file of the tree hive read, though git ignores it, then, for each task and
+configuration, the trial's run as it starts, and its verdict and reason, or
+why it was not run or not judged.
+
+A trial is not run, and the suite's other trials still are, when its task
+pins a commit the repository's clone can't have, from itself or its origin,
+or a repository with no clone set, each naming the repository and the commit,
+or when hive would refuse its run, as it refuses a run of the tree. A trial
+is not judged when its run did not end, when a session's transcript can no
+longer be found or its material could not be written, or when its judge
+failed, gave no answer in time, gave no label, or gave one that is neither
+`pass` nor `fail`.
+
+It prints a line for each trial, then the result's id and how many trials
+passed:
+
+```
+the task add-footer under sonnet: fail, in run 20261212T055237Z-a1b2. The run stopped at plan's approval, before README.md changed.
+the task add-footer under opus: not judged, in run 20261212T055912Z-e5f6, since the judge gave no answer within 1200 seconds, so hive stopped it.
+Benchmark 20261212T055230Z-c3d4 of Footer, kept in /Users/me/.hive/benchmarks/20261212T055230Z-c3d4: 0 of 2 trials passed (0%).
+```
+
+An interrupt, a terminate or a hangup is passed on to the session at work,
+as `hive run` passes it, and stops the benchmark once that trial has ended,
+with the trials after it not run. A benchmark that was stopped or killed is
+not picked up again.
+
+It refuses, says why, and runs nothing, for a tree that is not valid, and a
+suite the tree does not declare, naming those it does. It exits 0 when every
+trial ran and was judged, 1 when one was not or it refuses, and 2 on a usage
+error, as a `HIVE_JUDGE_TIMEOUT` that is not a positive number of seconds.
 
 ## Develop
 

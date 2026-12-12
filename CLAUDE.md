@@ -32,15 +32,16 @@ An area is one file, `test/<area>.test.ts`, run with
 
 | A change to | Needs |
 |---|---|
-| `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate`, `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch` and `score` |
-| `src/model.ts` | `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch` and `score` |
+| `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate`, `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/model.ts` | `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
 | `src/commands/resolve.ts` | `resolve` |
-| `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `blueprint`, `resume`, `gates`, `handoff`, `install`, `deliver`, `watch` and `score` |
-| `src/home.ts`, `src/commands/repo.ts` | `repo`, `run`, `blueprint`, `resume` and `gates` |
-| `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch` and `score` |
-| `src/blueprint.ts` | `run`, `blueprint`, `resume`, `gates`, `handoff`, `deliver` and `watch` |
-| `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch` and `score` |
-| `src/score.ts`, `src/harness/judge.ts`, `src/harness/transcript.ts`, `src/commands/score.ts` | `score` |
+| `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `blueprint`, `resume`, `gates`, `handoff`, `install`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/home.ts`, `src/commands/repo.ts` | `repo`, `run`, `blueprint`, `resume`, `gates` and `benchmark` |
+| `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/blueprint.ts` | `run`, `blueprint`, `resume`, `gates`, `handoff`, `deliver`, `watch` and `benchmark` |
+| `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/score.ts`, `src/harness/judge.ts`, `src/harness/transcript.ts`, `src/commands/score.ts` | `score` and `benchmark` |
+| `src/benchmark.ts`, `src/store/benchmarks.ts`, `src/commands/benchmark.ts` | `benchmark` |
 | `src/deliver.ts`, `src/forge/**`, `test/fixtures/fake-gh` | `deliver`, `run`, `blueprint`, `gates` and `watch` |
 | `src/commands/resume.ts` | `resume`, `gates`, `deliver` and `watch` |
 | `src/gates.ts`, `src/commands/answer.ts` | `gates`, `handoff`, `blueprint`, `resume`, `deliver` and `watch` |
@@ -57,7 +58,11 @@ for it.
 
 - **Only the loader reads a tree's files.** `src/loader/` reads and checks a
   tree, and everything else is given what it returns. It follows no symlinks,
-  and never reads outside the tree's root.
+  and never reads outside the tree's root, but for one call: `treeVersion`,
+  in `src/loader/read.ts`, asks git which commit of its clone the tree is in,
+  and whether the tree's files have changed since, for a benchmark's result,
+  and git reads the clone's `.git`, the `.gitignore` files above the tree and
+  the git config for that.
 - **The schemas in `schemas/ofs-0.1/` are never edited.** They are Warp's, copied
   byte for byte at the commit `SOURCE.md` names.
 - **Hive's own keys in a tree go under `x-hive`.** OFS allows extension keys

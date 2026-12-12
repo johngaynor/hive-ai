@@ -8,6 +8,7 @@
 // frontmatter, keeping the body after them as the worker's prompt or the
 // scorer's rubric.
 
+import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -242,6 +243,57 @@ function listFolder(root: string, rel: string, errors: TreeError[], options: { d
   return listed
     .filter((entry) => options.dotNames === true || !entry.name.startsWith("."))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** Which version of a tree a benchmark ran: the commit of the git clone it is in, and whether its files have changed since. */
+export interface TreeVersion {
+  /**
+   * The commit the clone's HEAD is at, or `null` when the tree is in no git
+   * clone, or one with no commit, or its factory.yaml is not in that commit,
+   * as for a tree in a folder the clone ignores.
+   */
+  commit: string | null;
+  /** Whether git sees a change in the tree's files since that commit, or `null` with no commit. */
+  changed: boolean | null;
+}
+
+/**
+ * The commit the git clone that holds the tree is at, and whether the tree
+ * has changed since: whether `git status` sees a change in its folder, or in
+ * any of `files`, the files of the tree the loader read, from its root, each
+ * of which counts though git ignores it. git reads the clone's .git, the
+ * .gitignore files above the tree and the git config for it, outside the
+ * tree's root, which CLAUDE.md allows here alone; it reaches no
+ * remote and takes no lock. Each path is given to git as it is named, never
+ * as a pattern, so that a file named with `*`, `?`, `[` or a leading `:`
+ * names that file alone.
+ */
+export function treeVersion(root: string, files: readonly string[]): TreeVersion {
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "1" };
+  const git = (...args: string[]) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env });
+  const ran = (result: ReturnType<typeof git>) => result.error === undefined && result.status === 0;
+  const head = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}");
+  if (!ran(head)) return { commit: null, changed: null };
+  const commit = head.stdout.trim();
+  // A tree whose factory.yaml the commit does not hold is not in it at all.
+  const tracked = git("ls-tree", "--name-only", commit, "--", "factory.yaml");
+  if (!ran(tracked) || tracked.stdout.trim() === "") return { commit: null, changed: null };
+  const folder = git("status", "--porcelain", "--untracked-files=all", "--", ".");
+  // With no path, git status would look at the whole clone.
+  const read = files.length === 0 ? null : git("status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--", ...files);
+  if (!ran(folder) || (read !== null && !ran(read))) return { commit, changed: null };
+  return { commit, changed: folder.stdout.trim() !== "" || (read !== null && read.stdout.trim() !== "") };
+}
+
+/** Every file of the tree the loader read, from its root, as `readTree` gives them, and each stage prompt file the model names. */
+export function treeFiles(tree: Tree, promptFiles: readonly string[]): string[] {
+  return [
+    ...(tree.factory === undefined ? [] : [tree.factory.file]),
+    ...tree.workers.map((worker) => worker.file),
+    ...tree.scorers.map((scorer) => scorer.file),
+    ...tree.benchmarks.flatMap((suite) => [suite.file, ...suite.tasks.map((task) => task.file)]),
+    ...promptFiles,
+  ];
 }
 
 /** Reads a file of the tree as text with LF line endings, or records why it can't. */

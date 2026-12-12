@@ -18,10 +18,15 @@
 // to ask to merge once they pass, and to end the run on a merge. A run whose
 // blueprint has one starts only when each repository it prepares is on
 // GitHub, with an origin that names it there, and gh is signed in.
+//
+// A benchmark's trial (benchmark.ts) is run the same way, from a model derived
+// for it, with no delivery stage, from the commits its task pins: each
+// worktree is made detached, so that it makes no branch, and a trial that
+// comes to a gate ends there, as done, rather than waiting for an answer.
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { checkClone, cloneOf, headCommit, readRepos, repoKey } from "./home.ts";
+import { checkClone, cloneOf, foldedRepoKey, headCommit, readRepos, repoKey } from "./home.ts";
 import { checkBlueprint, isDelivery, runStages } from "./blueprint.ts";
 import { forgeFor } from "./forge/forge.ts";
 import { STOP_GRACE_MS, startSession } from "./harness/claude-code.ts";
@@ -31,8 +36,8 @@ import { listed } from "./handoff.ts";
 import type { Output } from "./commands/validate.ts";
 import { readTree } from "./loader/read.ts";
 import { DEFAULT_HARNESS, resolve } from "./loader/resolve.ts";
-import type { Repository, ResolvedFactory } from "./model.ts";
-import { addWorktree, originUrl, startPoint } from "./runner/worktree.ts";
+import type { RepoPin, Repository, ResolvedFactory } from "./model.ts";
+import { addWorktree, originUrl, pinnedCommit, startPoint } from "./runner/worktree.ts";
 import { appendEvent, foldRun, makeRun, readEvents } from "./store/log.ts";
 import type { HandoffEvent, Pull, RunRepository } from "./store/log.ts";
 
@@ -69,14 +74,68 @@ export function preparedRepositories(factory: ResolvedFactory): Repository[] {
 
 /** Runs the tree's foreman on the ask, and gives hive run's exit code. */
 export async function runForeman(treePath: string, ask: string, options: RunOptions): Promise<number> {
-  const { home, env, output, hive } = options;
+  const { output } = options;
   const result = resolve(readTree(treePath));
   if (!result.ok) {
     for (const error of result.errors) output.err(formatError(error));
     output.err(`hive: ${treePath} is not a valid tree, so nothing was started`);
     return 1;
   }
-  const factory = result.factory;
+  const ran = await runModel(result.factory, treePath, ask, options);
+  if (!ran.started) {
+    for (const problem of ran.problems) output.err(`hive: ${problem}`);
+    output.err(`hive: nothing was started`);
+    return 1;
+  }
+  return ran.code;
+}
+
+/**
+ * A benchmark's trial, which a run of a model derived for it is: the commits
+ * its task pins, each repository's worktree made detached at its pin, and
+ * every other one detached where a run's would start, so that a trial makes
+ * no branch. A pinned repository the model does not prepare is prepared too.
+ * A trial that comes to a gate ends there, as done, judged on its work so far.
+ */
+export interface Trial {
+  pins: RepoPin[];
+  /** Called once the trial's run is made, and its start logged, before anything of it runs. */
+  started?: (run: RunFolder) => void;
+  /**
+   * The stop signal the benchmark has been sent, if any. Once it has one, no
+   * further repository is checked, no git command or gh is started, and the
+   * trial is refused before anything is made.
+   */
+  stopping?: () => NodeJS.Signals | null;
+}
+
+/**
+ * The stop signal the trial's benchmark has been sent, if any, once the event
+ * loop has turned, so that a signal that came while synchronous git ran, and
+ * whose handler has not run yet, is seen. `null` for a run that is no trial.
+ */
+async function stoppedBy(trial: Trial | undefined): Promise<NodeJS.Signals | null> {
+  if (trial?.stopping === undefined) return null;
+  await new Promise((resolve) => setImmediate(resolve));
+  return trial.stopping();
+}
+
+/** How a run of a model went: refused, with every problem found, and nothing made, or run, with hive's exit code. */
+export type ModelRun = { started: false; problems: string[] } | { started: true; run: RunFolder; code: number };
+
+/**
+ * Runs the model's foreman on the ask, as hive run does, or for a trial, as a
+ * benchmark's trial runs, from the commits its task pins. Everything that
+ * could refuse it is checked before anything is made.
+ */
+export async function runModel(
+  factory: ResolvedFactory,
+  treePath: string,
+  ask: string,
+  options: RunOptions,
+  trial?: Trial,
+): Promise<ModelRun> {
+  const { home, env, output, hive } = options;
   const foreman = factory.workers[factory.foreman]!;
 
   const problems: string[] = [];
@@ -91,33 +150,66 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
       `the foreman ${foreman.name} runs on the ${foreman.harness.type} harness, and hive runs only ${DEFAULT_HARNESS} so far`,
     );
   }
+  // A trial's pins, by the owner/name of their repositories, case folded, since hive keeps one clone for each.
+  const pins = new Map<string, RepoPin>();
+  for (const pin of trial?.pins ?? []) {
+    const key = foldedRepoKey(pin);
+    const pinned = pins.get(key);
+    if (pinned !== undefined && pinned.commit.toLowerCase() !== pin.commit.toLowerCase()) {
+      problems.push(`the task pins ${repoKey(pin)} at more than one commit, ${pinned.commit} and ${pin.commit}`);
+    }
+    pins.set(key, pinned ?? pin);
+  }
   // A run that delivers puts each repository's work up on GitHub.
   const delivery = Object.values(factory.blueprint?.stages ?? {}).find(isDelivery)?.name ?? null;
   const delivered: string[] = [];
   // Each one's branch is named once the run has its id.
   const found: (Omit<RunRepository, "branch"> & { warning: string | null })[] = [];
-  const seen = new Set<string>();
+  // Each owner/name prepared so far, as it is spelled, by its folded key.
+  const seen = new Map<string, string>();
   const repos = readRepos(home);
-  for (const repo of preparedRepositories(factory)) {
+  let stopped: NodeJS.Signals | null = null;
+  for (const repo of trialRepositories(factory, [...pins.values()])) {
+    // None of the repositories after a stop signal is checked, so that none of their git is started.
+    stopped = await stoppedBy(trial);
+    if (stopped !== null) break;
     const key = repoKey(repo);
-    if (seen.has(key)) {
+    const before = seen.get(foldedRepoKey(repo));
+    if (before === key) {
       problems.push(`${key} is declared on more than one forge, and hive keeps one clone for each owner/name`);
       continue;
     }
-    seen.add(key);
+    if (before !== undefined) {
+      problems.push(
+        `${before} and ${key} are both declared, and name one repository, since owners and names are not case-sensitive, and hive keeps one clone for each owner/name`,
+      );
+      continue;
+    }
+    seen.set(foldedRepoKey(repo), key);
     // Its worktree goes at work/<owner>/<name>, so a part such as .. would put it elsewhere.
     if (!key.split("/").every((part) => part !== "" && part !== "." && part !== "..")) {
       problems.push(`${key} can't name a folder inside the run's folder`);
       continue;
     }
+    const pin = pins.get(foldedRepoKey(repo));
+    const pinned = pin === undefined ? "" : `, whose commit ${pin.commit} the task pins`;
     const clone = cloneOf(repos, repo);
     if (clone === undefined) {
-      problems.push(`no clone is set for ${key}: set one with hive repo set ${key} <path>`);
+      problems.push(`no clone is set for ${key}${pinned}: set one with hive repo set ${key} <path>`);
       continue;
     }
     const check = checkClone(clone);
     if (!check.ok) {
-      problems.push(`the clone set for ${key}: ${check.message}`);
+      problems.push(`the clone set for ${key}${pinned}: ${check.message}`);
+      continue;
+    }
+    if (pin !== undefined) {
+      const had = await pinnedCommit(check.path, pin.commit, env, undefined, trial?.stopping);
+      if (!had.ok) {
+        problems.push(`the commit ${pin.commit} of ${key}, which the task pins, can't be had from its clone ${check.path}: ${had.reason}`);
+        continue;
+      }
+      found.push({ owner: repo.owner, name: repo.name, clone: check.path, commit: had.commit, base: null, from: "pin", warning: null });
       continue;
     }
     const commit = headCommit(check.path);
@@ -150,34 +242,36 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
         : { owner: repo.owner, name: repo.name, clone: check.path, commit, base: null, from: "head", warning: start.reason },
     );
   }
+  stopped ??= await stoppedBy(trial);
   // gh must be signed in before anything is made, rather than once the run's work is done.
-  if (delivered.length > 0) {
+  if (delivered.length > 0 && stopped === null) {
     const auth = forgeFor("github", env)!.auth();
     if (!auth.ok) {
       problems.push(`the delivery stage ${delivery} puts ${listed(delivered)} up on GitHub with gh, which is not signed in: ${auth.message}`);
     }
   }
-  if (problems.length > 0) {
-    for (const problem of problems) output.err(`hive: ${problem}`);
-    output.err(`hive: nothing was started`);
-    return 1;
-  }
+  stopped ??= await stoppedBy(trial);
+  if (stopped !== null) problems.push(`hive was sent ${stopped}, so it checked nothing after it, and made no run`);
+  if (problems.length > 0) return { started: false, problems };
 
   const run = makeRun(home);
   const branch = runBranch(run.id);
   const repositories: RunRepository[] = found.map(({ warning, ...repo }) => {
     if (warning !== null) {
-      output.err(`hive: warning: ${repo.owner}/${repo.name} starts its branch ${branch} at its clone's HEAD, since ${warning}`);
+      const starts = trial === undefined ? `starts its branch ${branch}` : "starts the trial's worktree, detached,";
+      output.err(`hive: warning: ${repo.owner}/${repo.name} ${starts} at its clone's HEAD, since ${warning}`);
     }
-    return { ...repo, branch };
+    // A trial's worktrees are detached, so that it makes no branch.
+    return trial === undefined ? { ...repo, branch } : repo;
   });
   appendEvent(run.dir, { kind: "start", at: at(), tree: path.resolve(treePath), ask, factory, repositories, pid: process.pid });
+  trial?.started?.(run);
 
   // Once the start is logged, the run ends with an end, or in a blueprint stops, whatever goes wrong.
   let ending: Ending;
   try {
     const made = makeWorktrees(run, repositories);
-    if (made !== null) return failRun(run, output, made);
+    if (made !== null) return { started: true, run, code: failRun(run, output, made) };
     const spec = workerSpec(factory, foreman.name, run, home, hive);
     if (factory.blueprint !== null && first !== null) {
       ending = await runStages({
@@ -196,9 +290,45 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
       ending = await watchSession(session, () => foldRun(run.id, readEvents(home, run.id))?.handoff ?? null);
     }
   } catch (error) {
-    return failRun(run, output, `hive could not run the session: ${(error as Error).message}`);
+    return { started: true, run, code: failRun(run, output, `hive could not run the session: ${(error as Error).message}`) };
   }
-  return finishRun(run, ending, output);
+  if (trial !== undefined && ending.gate !== undefined) return { started: true, run, code: endAtGate(run, ending.gate, output) };
+  return { started: true, run, code: finishRun(run, ending, output) };
+}
+
+/**
+ * The repositories a trial prepares: those a run of the model would, and each
+ * pinned one besides, as the model declares it, or as the pin names it when
+ * the model does not declare it. A pin names a repository whatever the case
+ * of its owner and name.
+ */
+function trialRepositories(factory: ResolvedFactory, pins: RepoPin[]): Repository[] {
+  const prepared = preparedRepositories(factory);
+  const more = pins
+    .filter((pin) => !prepared.some((repo) => foldedRepoKey(repo) === foldedRepoKey(pin)))
+    .map(
+      (pin): Repository =>
+        factory.repositories.find((repo) => foldedRepoKey(repo) === foldedRepoKey(pin)) ?? {
+          owner: pin.owner,
+          name: pin.name,
+          codeForge: pin.codeForge,
+          deferred: false,
+        },
+    );
+  return [...prepared, ...more];
+}
+
+/**
+ * Ends a trial's run at the gate its stage opened: logs the gate, then the
+ * run's end, as done, with a reason that names the gate, so that no one is
+ * asked to answer it, and says so. Gives hive's exit code for done, 0.
+ */
+function endAtGate(run: RunFolder, gate: NonNullable<Ending["gate"]>, output: Output): number {
+  appendEvent(run.dir, { kind: "gate", at: at(), stage: gate.stage, gate: gate.gate, prompt: gate.prompt, answers: gate.answers });
+  const reason = `the trial ends at the gate ${gate.gate} of the stage ${gate.stage}, as a benchmark's trial does, and is judged on its work so far`;
+  appendEvent(run.dir, { kind: "end", at: at(), outcome: "done", reason, exitCode: null, signal: null });
+  output.err(`hive: run ${run.id} done: ${reason}`);
+  return 0;
 }
 
 const at = () => new Date().toISOString();
@@ -265,7 +395,8 @@ export function workerSpec(factory: ResolvedFactory, name: string, run: RunFolde
 /**
  * Makes a worktree of each repository at work/<owner>/<name> in the run's
  * folder, on the run's branch, which starts at the commit the run found, or
- * detached at it for a start an earlier hive logged with no branch. Leaves one
+ * detached at it for a repository logged with no branch: each of a
+ * benchmark's trial, and each of a start an earlier hive logged. Leaves one
  * that is there already as it is. Gives why one could not be made, or `null`.
  */
 export function makeWorktrees(run: RunFolder, repositories: RunRepository[]): string | null {

@@ -327,6 +327,7 @@ blueprint:
     },
     scorers: {},
     benchmarks: {},
+    scorerDefaults: { model: "" },
   } satisfies ResolvedFactory);
 });
 
@@ -463,31 +464,36 @@ function scorer(frontmatter: string): string {
   return `---\nname: Rigour\nscopeMode: task\nlabels:\n  - value: good\n    score: 1\n  - value: poor\n    score: 0\npassingScore: 0.5\n${frontmatter}---\nJudge it.\n`;
 }
 
-const scorerInheritance: { name: string; defaults: string; frontmatter: string; scorer: Partial<ResolvedScorer> }[] = [
+/** Each row also gives the model scorerDefaults sets, as the model keeps it, `kept`, which a scorer's own never changes. */
+const scorerInheritance: { name: string; defaults: string; frontmatter: string; scorer: Partial<ResolvedScorer>; kept: string }[] = [
   {
     name: "an omitted field inherits from scorerDefaults",
     defaults: SCORER_DEFAULTS,
     frontmatter: "",
     scorer: { model: "judge", runner: "local", secrets: ["A"], mcpServers: { docs: { url: "https://docs.example.com/mcp" } } },
+    kept: "judge",
   },
   {
     name: "no model is taken from workerDefaults, so one set at neither level is empty",
     defaults: DEFAULTS_MODEL,
     frontmatter: "",
     scorer: { model: "", runner: null, secrets: [], mcpServers: {}, samplingRate: 100 },
+    kept: "",
   },
   {
     name: "a value set on the scorer overrides",
     defaults: SCORER_DEFAULTS,
     frontmatter: "model: sonnet\nrunner: remote\nsecrets: [B]\nmcpServers:\n  tools:\n    command: tools\n",
     scorer: { model: "sonnet", runner: "remote", secrets: ["B"], mcpServers: { tools: { command: "tools" } } },
+    kept: "judge",
   },
-  { name: "runner: null inherits", defaults: SCORER_DEFAULTS, frontmatter: "runner: null\n", scorer: { runner: "local" } },
+  { name: "runner: null inherits", defaults: SCORER_DEFAULTS, frontmatter: "runner: null\n", scorer: { runner: "local" }, kept: "judge" },
   {
     name: "secrets: [] and mcpServers: {} clear",
     defaults: SCORER_DEFAULTS,
     frontmatter: "secrets: []\nmcpServers: {}\n",
     scorer: { secrets: [], mcpServers: {} },
+    kept: "judge",
   },
 ];
 
@@ -503,6 +509,7 @@ for (const row of scorerInheritance) {
     const resolved = model.scorers.rigour!;
     const picked = Object.fromEntries(Object.keys(row.scorer).map((key) => [key, resolved[key as keyof ResolvedScorer]]));
     assert.deepEqual(picked, row.scorer);
+    assert.deepEqual(model.scorerDefaults, { model: row.kept });
   });
 }
 

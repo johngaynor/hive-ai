@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { runAnswer } from "./commands/answer.ts";
+import { runBenchmark } from "./commands/benchmark.ts";
 import { runHandoff } from "./commands/handoff.ts";
 import { runLog } from "./commands/log.ts";
 import { runRepoSet } from "./commands/repo.ts";
@@ -37,6 +38,8 @@ Commands:
   log <run>         Print what a run did, in order
   score <tree> <run>
                     Judge a run that has ended with the tree's scorers, and print each score
+  benchmark <tree> <suite>
+                    Run a benchmark suite's tasks from their pinned commits, judge each, and keep the result
 
 Hive keeps what belongs to this machine in HIVE_HOME, or ~/.hive.
 
@@ -62,8 +65,8 @@ the factory model hive works from as JSON: its repositories, its workers,
 each with its settings inherited from workerDefaults as the spec's section 4
 says, its blueprint, with each stage's prompt read in from its file, its
 scorers, each with its rubric and its settings inherited from
-scorerDefaults, and its benchmark suites, each with its tasks and the
-commits they pin.
+scorerDefaults, scorerDefaults' own model, and its benchmark suites, each
+with its tasks and the commits they pin.
 
 Exits 0 with the model, 1 with the errors when the tree is not valid, and 2
 on a usage error.
@@ -93,8 +96,10 @@ or edge, on a gate that lists no answers, a gate with a when whose name has
 a comma or is none, or a stage whose every edge an answer takes.
 
 Then it makes a run in HIVE_HOME/runs/<run>/, logs its start, makes a
-detached worktree at work/<owner>/<name> of each repository it prepares, at
-the HEAD of its clone, and runs the foreman as a headless Claude Code session
+worktree at work/<owner>/<name> of each repository it prepares, on the run's
+branch, hive/<run>, which starts at the default branch of its clone's
+origin, fetched as the run starts, or at the clone's HEAD, with a warning,
+when origin can't be reached, and runs the foreman as a headless Claude Code session
 in work/, given the foreman's prompt, the ask and its model. HIVE_CLAUDE
 names the command, which is claude unless it is set. The repositories it
 prepares are each one not deferred, and each that the requiredRepos of the
@@ -397,6 +402,63 @@ refuses, and 2 on a usage error, as a HIVE_JUDGE_TIMEOUT that is not a
 positive number of seconds, at most 31536000, a year.
 `;
 
+const BENCHMARK_HELP = `Usage: hive benchmark <tree> <suite>
+
+Runs the benchmark suite in the folder benchmarks/<suite> of the OFS tree in
+the folder <tree>, as the tree is now: each of its tasks once under each of
+its configurations, or once when it has none, as a trial, one at a time, in
+the suite's order of tasks and then of configurations.
+
+A trial is a run of its own in HIVE_HOME/runs/, which hive log shows and
+hive score can score, of a model derived from the tree's, with nothing in the
+tree changed. Each worker a configuration names takes its model or harness.
+For a suite with a worker, that worker runs alone on the task's prompt, with
+no blueprint. For a stage, the blueprint is that stage alone, with no gates,
+going to end. For scopeMode: task, it is the whole blueprint, with each edge
+into a delivery stage going to end instead, so that a trial pushes nothing
+and opens no pull request.
+
+Each repository a task pins is a detached worktree at the commit it pins,
+which is looked for in the clone set with hive repo set, and otherwise
+fetched from the clone's origin by its SHA, with nothing that can ask. Every
+other repository a run prepares is detached where a run's branch would start,
+so that a trial makes no branch. A trial that comes to a gate ends there, as
+done, with a reason that names the gate, so that hive waiting does not list
+it, and is judged on its work so far.
+
+Then the suite's correctness scorer judges each trial's run, from what it did,
+the transcripts of its sessions and the change it made, as hive score judges
+a whole run: pass or fail against its task's successCriteria, with the
+reason. Its model is the suite's correctnessScorer model, else
+scorerDefaults', else Claude Code's own. A judge has HIVE_JUDGE_TIMEOUT
+seconds to answer, 1200 unless it is set, at most a year, and is killed after
+that.
+
+The result is kept in HIVE_HOME/benchmarks/<id>/log.jsonl: the suite, the
+tree and the commit of the git clone it is in, or null when that commit does
+not hold its factory.yaml, with whether the tree's folder, or a file of the
+tree hive read, though git ignores it, had changed since, and for each task and configuration, its run, and its verdict
+and reason, or why it was not run or not judged. A trial is not run, and the
+others still are, when its task pins a commit its repository's clone can't
+have, or a repository with no clone set, naming the repository and the commit.
+
+It prints a line for each trial:
+
+  the task <task> under <configuration>: pass, in run <run>. <reason>
+
+or fail, or "not judged, in run <run>, since <why>", or "not run, since
+<why>", then the result's id and how many trials passed. An interrupt, a
+terminate or a hangup is passed on to the session at work, and stops the
+benchmark once its trial has ended, with the trials after it not run.
+
+It refuses, says why, and runs nothing, for a tree that is not valid, and a
+suite the tree does not declare, naming those it does.
+
+Exits 0 when every trial ran and was judged, 1 when one was not or it
+refuses, and 2 on a usage error, as a HIVE_JUDGE_TIMEOUT that is not a
+positive number of seconds, at most 31536000, a year.
+`;
+
 const out = (line: string) => process.stdout.write(`${line}\n`);
 const err = (line: string) => process.stderr.write(`${line}\n`);
 
@@ -512,6 +574,16 @@ async function main(argv: string[]): Promise<number> {
       const timeout = judgeTimeout(process.env);
       if (!timeout.ok) return usage(timeout.message, SCORE_HELP);
       return runScore(rest[0]!, rest[1]!, timeout.seconds, hiveHome(), process.env, { out, err });
+    }
+    case "benchmark": {
+      if (help) {
+        process.stdout.write(BENCHMARK_HELP);
+        return 0;
+      }
+      if (rest.length !== 2) return usage("benchmark takes one tree and one suite", BENCHMARK_HELP);
+      const timeout = judgeTimeout(process.env);
+      if (!timeout.ok) return usage(timeout.message, BENCHMARK_HELP);
+      return runBenchmark(rest[0]!, rest[1]!, timeout.seconds, hiveHome(), process.env, { out, err });
     }
     default:
       return usage(`${command} is not a hive command`, HELP);

@@ -24,6 +24,13 @@ export interface ResolvedFactory {
    * when there are none. A model an earlier hive logged has no such key.
    */
   benchmarks: Record<string, ResolvedSuite>;
+  /**
+   * What scorerDefaults sets that a judge with no scorer of its own takes,
+   * as a benchmark's correctness scorer does when its suite sets no model.
+   * Its model is `""` when scorerDefaults sets none, which leaves it to Claude
+   * Code. A model an earlier hive logged has no such key.
+   */
+  scorerDefaults: { model: string };
 }
 
 export interface Repository {
