@@ -865,9 +865,12 @@ and ends it done on `merged`. `hive watch` refuses, and changes nothing,
 when it is run from inside a run's session, where `HIVE_RUN` is set, and a
 session may not run it, as it may not run `hive answer`. When `gh` is not
 signed in, it says so, says to run `gh auth login`, and changes no run that
-waits on GitHub. It exits 0, or 1 when it is refused, a pass could not ask
-GitHub or read a run's log, or its trigger pass, below, could not resolve a
-listed tree or start a run that came due.
+waits on GitHub. It exits 0, or 1 when it is refused, `gh` is not signed in,
+a pass could not ask GitHub or read a run's log, or its trigger pass, below,
+could not resolve a listed tree, could not start a run that came due, or
+hand it to its `hive resume`, left a fire's claim for you to remove, or had
+a file call for an automation fail, as on an intake log that can't be
+written, even once its run has started.
 
 Keeping `hive watch` running across restarts, or starting it at login, is
 not hive's yet: run it when a run waits, and for schedules, as
@@ -945,9 +948,12 @@ remove` log. Before a run starts, its fire is claimed with an exclusive
 create in `HIVE_HOME/triggers/claims/`, so that of two passes that find it
 due at once, only one starts it, and a pass after it finds it done. A claim
 whose fire was not logged, as when its `hive` ended first, or the log could
-not be written, is settled from the runs: a run started for the fire is
-logged as its fire, and with none, the claim is named, with its file, for
-you to remove, and its fire starts nothing until you do.
+not be written, is settled from the runs, by one pass only, which claims
+its settling first: a run started for the fire is logged as its fire, and
+with none, the claim is named, with its file, for you to remove, and its
+fire starts nothing until you do. So is a claim whose file holds no pid
+hive can read. A claim's file is written whole before it is linked to its
+name, so a claim is never seen without its pid.
 
 A schedule seen for the first time fires nothing, so that listing a tree
 does not fire every `@daily` of it at once. A schedule is seen anew, and

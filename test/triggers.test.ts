@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -325,24 +325,61 @@ test("a fire whose run can't start, as for a repos.json hive can't read, is logg
   assert.deepEqual(runs(s), []);
 });
 
-test("a fire claimed by a hive that ended before it logged the fire is named, for a human to remove, and starts nothing", async (t) => {
-  const s = setup(t);
-  await pass(s, SEEN);
-  const key = JSON.stringify(["nightly", "nightly", "nightly", "2026-12-11T00:00:00.000Z"]);
-  const claims = path.join(s.home, "triggers", "claims");
-  mkdirSync(claims, { recursive: true });
-  const file = path.join(claims, createHash("sha256").update(key).digest("hex"));
-  const dead = spawnSync("true").pid!;
-  writeFileSync(file, `${key}\n${dead}\n`);
-  const due = await pass(s, DAY_AFTER);
-  assert.equal(due.result.ok, false);
-  assert.deepEqual(due.result.started, []);
-  assert.ok(
-    due.err.includes(`its fire time 2026-12-11T00:00:00.000Z was claimed by hive, pid ${dead}, which started no run for it and did not log the fire: remove ${file} to fire it`),
-    due.err,
-  );
-  assert.deepEqual(runs(s), []);
-});
+/** The claim's file in s's HIVE_HOME of `key`, a fire's or a settling's, as claim() names it. */
+function claimFile(s: Setup, key: string): string {
+  return path.join(s.home, "triggers", "claims", createHash("sha256").update(key).digest("hex"));
+}
+
+const FIRE_KEY = JSON.stringify(["nightly", "nightly", "nightly", "2026-12-11T00:00:00.000Z"]);
+
+const leftClaims: { name: string; claims: (dead: number) => [string, string][]; said: (file: string, dead: number) => string | null; freed: boolean }[] = [
+  {
+    name: "a fire claimed by a hive that ended before it started a run or logged the fire is named, for a human to remove, and fires once they do",
+    claims: (dead) => [[FIRE_KEY, `${FIRE_KEY}\n${dead}\n`]],
+    said: (file, dead) => `its fire time 2026-12-11T00:00:00.000Z was claimed by hive, pid ${dead}, which started no run for it and did not log the fire: remove ${file} to fire it`,
+    freed: true,
+  },
+  {
+    name: "a fire claimed in a file that holds no pid is named, for a human to remove, and fires once they do",
+    claims: () => [[FIRE_KEY, `${FIRE_KEY}\n`]],
+    said: (file) => `its fire time 2026-12-11T00:00:00.000Z was claimed in ${file}, which holds no pid hive can read: remove it to fire it`,
+    freed: true,
+  },
+  {
+    name: "a fire whose ended claimant another pass settles now is left to that pass, which logs it once",
+    claims: (dead) => [
+      [FIRE_KEY, `${FIRE_KEY}\n${dead}\n`],
+      [JSON.stringify(["settle", FIRE_KEY]), `settle\n${process.ppid}\n`],
+    ],
+    said: () => null,
+    freed: false,
+  },
+];
+
+for (const row of leftClaims) {
+  test(row.name, async (t) => {
+    const s = setup(t);
+    await pass(s, SEEN);
+    const dead = spawnSync("true").pid!;
+    mkdirSync(path.join(s.home, "triggers", "claims"), { recursive: true });
+    for (const [key, text] of row.claims(dead)) writeFileSync(claimFile(s, key), text);
+    const file = claimFile(s, FIRE_KEY);
+    const due = await pass(s, DAY_AFTER);
+    assert.deepEqual(due.result.started, []);
+    const said = row.said(file, dead);
+    if (said === null) assert.deepEqual(due, { result: { started: [], ok: true }, err: "" });
+    else {
+      assert.equal(due.result.ok, false);
+      assert.ok(due.err.includes(said), due.err);
+    }
+    assert.deepEqual(runs(s), []);
+    if (!row.freed) return;
+    rmSync(file);
+    const freed = await pass(s, "2026-12-11T00:02:00Z");
+    assert.equal(freed.result.started.length, 1, freed.err);
+    await settle(s);
+  });
+}
 
 test("a fire whose run started but which was not logged, as on a log that could not be written then, is logged from the run's start, once, and starts no second run", async (t) => {
   const s = setup(t);

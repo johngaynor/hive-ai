@@ -367,9 +367,10 @@ that waits on GitHub. It refuses, and changes nothing, when it is run from
 inside a run's session, where HIVE_RUN is set. When gh is not signed in, it
 changes no run that waits on GitHub.
 
-Exits 0, 1 when it is refused, a pass could not ask GitHub or read a run's
-log, a listed tree is not valid, a run that came due could not be started, a
-fire's claim is left for a human to remove, or a file call for an automation
+Exits 0, 1 when it is refused, gh is not signed in, a pass could not ask
+GitHub or read a run's log, a listed tree is not valid, a run that came due
+could not be started, or could not be handed to its hive resume, a fire's
+claim is left for a human to remove, or a file call for an automation
 failed, as on an intake log that can't be written, even once its run has
 started, and 2 on a usage error, as a HIVE_WATCH_INTERVAL that is not a
 positive number of seconds.

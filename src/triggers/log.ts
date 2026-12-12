@@ -9,7 +9,7 @@
 // of two passes that find the same fire due at once, only one starts its run.
 
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { appendFileSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /** A schedule, by its tree's name on this machine, its automation's name and its own name, `null` for the one with none. */
@@ -52,9 +52,10 @@ export interface SkippedIntake {
 }
 
 /**
- * A schedule the pass ran before that it runs no more, in a tree that still
- * resolves: its automation was disabled, removed, or aimed elsewhere, or the
- * trigger was removed or changed. Should it run again, it is seen anew.
+ * A schedule the pass ran before that it runs no more: its automation was
+ * disabled, removed, or aimed elsewhere, its trigger was removed or changed,
+ * or its tree does not resolve, which logs each schedule of the tree the pass
+ * ran before. Should it run again, it is seen anew.
  */
 export interface GoneIntake extends ScheduleId {
   kind: "gone";
@@ -112,40 +113,39 @@ export function appendIntake(home: string, event: IntakeEvent): void {
   appendFileSync(intakeFile(home), `${JSON.stringify(event)}\n`);
 }
 
-/** That a claim is this process's, or that another claimed it first: its file, and the pid it holds, when it can be read. */
-export type Claimed = { ok: true } | { ok: false; file: string; pid: number | null };
+/** That a claim is this process's, or that another claimed it first, with its file, and the pid it holds, or `null` when it holds none hive can read. */
+export type Claimed = { ok: true; file: string } | { ok: false; file: string; pid: number | null };
 
 /**
- * Claims what `key` names for this process, with an exclusive create of a
- * file named by its hash in triggers/claims/, which holds the key and the
- * claimant's pid. Throws when the claim's file can't be made for another
- * reason than that it is there.
+ * Claims what `key` names for this process, with a file named by its hash in
+ * triggers/claims/, which holds the key and the claimant's pid. The file is
+ * written whole under a name of this process's own, then linked to its own
+ * name, which fails when it is there, so that a claim is made by one process
+ * only, and is never seen without its pid. Throws when the claim's file can't
+ * be made for another reason than that it is there.
  */
 export function claim(home: string, key: string): Claimed {
   const dir = path.join(triggersDir(home), "claims");
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, createHash("sha256").update(key).digest("hex"));
-  let fd: number;
+  const temp = `${file}.${process.pid}.tmp`;
   try {
-    fd = openSync(file, "wx");
+    writeFileSync(temp, `${key}\n${process.pid}\n`);
+    linkSync(temp, file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     let pid: number | null = null;
     try {
-      // The claimant writes its pid just after it makes the file, so it may not be there yet.
       const held = Number.parseInt(readFileSync(file, "utf8").split("\n")[1] ?? "", 10);
       if (Number.isInteger(held)) pid = held;
     } catch {
       pid = null;
     }
     return { ok: false, file, pid };
-  }
-  try {
-    writeSync(fd, `${key}\n${process.pid}\n`);
   } finally {
-    closeSync(fd);
+    rmSync(temp, { force: true });
   }
-  return { ok: true };
+  return { ok: true, file };
 }
 
 /** Whether an event is of the schedule `id`. */

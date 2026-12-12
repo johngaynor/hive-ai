@@ -30,10 +30,11 @@ export function watchInterval(env: NodeJS.ProcessEnv): { ok: true; seconds: numb
 
 /**
  * Runs the passes, and gives hive's exit code: 0, or 1 when it is refused, gh
- * is signed out, a pass could not ask GitHub or read a run's log, a listed
- * tree did not resolve, a schedule's run could not be started, a fire's claim
- * is left for a human to remove, or a file call for an automation failed,
- * as on an intake log that can't be written, even once its run has started.
+ * is not signed in, a pass could not ask GitHub or read a run's log, a listed
+ * tree did not resolve, a run that came due could not be started, or could
+ * not be handed to its hive resume, a fire's claim is left for a human to
+ * remove, or a file call for an automation failed, as on an intake log that
+ * can't be written, even once its run has started.
  */
 export async function runWatch(once: boolean, seconds: number, home: string, env: NodeJS.ProcessEnv, output: Output): Promise<number> {
   if (env.HIVE_RUN !== undefined && env.HIVE_RUN !== "") {

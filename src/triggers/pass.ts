@@ -27,13 +27,14 @@
 // due at once, only one starts a run, and logged once the run has started, or
 // with why it could not start, so that a pass after it finds the fire done. A
 // claim whose claimant, a hive that ended or this one, did not log its fire,
-// as when the log could not be written, is settled from the runs: a run
-// started for the fire is logged as its fire, and with none, the claim is
-// named, for a human to remove. A tree that does not resolve it names with its
+// as when the log could not be written, is settled from the runs, by the one
+// pass that claims its settling: a run started for the fire is logged as its
+// fire, and with none, the claim is named, for a human to remove. A tree that does not resolve it names with its
 // errors, and logs its schedules gone, and what goes wrong with one
 // automation, as a file call that fails, it names, and goes on with the
 // others.
 
+import { rmSync } from "node:fs";
 import { isAlive } from "../commands/resume.ts";
 import { parseCron, firesIn } from "../cron.ts";
 import { detachResume } from "../detach.ts";
@@ -223,9 +224,11 @@ const firing = new Set<string>();
  * Settles a fire whose claim another holds: gives `null` when another pass
  * fires it now, or has logged it since this pass read the log, or once it has
  * logged a fire whose run was started, as the run's start shows, but whose
- * fire was not logged then. Gives `false`, naming the claim for a human to
- * remove, when its claimant, this process or one that ended, started no run
- * for it and did not log it.
+ * fire was not logged then. A claim is settled by one pass only, which claims
+ * its settling first. Gives `false`, naming the claim for a human to remove,
+ * when its claimant, this process or one that ended, started no run for it
+ * and did not log it, when it holds no pid hive can read, or when a pass that
+ * ended was settling it.
  */
 function settleClaim(
   home: string,
@@ -238,16 +241,32 @@ function settleClaim(
   output: Output,
 ): string | false | null {
   if (firing.has(key)) return null;
-  // A claim whose pid is not written yet is one being made now.
-  if (claimed.pid === null || (claimed.pid !== process.pid && isAlive(claimed.pid))) return null;
+  if (claimed.pid === null) {
+    output.err(`${named}: its fire time ${due} was claimed in ${claimed.file}, which holds no pid hive can read: remove it to fire it`);
+    return false;
+  }
+  if (claimed.pid !== process.pid && isAlive(claimed.pid)) return null;
+  const loggedNow = () => readIntake(home).some((event) => event.kind === "fired" && ofSchedule(event, id) && event.due === due);
+  // Of two passes that find the claimant ended, only one settles its claim, so that its fire is logged once.
+  const settling = claim(home, JSON.stringify(["settle", key]));
+  if (!settling.ok) {
+    if (loggedNow()) return null;
+    if (settling.pid !== null && settling.pid !== process.pid && isAlive(settling.pid)) return null;
+    output.err(
+      `${named}: its fire time ${due} was being settled by hive, pid ${settling.pid ?? "unknown"}, which ended before it logged the fire: remove ${settling.file} and ${claimed.file} to fire it`,
+    );
+    return false;
+  }
   // The log is read again: the claimant may have logged the fire since this pass read it.
-  if (readIntake(home).some((event) => event.kind === "fired" && ofSchedule(event, id) && event.due === due)) return null;
+  if (loggedNow()) return null;
   const started = startedFor(home, id, due);
   if (started !== null) {
     appendIntake(home, { kind: "fired", at: new Date().toISOString(), ...id, cron, due, fires: started.fires, run: started.run });
     output.err(`${named}: run ${started.run} was started for its fire time ${due}, and its fire, which was not logged then, is logged now`);
     return null;
   }
+  // Settled as left for a human: the settling's own claim goes, so that removing the fire's claim fires it.
+  rmSync(settling.file, { force: true });
   output.err(
     `${named}: its fire time ${due} was claimed by hive, pid ${claimed.pid}, which started no run for it and did not log the fire: remove ${claimed.file} to fire it`,
   );
