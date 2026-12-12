@@ -6,6 +6,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ErrorObject, ValidateFunction } from "ajv";
+import { parseCron } from "../cron.ts";
 import { formatField, treeFileKind } from "./read.ts";
 import type { AutomationFile, ScorerFile, SuiteFile, Tree, TreeError, WebhookFile, WorkerFile } from "./read.ts";
 
@@ -452,7 +453,8 @@ function checkScorers(
  * §5.4: the worker or the stage an automation targets exists, and a stage
  * needs a blueprint; a runner it names has its file; every requiredRepos
  * entry is a repository factory.yaml declares; and at most one of its inline
- * schedules omits its name, and no name is used by two of them. The schema has
+ * schedules omits its name, and no name is used by two of them, and each
+ * schedule's cron is one hive can read. The schema has
  * said already that a stage target sets no worker and no per-run override, and
  * that a schedule goes only on a trigger of schedule and cron_fired.
  */
@@ -478,6 +480,7 @@ function checkAutomations(
     for (const [i, trigger] of frontmatter.triggers.entries()) {
       // A schedule on any other trigger has its error from the schema.
       if (!isRecord(trigger) || trigger.provider !== "schedule" || trigger.event !== "cron_fired" || !isRecord(trigger.schedule)) continue;
+      checkCron(file, i, trigger.schedule.cron, errors);
       // optionalText: a null name is an omitted one, and any text, a blank one too, is a name.
       const name = trigger.schedule.name;
       if (name === undefined || name === null) {
@@ -504,6 +507,20 @@ function checkAutomations(
       }
     }
   }
+}
+
+/** The shape the schema gives a cron: a descriptor, @every and a word, or five fields. */
+const CRON_SHAPE = /^\s*(@(annually|yearly|monthly|weekly|daily|midnight|hourly)|@every\s+\S+|(\S+\s+){4}\S+)\s*$/;
+
+/**
+ * A cron of the shape the schema gives, which hive's evaluator still can't
+ * read, as `61 * * * *`, is an error by its field. One of another shape has
+ * its error from the schema already.
+ */
+function checkCron(file: string, i: number, cron: unknown, errors: TreeError[]): void {
+  if (typeof cron !== "string" || !CRON_SHAPE.test(cron)) return;
+  const parsed = parseCron(cron);
+  if (!parsed.ok) errors.push({ file, field: formatField(["triggers", i, "schedule", "cron"]), message: parsed.message });
 }
 
 /** An HTTP header's name: a token of RFC 9110, section 5.6.2. */

@@ -1,11 +1,13 @@
 // hive log <run>: prints a run's events, one line each, in the order they
 // were logged, with what hive watch saw on the forge, the updates it asked
-// of it, and the answers it recorded marked as its own.
+// of it, and the answers it recorded marked as its own, and for a run an
+// automation's schedule started, the automation and the schedule.
 
 import type { RunEvent } from "../store/log.ts";
 import { UnknownRunError, readEvents } from "../store/log.ts";
 import { listed } from "../handoff.ts";
 import { describeEnd } from "../run.ts";
+import { scheduleLabel } from "../triggers/support.ts";
 import type { Output } from "./validate.ts";
 
 /** Prints the run's events and returns 0, or names a run it can't find and returns 1. */
@@ -39,7 +41,11 @@ export function formatEvent(event: RunEvent): string {
         const from = repo.from === "origin" ? `origin/${repo.base}` : "HEAD";
         return `${repo.owner}/${repo.name} on ${repo.branch} from ${from}@${commit}`;
       });
-      return line(`foreman ${event.factory.foreman} on ${JSON.stringify(event.ask)}, in ${repos.join(" ") || "no repository"}`);
+      const started = `foreman ${event.factory.foreman} on ${JSON.stringify(event.ask)}, in ${repos.join(" ") || "no repository"}`;
+      if (event.trigger === undefined) return line(started);
+      const { automation, schedule, cron, due, fires } = event.trigger;
+      const late = fires > 1 ? `, late, for ${fires} fire times` : "";
+      return line(`${started}, started by the automation ${automation} on ${scheduleLabel(schedule, cron)}, for its fire time ${due}${late}`);
     }
     case "stage":
       return line(event.stage);

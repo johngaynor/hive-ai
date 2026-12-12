@@ -13,6 +13,7 @@ import { runResolve } from "./commands/resolve.ts";
 import { runResume } from "./commands/resume.ts";
 import { runRun } from "./commands/run.ts";
 import { runScore } from "./commands/score.ts";
+import { runTreeRemove, runTreeSet } from "./commands/tree.ts";
 import { runValidate } from "./commands/validate.ts";
 import { runWaiting } from "./commands/waiting.ts";
 import { runWatch, watchInterval } from "./commands/watch.ts";
@@ -28,13 +29,18 @@ Commands:
   resolve <tree>    Print the factory model hive works from, with each worker's settings inherited
   repo set <owner/name> <path>
                     Record the local clone a repository's worktrees are made from
+  tree set <name> <path>
+                    List a tree whose automations hive watch runs on this machine
+  tree remove <name>
+                    Take a tree off this machine's list
   run <tree> <ask>  Run the tree's foreman on the ask, in worktrees, as a headless Claude Code session
   resume <run>      Pick up a blueprint's run that was killed or stopped, and carry it on to its end
   answer <run> <gate> <answer> [<words>...]
                     Answer the gate a run waits at, and carry the run on
   waiting           List the runs that wait at a gate, with what each asks
   watch [--once]    Watch the pull requests of the runs that wait on GitHub: ask to merge once
-                    their checks pass, and move each run on when they are merged or closed
+                    their checks pass, and move each run on when they are merged or closed;
+                    then start a run for each schedule of the listed trees that came due
   handoff <run>     Record how a run's session says its work ended, from a block on stdin
   log <run>         Print what a run did, in order
   score <tree> <run>
@@ -87,6 +93,22 @@ the last one. It puts the new clone in place of any set before, and refuses a
 folder that is not the top of a git clone.
 
 Exits 0 when it is recorded, 1 when it is refused, and 2 on a usage error.
+`;
+
+const TREE_HELP = `Usage: hive tree set <name> <path>
+       hive tree remove <name>
+
+hive tree set lists, in HIVE_HOME/trees.json, the OFS tree in the folder
+<path> under <name>, as one whose automations hive watch runs on this
+machine. HIVE_HOME is ~/.hive unless it is set. A name is letters, digits,
+., _ and -, starting with a letter or a digit. It puts the new folder in
+place of any listed under the name before, and refuses a folder that is not
+a valid tree, with each error, as hive validate prints them.
+
+hive tree remove takes the tree listed under <name> off the list, and
+refuses a name that is not listed.
+
+Exits 0 when it is done, 1 when it is refused, and 2 on a usage error.
 `;
 
 const RUN_HELP = `Usage: hive run <tree> <ask>
@@ -225,9 +247,10 @@ but which did not go on, as when hive answer or hive watch was killed, it
 carries on, at a delivery stage too: merged ends the run done.
 
 It refuses, says why, and changes nothing, for a run that does not exist,
-has ended, has no blueprint, waits at a gate for hive answer, waits for the
-checks of its delivery stage's pull requests with no answer logged, or is
-still running: one whose hive, or whose last session, the foreman's or a child
+has ended, has no blueprint, but for a run a schedule started that logs
+nothing since its start, whose session it runs, waits at a gate for hive
+answer, waits for the checks of its delivery stage's pull requests with no
+answer logged, or is still running: one whose hive, or whose last session, the foreman's or a child
 run's, has a pid that is still
 running. A pid another process
 has taken since reads as running too. Of two hive resume started at once on
@@ -315,13 +338,30 @@ gate is logged first when it has not opened. A run whose answer is logged
 but did not go on it names, for hive resume. hive watch never merges a pull
 request, and hive answer refuses merged and closed.
 
+Then each pass runs a trigger pass over the trees hive tree set lists. For
+each enabled automation of the foreman with a trigger of provider schedule
+and event cron_fired, it starts a run of the foreman for each schedule whose
+fire time has come since its last fire: a UTC cron of five fields, a
+descriptor such as @daily, or @every 1h30m. The run's ask is the
+automation's body, then a line that names the automation and the schedule,
+and it takes the automation's settings in place of the foreman's. The pass
+logs the run's start, then hands it to a hive resume of its own, detached,
+with its output in runs/<run>/resume.1.log. Each fire starts one run, which
+the pass claims in HIVE_HOME/triggers/claims/ and logs in
+HIVE_HOME/triggers/log.jsonl. A schedule seen for the first time fires
+nothing, and a fire missed while no hive watch ran starts one run, late, for
+all the fire times it missed. An automation hive does not take yet, as one
+of another provider, or of a stage, is named, with why, and starts nothing.
+
 With --once it runs one pass. Otherwise it runs a pass every
 HIVE_WATCH_INTERVAL seconds, 60 unless it is set, until a pass finds no run
 that waits on GitHub. It refuses, and changes nothing, when it is run from
-inside a run's session, where HIVE_RUN is set, and when gh is not signed in.
+inside a run's session, where HIVE_RUN is set. When gh is not signed in, it
+changes no run that waits on GitHub.
 
-Exits 0, 1 when it is refused, or a pass could not ask GitHub or read a
-run's log, and 2 on a usage error, as a HIVE_WATCH_INTERVAL that is not a
+Exits 0, 1 when it is refused, a pass could not ask GitHub or read a run's
+log, a listed tree is not valid, or a run that came due could not be
+started, and 2 on a usage error, as a HIVE_WATCH_INTERVAL that is not a
 positive number of seconds.
 `;
 
@@ -543,6 +583,14 @@ async function main(argv: string[]): Promise<number> {
       }
       if (rest[0] !== "set" || rest.length !== 3) return usage("repo set takes an owner/name and a path", REPO_HELP);
       return runRepoSet(rest[1]!, rest[2]!, hiveHome(), { out, err });
+    case "tree":
+      if (help) {
+        process.stdout.write(TREE_HELP);
+        return 0;
+      }
+      if (rest[0] === "set" && rest.length === 3) return runTreeSet(rest[1]!, rest[2]!, hiveHome(), { out, err });
+      if (rest[0] === "remove" && rest.length === 2) return runTreeRemove(rest[1]!, hiveHome(), { out, err });
+      return usage("tree takes set with a name and a path, or remove with a name", TREE_HELP);
     case "run":
       if (help) {
         process.stdout.write(RUN_HELP);

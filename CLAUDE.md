@@ -32,21 +32,25 @@ An area is one file, `test/<area>.test.ts`, run with
 
 | A change to | Needs |
 |---|---|
-| `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate`, `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
-| `src/model.ts` | `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/loader/**`, `src/commands/validate.ts`, `examples/**` | `validate`, `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score`, `benchmark`, `tree` and `triggers` |
+| `src/model.ts` | `resolve`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score`, `benchmark` and `triggers` |
 | `src/commands/resolve.ts` | `resolve` |
-| `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `blueprint`, `resume`, `gates`, `handoff`, `install`, `deliver`, `watch`, `score` and `benchmark` |
-| `src/home.ts`, `src/commands/repo.ts` | `repo`, `run`, `blueprint`, `resume`, `gates` and `benchmark` |
-| `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
-| `src/blueprint.ts` | `run`, `blueprint`, `resume`, `gates`, `handoff`, `deliver`, `watch` and `benchmark` |
-| `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
+| `src/cli.ts` | `validate`, `resolve`, `repo`, `run`, `blueprint`, `resume`, `gates`, `handoff`, `install`, `deliver`, `watch`, `score`, `benchmark`, `tree` and `triggers` |
+| `src/home.ts`, `src/commands/repo.ts` | `repo`, `run`, `blueprint`, `resume`, `gates`, `benchmark` and `triggers` |
+| `src/handoff.ts`, `src/commands/handoff.ts`, `src/store/**` | `handoff`, `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score`, `benchmark` and `triggers` |
+| `src/blueprint.ts` | `run`, `blueprint`, `resume`, `gates`, `handoff`, `deliver`, `watch`, `benchmark` and `triggers` |
+| `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score`, `benchmark` and `triggers` |
 | `src/score.ts`, `src/harness/judge.ts`, `src/harness/transcript.ts`, `src/commands/score.ts` | `score` and `benchmark` |
 | `src/benchmark.ts`, `src/store/benchmarks.ts`, `src/commands/benchmark.ts`, `src/commands/compare.ts` | `benchmark` |
 | `src/deliver.ts`, `src/forge/**`, `test/fixtures/fake-gh` | `deliver`, `run`, `blueprint`, `gates` and `watch` |
-| `src/commands/resume.ts` | `resume`, `gates`, `deliver` and `watch` |
+| `src/commands/resume.ts` | `resume`, `gates`, `deliver`, `watch` and `triggers` |
 | `src/gates.ts`, `src/commands/answer.ts` | `gates`, `handoff`, `blueprint`, `resume`, `deliver` and `watch` |
 | `src/commands/waiting.ts` | `gates`, `deliver` and `watch` |
-| `src/watch.ts`, `src/commands/watch.ts` | `watch` |
+| `src/watch.ts` | `watch` |
+| `src/commands/watch.ts` | `watch` and `triggers` |
+| `src/cron.ts` | `cron`, `validate` and `triggers` |
+| `src/trees.ts`, `src/commands/tree.ts` | `tree` and `triggers` |
+| `src/triggers/**`, `src/detach.ts` | `triggers` |
 | `test/<area>.test.ts` | that area |
 | `test/helpers.ts`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `schemas/**`, `.github/workflows/**` | the whole suite |
 | `README.md`, `REVIEW.md`, `CLAUDE.md`, `justfile`, `.gitignore` | nothing |

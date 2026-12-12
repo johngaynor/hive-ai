@@ -114,8 +114,9 @@ Webhook sources are keyed by their file's name, without `.yaml`. Each has
 its `authMode`, `token` when it is omitted, its `signatureScheme`, its
 `secretName`, which names the secret and never holds it, its
 `deliveryIdHeader`, each `null` when it sets none, and whether it is
-`enabled`, which it is when it is omitted. Nothing runs an automation or
-takes a webhook's deliveries yet.
+`enabled`, which it is when it is omitted. `hive watch` runs an
+automation's schedules, as [Run on a schedule](#run-on-a-schedule) says.
+Nothing takes a webhook's deliveries yet.
 
 Scorers are keyed by their folder's name, their slug, and keep their `name`,
 which is their identity in OFS. Each has what it scores, as `target`, its
@@ -159,6 +160,23 @@ the git clone in `<path>` is the one each worktree of `<owner/name>` is made
 from. An owner may hold a `/`: the name is what follows the last one. Setting
 it again puts the new clone in place of the old one. It refuses a folder that
 is not the top of a git clone. Hive clones nothing from a forge itself.
+
+## List a machine's trees
+
+```sh
+hive tree set shop ~/code/shop-factory
+hive tree remove shop
+```
+
+`hive tree set <name> <path>` lists, in `HIVE_HOME/trees.json`, the OFS tree
+in `<path>` under `<name>`, as a tree whose automations `hive watch` runs on
+this machine, as [Run on a schedule](#run-on-a-schedule) says. A name is
+letters, digits, `.`, `_` and `-`, starting with a letter or a digit.
+Setting it again puts the new folder in place of the old one. It refuses a
+folder that is not a valid tree, with each error, as `hive validate` prints
+them. `hive tree remove <name>` takes the tree off the list, and refuses a
+name that is not listed. A tree's automations run only while it is listed:
+the list is this machine's, and no tree lists itself.
 
 ## Run the foreman on an ask
 
@@ -402,7 +420,9 @@ answer, or, where the answer's edge goes to `end`, ends the run failed, as
 [Wait at a gate](#wait-at-a-gate) says.
 
 It refuses, says why, logs nothing and exits 1, for a run that does not
-exist, that has ended, that has no blueprint, that waits at a gate, which
+exist, that has ended, that has no blueprint, but for a run a schedule
+started that logs nothing since its start, whose session it runs, as
+[Run on a schedule](#run-on-a-schedule) says, that waits at a gate, which
 [`hive answer`](#wait-at-a-gate) carries on, or that is still running. `hive
 run` logs its pid in the run's start, and each session's pid as it starts it,
 and a run is still running while the pid of the hive carrying it on, or of
@@ -842,12 +862,88 @@ killed, it names, for `hive resume`, which carries it on from the answer,
 and ends it done on `merged`. `hive watch` refuses, and changes nothing,
 when it is run from inside a run's session, where `HIVE_RUN` is set, and a
 session may not run it, as it may not run `hive answer`. When `gh` is not
-signed in, it says so, says to run `gh auth login`, and changes nothing. It
-exits 0, or 1 when it is refused or a pass could not ask GitHub or read a
-run's log.
+signed in, it says so, says to run `gh auth login`, and changes no run that
+waits on GitHub. It exits 0, or 1 when it is refused, a pass could not ask
+GitHub or read a run's log, or its trigger pass, below, could not resolve a
+listed tree or start a run that came due.
 
 Keeping `hive watch` running across restarts, or starting it at login, is
 not hive's yet: run it when a run waits.
+
+## Run on a schedule
+
+An OFS automation whose trigger is `provider: schedule` and `event:
+cron_fired` starts a run of the foreman on its own, on time, with no one
+typing `hive run`, in each tree this machine lists with
+[`hive tree set`](#list-a-machines-trees):
+
+```markdown
+---
+model: claude-sonnet-4-5
+triggers:
+  - provider: schedule
+    event: cron_fired
+    schedule:
+      name: nightly
+      cron: "0 3 * * *"
+---
+Tidy the docs, and say what you changed.
+```
+
+Each pass of `hive watch` runs a trigger pass after its watch pass. For each
+listed tree, and each of its enabled automations, it starts a run for each
+schedule whose fire time has come since its last fire. A schedule is a cron
+in UTC: five fields, a descriptor, as `@daily`, or `@every`, as below.
+
+- **The cron.** The fields are the minute, the hour, the day of the month,
+  the month and the day of the week. Each is `*`, or a list of values, ranges
+  and steps, as `0,30`, `9-17`, `*/15` or `10-50/20`, and a value with a step,
+  as `5/10`, runs to the field's end. Months and days of the week may be named
+  by their first three letters, and Sunday is 0 or 7. When both day fields are
+  restricted, a day matches when either one does, as Vixie cron has it.
+  `hive validate` refuses a cron hive can't read, as `61 * * * *`, by its
+  field.
+- **The descriptors.** `@yearly` and `@annually`, `@monthly`, `@weekly`,
+  `@daily` and `@midnight`, and `@hourly`.
+- **`@every`.** Go's syntax, not standard cron's: a duration of whole hours
+  and minutes, as `1h`, `90m` or `1h30m`, of at least `1m`, counted from when
+  the schedule was first seen, then from each fire time.
+
+The run is the foreman's, with the automation's body as its ask, then a line
+that names the automation and the schedule, and with the automation's
+settings, its `model` or `harness`, `secrets`, `mcpServers` and
+`requiredRepos`, in place of the foreman's, as
+[See the resolved model](#see-the-resolved-model) says. The run's start
+logs them, and names the automation, the schedule and the fire time, which
+`hive log` prints:
+
+```
+2026-12-12T03:00:41.207Z  start    foreman foreman on "Tidy the docs, and say what you changed.\n\nStarted by the automation nightly, on the schedule nightly, 0 3 * * *, for its fire time 2026-12-12T03:00:00.000Z.", in acme/shop on hive/20261212T030041Z-6b1e from origin/main@4f2a9c1, started by the automation nightly on the schedule nightly, 0 3 * * *, for its fire time 2026-12-12T03:00:00.000Z
+```
+
+The pass checks the run and logs its start, as `hive run` does, then hands
+it to a `hive resume` of its own, detached, which makes its worktrees and
+runs its session, with its output in `runs/<run>/resume.1.log`. So the pass
+never waits on a session, and the run goes on after `hive watch` exits.
+
+Each fire starts exactly one run. What the pass did goes in an append-only
+intake log, `HIVE_HOME/triggers/log.jsonl`: a `seen` event, a `fired` event
+with the run, or with why its start was refused, and a `skipped` event.
+Before a run starts, its fire is claimed with an exclusive create in
+`HIVE_HOME/triggers/claims/`, so that of two passes that find it due at
+once, only one starts it, and a pass after it finds it done. A schedule seen
+for the first time fires nothing, so that listing a tree does not fire every
+`@daily` of it at once. A fire missed while no `hive watch` ran, as while the
+machine was off, starts one run, late, and not one for each fire time it
+missed: its ask and its start say it is late, and for how many fire times.
+
+An automation hive does not take yet, such as one with a trigger of another
+provider, or one of a stage or of another worker than the foreman, the pass
+names, with why, and logs as `skipped`, once for each change of why. It
+starts nothing for it, and the other automations still run. An automation
+with `enabled: false` starts nothing. A listed tree that is not valid any
+more is named, with its errors, and its automations start nothing until it
+is.
 
 ## Let a session run commands
 
@@ -992,7 +1088,8 @@ hive log 20261211T055237Z-a1b2
 
 `hive log <run>` prints each event of the run in the order it was logged, one
 line each: its time, its kind and what happened: the run's start, with each
-repository's branch and the commit it started at, each stage
+repository's branch and the commit it started at, and for a run a schedule
+started, the automation, the schedule and the fire time, each stage
 of its blueprint it entered, the session started or resumed there, with its
 worker, the foreman or a child run's, and its id, each hand-off with its status and summary, and in
 a stage, the stage, the next stage, the gates it named and the outputs, a refused hand-off with

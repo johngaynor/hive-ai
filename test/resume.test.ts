@@ -329,6 +329,26 @@ const refusals: {
     reason: (id) => new RegExp(`^hive: run ${id} has no blueprint, and hive resume picks up only a blueprint's run$`, "m"),
   },
   {
+    name: "a run a trigger started, with no blueprint, that was picked up already",
+    blueprint: false,
+    start: {
+      pid: undefined,
+      trigger: {
+        automation: "nightly",
+        provider: "schedule",
+        event: "cron_fired",
+        target: { worker: "foreman" },
+        schedule: null,
+        cron: "@daily",
+        due: "2026-12-11T00:00:00.000Z",
+        fires: 1,
+      },
+    },
+    after: [{ kind: "resumed", at, pid: deadPid() }],
+    reason: (id) =>
+      new RegExp(`^hive: run ${id} has no blueprint, and was picked up already: hive resume picks up a run a trigger started, with no blueprint, only before its session$`, "m"),
+  },
+  {
     name: "a run that waits at a gate",
     after: [
       { kind: "stage", at, stage: "a" },

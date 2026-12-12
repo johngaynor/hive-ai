@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { PullSeen } from "../forge/forge.ts";
-import type { ResolvedFactory } from "../model.ts";
+import type { AutomationTarget, ResolvedFactory } from "../model.ts";
 
 /** A repository the run prepares, as the run found it when it started. */
 export interface RunRepository {
@@ -45,9 +45,32 @@ export interface StartEvent {
   repositories: RunRepository[];
   /**
    * The pid of the hive run that started the run, which hive resume checks is
-   * no longer running. Absent in a log written before hive logged it.
+   * no longer running. Absent in a log written before hive logged it, and in
+   * a run a trigger started, which the hive resume it detached carries on.
    */
   pid?: number;
+  /** What started the run, for a run an automation's trigger started rather than hive run. Absent for any other. */
+  trigger?: StartTrigger;
+}
+
+/** The trigger that started a run: an automation's schedule, which came due. */
+export interface StartTrigger {
+  /** The automation, by its folder's name. */
+  automation: string;
+  provider: string;
+  event: string;
+  /** What the automation's runs start. */
+  target: AutomationTarget;
+  /** The schedule's name, as written, a blank one too, or `null` for the one schedule of its automation that has none. */
+  schedule: string | null;
+  cron: string;
+  /** The fire time the run was started for: the latest that came due, as an ISO 8601 time in UTC. */
+  due: string;
+  /**
+   * How many fire times the run stands for: 1, or more for a late fire, which
+   * stands for each that came due while no hive watch ran.
+   */
+  fires: number;
 }
 
 /** The run entering a stage of its blueprint, which only hive run logs. */

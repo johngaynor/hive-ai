@@ -23,6 +23,11 @@
 // for it, with no delivery stage, from the commits its task pins: each
 // worktree is made detached, so that it makes no branch, and a trial that
 // comes to a gate ends there, as done, rather than waiting for an answer.
+//
+// A run an automation's schedule starts (triggers/pass.ts) is checked and
+// started the same way, by startRun, with the automation's settings in place
+// of the foreman's, and carried on by a hive resume of its own, detached,
+// rather than by carryRun in the process that started it.
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -36,10 +41,10 @@ import { listed } from "./handoff.ts";
 import type { Output } from "./commands/validate.ts";
 import { readTree } from "./loader/read.ts";
 import { DEFAULT_HARNESS, resolve } from "./loader/resolve.ts";
-import type { RepoPin, Repository, ResolvedFactory } from "./model.ts";
+import type { RepoPin, Repository, ResolvedAutomation, ResolvedFactory, ResolvedWorker } from "./model.ts";
 import { addWorktree, originUrl, pinnedCommit, startPoint } from "./runner/worktree.ts";
 import { appendEvent, foldRun, makeRun, readEvents } from "./store/log.ts";
-import type { HandoffEvent, Pull, RunRepository } from "./store/log.ts";
+import type { HandoffEvent, Pull, RunRepository, StartTrigger } from "./store/log.ts";
 
 export interface RunOptions {
   home: string;
@@ -125,8 +130,9 @@ export type ModelRun = { started: false; problems: string[] } | { started: true;
 
 /**
  * Runs the model's foreman on the ask, as hive run does, or for a trial, as a
- * benchmark's trial runs, from the commits its task pins. Everything that
- * could refuse it is checked before anything is made.
+ * benchmark's trial runs, from the commits its task pins: starts the run, then
+ * carries it on in this process. Everything that could refuse it is checked
+ * before anything is made.
  */
 export async function runModel(
   factory: ResolvedFactory,
@@ -135,7 +141,51 @@ export async function runModel(
   options: RunOptions,
   trial?: Trial,
 ): Promise<ModelRun> {
-  const { home, env, output, hive } = options;
+  const started = await startRun(factory, treePath, ask, options, { trial });
+  if (!started.started) return started;
+  return { started: true, run: started.run, code: await carryRun(started, options, trial) };
+}
+
+/** What a trial or a trigger brings to a run's start. */
+export interface StartHow {
+  trial?: Trial;
+  /**
+   * For a run an automation's trigger starts: the trigger, which the start
+   * logs, and the automation's settings, which the start's model holds in
+   * place of the foreman's own, so that whatever carries the run on runs the
+   * foreman with them. The start logs no pid, since a hive resume, which logs
+   * its own, carries the run on.
+   */
+  trigger?: { start: StartTrigger; settings: ResolvedAutomation["settings"] };
+}
+
+/** A run that has started: made, with its start logged, and what carrying it on needs. */
+export interface StartedRun {
+  started: true;
+  run: RunFolder;
+  /** The model its start logged. */
+  factory: ResolvedFactory;
+  ask: string;
+  repositories: RunRepository[];
+  /** The blueprint's first stage, or `null` for a run with no blueprint. */
+  first: string | null;
+}
+
+/**
+ * Checks everything that could refuse a run of the model's foreman on the ask,
+ * and gives every problem found, with nothing made, or makes the run and logs
+ * its start, and gives it, for carryRun, or a hive resume, to carry on.
+ */
+export async function startRun(
+  model: ResolvedFactory,
+  treePath: string,
+  ask: string,
+  options: RunOptions,
+  how: StartHow = {},
+): Promise<{ started: false; problems: string[] } | StartedRun> {
+  const { home, env, output } = options;
+  const { trial, trigger } = how;
+  const factory = trigger === undefined ? model : withSettings(model, trigger.settings);
   const foreman = factory.workers[factory.foreman]!;
 
   const problems: string[] = [];
@@ -264,36 +314,79 @@ export async function runModel(
     // A trial's worktrees are detached, so that it makes no branch.
     return trial === undefined ? { ...repo, branch } : repo;
   });
-  appendEvent(run.dir, { kind: "start", at: at(), tree: path.resolve(treePath), ask, factory, repositories, pid: process.pid });
+  appendEvent(run.dir, {
+    kind: "start",
+    at: at(),
+    tree: path.resolve(treePath),
+    ask,
+    factory,
+    repositories,
+    ...(trigger === undefined ? { pid: process.pid } : { trigger: trigger.start }),
+  });
   trial?.started?.(run);
+  return { started: true, run, factory, ask, repositories, first };
+}
+
+/**
+ * Carries a run startRun started on in this process: makes its worktrees,
+ * runs the blueprint's stages, or the foreman's session, and logs how it
+ * ends. Gives hive's exit code, as finishRun does, and for a trial that comes
+ * to a gate, ends it there, as done.
+ */
+export async function carryRun(started: StartedRun, options: RunOptions, trial?: Trial): Promise<number> {
+  const { home, env, output, hive } = options;
+  const { run, factory, ask, repositories, first } = started;
 
   // Once the start is logged, the run ends with an end, or in a blueprint stops, whatever goes wrong.
   let ending: Ending;
   try {
     const made = makeWorktrees(run, repositories);
-    if (made !== null) return { started: true, run, code: failRun(run, output, made) };
-    const spec = workerSpec(factory, foreman.name, run, home, hive);
+    if (made !== null) return failRun(run, output, made);
     if (factory.blueprint !== null && first !== null) {
       ending = await runStages({
         run,
         blueprint: factory.blueprint,
         first,
         ask,
-        foreman: foreman.name,
+        foreman: factory.foreman,
         spec: (worker) => workerSpec(factory, worker, run, home, hive),
         env,
         output,
       });
     } else {
-      output.err(`hive: run ${run.id}: the foreman ${foreman.name} is at work in ${spec.cwd}`);
-      const session = startSession({ ...spec, message: ask, stages: false, session: null }, env);
-      ending = await watchSession(session, () => foldRun(run.id, readEvents(home, run.id))?.handoff ?? null);
+      ending = await foremanSession(run, factory, ask, options);
     }
   } catch (error) {
-    return { started: true, run, code: failRun(run, output, `hive could not run the session: ${(error as Error).message}`) };
+    return failRun(run, output, `hive could not run the session: ${(error as Error).message}`);
   }
-  if (trial !== undefined && ending.gate !== undefined) return { started: true, run, code: endAtGate(run, ending.gate, output) };
-  return { started: true, run, code: finishRun(run, ending, output) };
+  if (trial !== undefined && ending.gate !== undefined) return endAtGate(run, ending.gate, output);
+  return finishRun(run, ending, output);
+}
+
+/**
+ * Runs the foreman's session of a run with no blueprint on the ask, in the
+ * run's work/, and gives how it ended, once its hand-off is logged or it
+ * exits. The run's worktrees are made already.
+ */
+export async function foremanSession(run: RunFolder, factory: ResolvedFactory, ask: string, options: RunOptions): Promise<Ending> {
+  const { home, env, output, hive } = options;
+  const spec = workerSpec(factory, factory.foreman, run, home, hive);
+  output.err(`hive: run ${run.id}: the foreman ${factory.foreman} is at work in ${spec.cwd}`);
+  const session = startSession({ ...spec, message: ask, stages: false, session: null }, env);
+  return watchSession(session, () => foldRun(run.id, readEvents(home, run.id))?.handoff ?? null);
+}
+
+/**
+ * The model with the foreman's settings put in place by an automation's:
+ * its harness, runner, network policy, secrets, MCP servers, commands and
+ * required repositories, which the loader resolved from the foreman's own.
+ */
+export function withSettings(factory: ResolvedFactory, settings: ResolvedAutomation["settings"]): ResolvedFactory {
+  const workers = Object.entries(factory.workers).map(([name, worker]): [string, ResolvedWorker] =>
+    name === factory.foreman ? [name, { ...worker, ...structuredClone(settings) }] : [name, worker],
+  );
+  // From entries, so that a worker named __proto__ is a worker, not the record's prototype.
+  return { ...factory, workers: Object.fromEntries(workers) };
 }
 
 /**

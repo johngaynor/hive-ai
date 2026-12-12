@@ -725,6 +725,16 @@ const failing: { name: string; files: TreeFiles; links?: Record<string, string>;
     line: "automations/review/automation.md: triggers[0].schedule.cron: must be a five-field cron expression, in UTC, or a descriptor such as @daily or @every 1h",
   },
   {
+    name: "a schedule's cron of five fields that hive can't read",
+    files: triggeredTree({ "automations/review/automation.md": automationOf(scheduled("      cron: 61 * * * *\n")) }),
+    line: "automations/review/automation.md: triggers[0].schedule.cron: minute 61 is outside 0-59",
+  },
+  {
+    name: "a schedule's @every that hive can't read",
+    files: triggeredTree({ "automations/review/automation.md": automationOf(scheduled("      cron: \"@every 30s\"\n")) }),
+    line: "automations/review/automation.md: triggers[0].schedule.cron: \"30s\" is not a duration: @every takes a duration of whole hours and minutes, as 1h, 90m or 1h30m, of at least 1m",
+  },
+  {
     name: "a symlinked automation folder",
     files: triggeredTree({ "elsewhere/automation.md": automation() }),
     links: { "automations/linked": "../elsewhere" },

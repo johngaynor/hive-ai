@@ -5,7 +5,10 @@
 // session the fold gives, so a tree changed since the run started does not
 // change it. It refuses, and changes nothing, a run that does not exist, has
 // ended, has no blueprint, waits at a gate for a human's answer, waits for the
-// checks of a delivery stage's pull requests, or is still running. A run whose
+// checks of a delivery stage's pull requests, or is still running. A run a
+// trigger started with no blueprint, which logs only its start until the hive
+// resume the trigger detached picks it up, it picks up, and runs its session
+// as hive run would. A run whose
 // gate was answered, but which did not go on, as when hive answer or hive
 // watch was killed, it carries on from the answer, at a delivery stage too;
 // and one killed after a gated stage handed off, before its gate was logged,
@@ -20,7 +23,7 @@
 // running, or, once it is logged, its pickup.
 
 import { checkBlueprint, runStages } from "../blueprint.ts";
-import { describeEnd, failRun, finishRun, makeWorktrees, workerSpec } from "../run.ts";
+import { describeEnd, failRun, finishRun, foremanSession, makeWorktrees, workerSpec } from "../run.ts";
 import type { Ending } from "../run.ts";
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import path from "node:path";
@@ -47,15 +50,19 @@ export function isAlive(pid: number): boolean {
 /**
  * Why hive resume can't pick the run up, or `null` when it can. `worker` is
  * the worker of its last session, the foreman or a child run's, as its log
- * names it, or `null` when it logs none.
+ * names it, or `null` when it logs none. `events` are the run's, as logged.
  */
-export function refusal(state: RunState, worker: string | null): string | null {
+export function refusal(state: RunState, worker: string | null, events: readonly RunEvent[]): string | null {
   const { id } = state;
   if (state.end !== null) {
     return `run ${id} has ended, as ${state.end.outcome}: ${describeEnd(state.end.reason, state.end.exitCode, state.end.signal)}`;
   }
   if (state.start.factory.blueprint === null) {
-    return `run ${id} has no blueprint, and hive resume picks up only a blueprint's run`;
+    // A run a trigger started has only its start until the hive resume it detached picks it up, and runs its session.
+    if (state.start.trigger === undefined) return `run ${id} has no blueprint, and hive resume picks up only a blueprint's run`;
+    if (events.some((event) => event.kind !== "start")) {
+      return `run ${id} has no blueprint, and was picked up already: hive resume picks up a run a trigger started, with no blueprint, only before its session`;
+    }
   }
   if (state.waiting !== null) {
     const { stage, gate } = state.waiting;
@@ -125,10 +132,15 @@ export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv
     return 1;
   }
   const last = events.findLast((event) => event.kind === "session");
-  const refused = refusal(state, last?.kind === "session" ? last.worker : null);
+  const refused = refusal(state, last?.kind === "session" ? last.worker : null, events);
   const factory = state.start.factory;
   // The model was checked when the run started: a run whose blueprint hive can't run would not have started.
-  const checked = refused === null ? checkBlueprint(factory.blueprint!, factory.foreman, factory.workers) : null;
+  const checked =
+    refused !== null
+      ? null
+      : factory.blueprint === null
+        ? ({ ok: true } as const)
+        : checkBlueprint(factory.blueprint, factory.foreman, factory.workers);
   if (checked === null || !checked.ok) {
     const reasons = checked === null ? [refused!] : checked.reasons.map((reason) => `run ${id}: ${reason}`);
     for (const reason of reasons) output.err(`hive: ${reason}`);
@@ -154,6 +166,7 @@ export async function runResume(id: string, home: string, env: NodeJS.ProcessEnv
 export async function carryOn(state: RunState, home: string, env: NodeJS.ProcessEnv, output: Output): Promise<number> {
   const { id } = state;
   const factory = state.start.factory;
+  if (factory.blueprint === null) return carryOnSession(state, home, env, output);
   // The model was checked when the run started: a run whose blueprint hive can't run would not have started.
   const checked = checkBlueprint(factory.blueprint!, factory.foreman, factory.workers);
   if (!checked.ok) {
@@ -184,6 +197,27 @@ export async function carryOn(state: RunState, home: string, env: NodeJS.Process
       output,
       from: state,
     });
+  } catch (error) {
+    return failRun(run, output, `hive could not run the session: ${(error as Error).message}`);
+  }
+  return finishRun(run, ending, output);
+}
+
+/**
+ * Carries on a run with no blueprint, which a trigger started, whose pickup
+ * this process has claimed: logs the pickup, makes its worktrees, runs the
+ * foreman's session on the ask, as hive run would, and logs how it ends.
+ */
+async function carryOnSession(state: RunState, home: string, env: NodeJS.ProcessEnv, output: Output): Promise<number> {
+  const { id } = state;
+  const run = { id, dir: runDir(home, id) };
+  appendEvent(run.dir, { kind: "resumed", at: new Date().toISOString(), pid: process.pid });
+  output.err(`hive: run ${id}: picked up before its session`);
+  let ending: Ending;
+  try {
+    const made = makeWorktrees(run, state.start.repositories);
+    if (made !== null) return failRun(run, output, made);
+    ending = await foremanSession(run, state.start.factory, state.start.ask, { home, env, output, hive: thisHive() });
   } catch (error) {
     return failRun(run, output, `hive could not run the session: ${(error as Error).message}`);
   }

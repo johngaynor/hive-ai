@@ -1,11 +1,16 @@
 // hive watch [--once]: runs the watch's pass (watch.ts) over every run that
-// waits on GitHub: once with --once, or every HIVE_WATCH_INTERVAL seconds, 60
-// unless it is set, until a pass finds no run that waits on GitHub. It
-// refuses, and changes nothing, when it is run from inside a run's session,
-// which HIVE_RUN marks, as hive answer does: what it records is what a human
-// did on GitHub. With gh signed out, it says so and changes nothing.
+// waits on GitHub, then the trigger pass (triggers/pass.ts) over the
+// automations of the trees this machine lists: once with --once, or every
+// HIVE_WATCH_INTERVAL seconds, 60 unless it is set, until a pass finds no run
+// that waits on GitHub. It refuses, and changes nothing, when it is run from
+// inside a run's session, which HIVE_RUN marks, as hive answer does: what it
+// records is what a human did on GitHub. With gh signed out, it says so and
+// changes no run that waits on GitHub, though the trigger pass, which needs no
+// GitHub, still runs.
 
+import { triggerPass } from "../triggers/pass.ts";
 import { watchPass } from "../watch.ts";
+import { thisHive } from "./run.ts";
 import type { Output } from "./validate.ts";
 
 /** How often hive watch runs a pass, in seconds, unless HIVE_WATCH_INTERVAL is set. */
@@ -24,7 +29,8 @@ export function watchInterval(env: NodeJS.ProcessEnv): { ok: true; seconds: numb
 
 /**
  * Runs the passes, and gives hive's exit code: 0, or 1 when it is refused, gh
- * is signed out, or a pass could not ask GitHub or read a run's log.
+ * is signed out, a pass could not ask GitHub or read a run's log, a listed
+ * tree did not resolve, or a schedule's run could not be started.
  */
 export async function runWatch(once: boolean, seconds: number, home: string, env: NodeJS.ProcessEnv, output: Output): Promise<number> {
   if (env.HIVE_RUN !== undefined && env.HIVE_RUN !== "") {
@@ -35,9 +41,11 @@ export async function runWatch(once: boolean, seconds: number, home: string, env
   let failed = false;
   for (;;) {
     const pass = await watchPass(home, env, output);
+    const triggered = await triggerPass(home, env, output, new Date(), thisHive());
+    if (!triggered.ok) failed = true;
     if (pass.signedOut !== undefined) {
       output.err(`hive: gh is not signed in: ${pass.signedOut}`);
-      output.err("hive: sign in with gh auth login, then run hive watch again; nothing was changed");
+      output.err("hive: sign in with gh auth login, then run hive watch again; no run that waits on GitHub was changed");
       return 1;
     }
     if (!pass.ok) failed = true;
