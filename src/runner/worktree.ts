@@ -145,7 +145,10 @@ export function boundedGit(args: string[], env: NodeJS.ProcessEnv, ms: number): 
  * The commit `sha` in the clone: looked for there first, with `git cat-file
  * -e`, and otherwise fetched from its `origin` by its SHA, with no tags and
  * nothing that can ask, as noninteractive() says. Each git command is stopped
- * after `ms`, with every process it started, as boundedGit() says. Only the
+ * after `ms`, with every process it started, as boundedGit() says. `stopping`
+ * gives the stop signal hive has been sent, if any, and none of the git
+ * commands is started once it has one, so that a signal that came while
+ * another of them ran, or between them, stops all that follows. Only the
  * clone's objects change: the fetch updates no branch and no remote-tracking
  * ref.
  */
@@ -154,9 +157,15 @@ export async function pinnedCommit(
   sha: string,
   env: NodeJS.ProcessEnv = process.env,
   ms: number = PIN_FETCH_TIMEOUT_MS,
+  stopping: () => NodeJS.Signals | null = () => null,
 ): Promise<Pinned> {
   const quiet = noninteractive(clone, env);
   const git = (...args: string[]) => boundedGit(["-C", clone, ...args], quiet, ms);
+  /** Why the git command `what` is not started, once hive has been sent a stop signal, or `null`. */
+  const before = (what: string) => {
+    const signal = stopping();
+    return signal === null ? null : `hive was sent ${signal}, so it did not start ${what}`;
+  };
   const limit = `${ms / 1000} ${ms === 1000 ? "second" : "seconds"}`;
   // Read as a commit's SHA alone, so that nothing in it is taken as an option or a revision of another kind.
   if (!/^[0-9a-f]{40}$/i.test(sha)) return { ok: false, reason: `${sha} is not a commit's full SHA` };
@@ -164,6 +173,8 @@ export async function pinnedCommit(
   const stopped = (what: string, result: Bounded) =>
     result.passed !== null ? `${what} was stopped by ${result.passed}, which hive passed on to it` : null;
   const look = async (): Promise<boolean | string> => {
+    const not = before("git cat-file");
+    if (not !== null) return not;
     const found = await git("cat-file", "-e", `${commit}^{commit}`);
     if (found.timedOut) return `git cat-file did not end within ${limit}, so hive stopped it`;
     return stopped("git cat-file", found) ?? found.status === 0;
@@ -171,11 +182,15 @@ export async function pinnedCommit(
   const had = await look();
   if (typeof had === "string") return { ok: false, reason: had };
   if (had) return { ok: true, commit };
+  const notRemote = before("git remote");
+  if (notRemote !== null) return { ok: false, reason: notRemote };
   const remote = await git("remote", "get-url", "origin");
   if (remote.timedOut) return { ok: false, reason: `git remote did not end within ${limit}, so hive stopped it` };
   const remoteStopped = stopped("git remote", remote);
   if (remoteStopped !== null) return { ok: false, reason: remoteStopped };
   if (remote.status !== 0) return { ok: false, reason: "the clone does not have it, and has no origin to fetch it from" };
+  const notFetch = before("git fetch from its origin");
+  if (notFetch !== null) return { ok: false, reason: `the clone does not have it, and ${notFetch}` };
   const fetch = await git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit);
   if (fetch.timedOut) {
     return { ok: false, reason: `the clone does not have it, and git fetch from its origin did not end within ${limit}, so hive stopped it` };

@@ -270,6 +270,7 @@ export async function runSuite(r: SuiteRun): Promise<{ id: string; dir: string }
         const ran = await runModel(model.factory, r.tree, task.prompt, options, {
           pins: task.startingRepoRefs,
           started: (run) => log({ kind: "trial", at: at(), ...of, run: run.id }),
+          stopping: () => stopped,
         });
         if (!ran.started) {
           log({ kind: "notrun", at: at(), ...of, reason: ran.problems.join("; ") });

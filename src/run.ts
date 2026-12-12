@@ -101,6 +101,11 @@ export interface Trial {
   pins: RepoPin[];
   /** Called once the trial's run is made, and its start logged, before anything of it runs. */
   started?: (run: RunFolder) => void;
+  /**
+   * The stop signal the benchmark has been sent, if any. Once it has one, no
+   * further pin is fetched, and the trial is refused before anything is made.
+   */
+  stopping?: () => NodeJS.Signals | null;
 }
 
 /** How a run of a model went: refused, with every problem found, and nothing made, or run, with hive's exit code. */
@@ -183,7 +188,7 @@ export async function runModel(
       continue;
     }
     if (pin !== undefined) {
-      const had = await pinnedCommit(check.path, pin.commit, env);
+      const had = await pinnedCommit(check.path, pin.commit, env, undefined, trial?.stopping);
       if (!had.ok) {
         problems.push(`the commit ${pin.commit} of ${key}, which the task pins, can't be had from its clone ${check.path}: ${had.reason}`);
         continue;
@@ -228,6 +233,8 @@ export async function runModel(
       problems.push(`the delivery stage ${delivery} puts ${listed(delivered)} up on GitHub with gh, which is not signed in: ${auth.message}`);
     }
   }
+  const stopping = trial?.stopping?.() ?? null;
+  if (stopping !== null) problems.push(`hive was sent ${stopping}, so it made no run`);
   if (problems.length > 0) return { started: false, problems };
 
   const run = makeRun(home);
