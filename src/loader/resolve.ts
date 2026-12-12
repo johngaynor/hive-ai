@@ -15,6 +15,12 @@
 // - networkPolicy has no place in workerDefaults: a worker inherits the
 //   top-level networkPolicy of factory.yaml.
 //
+// Each automation's settings cascade on from its worker's, SPEC §4's first
+// chain, by the same rules, and its requiredRepos are added to the worker's
+// rather than replacing them. An automation that names no worker starts the
+// foreman's. An automation of a stage sets none of them, and its runs take
+// the stage's worker's settings as they are.
+//
 // Each scorer's settings cascade from scorerDefaults to the scorer, SPEC §4's
 // second chain, by the same rules: an omitted field inherits, and so does
 // `runner: null`; secrets and mcpServers replace the inherited ones whole.
@@ -23,8 +29,10 @@
 // keeps scorerDefaults' own model too, for a judge that is no scorer's, as a
 // benchmark's correctness scorer.
 //
-// Scorers and suites are keyed by their folder's name, their slug, which is
-// a stable path; each keeps its name, which is its identity in OFS.
+// Automations are keyed by their folder's name and webhook sources by their
+// file's name, which is each one's identity in OFS. Scorers and suites are
+// keyed by their folder's name, their slug, which is a stable path; each keeps
+// its name, which is its identity in OFS.
 //
 // Each record of the model, such as workers by name, is made with
 // Object.fromEntries, which defines every name as the record's own property,
@@ -40,6 +48,7 @@ import { readTreeFile } from "./read.ts";
 import type { Tree, TreeError } from "./read.ts";
 import { validateTree } from "./validate.ts";
 import type {
+  AutomationTarget,
   BlueprintEdge,
   BlueprintGate,
   BlueprintScope,
@@ -54,12 +63,15 @@ import type {
   RepoPin,
   Repository,
   RequiredRepo,
+  ResolvedAutomation,
   ResolvedFactory,
   ResolvedScorer,
   ResolvedSuite,
+  ResolvedWebhook,
   ResolvedWorker,
   ScorerTarget,
   SuiteTarget,
+  Trigger,
   WorkerOverride,
 } from "../model.ts";
 
@@ -130,6 +142,10 @@ export function resolve(tree: Tree): ResolveResult {
           ...scopeOf(tree.root, factory.blueprint, factory.blueprint["x-hive"]?.maxEntries ?? DEFAULT_MAX_ENTRIES, promptErrors),
         };
   if (promptErrors.length > 0) return { ok: false, errors: promptErrors };
+  const resolvedWorkers = new Map(workers);
+  const automations = tree.automations.map(
+    (file): [string, ResolvedAutomation] => [file.name, automationOf(file, resolvedWorkers, foreman!, blueprint, repositories)],
+  );
 
   return {
     ok: true,
@@ -141,6 +157,8 @@ export function resolve(tree: Tree): ResolveResult {
       foreman: foreman!,
       workers: Object.fromEntries(workers),
       blueprint,
+      automations: Object.fromEntries(automations),
+      webhooks: Object.fromEntries(tree.webhooks.map((file) => [file.name, webhookOf(file)])),
       scorers: Object.fromEntries(tree.scorers.map((file) => [file.slug, scorerOf(file, factory.scorerDefaults ?? {})])),
       benchmarks: Object.fromEntries(tree.benchmarks.map((suite) => [suite.slug, suiteOf(suite)])),
       scorerDefaults: { model: factory.scorerDefaults?.model ?? "" },
@@ -226,6 +244,30 @@ interface RawStage {
   start?: RawScope["start"];
   stages?: RawScope["stages"];
   "x-hive"?: RawHive;
+}
+
+interface RawAutomation extends RawSettings {
+  displayName?: string | null;
+  enabled?: boolean;
+  worker?: string;
+  stage?: string;
+  requiredRepos?: { owner: string; name: string; codeForge?: string }[];
+  triggers: RawTrigger[];
+}
+
+interface RawTrigger {
+  provider: string;
+  event: string;
+  filter?: Record<string, unknown>;
+  schedule?: { name?: string | null; cron: string };
+}
+
+interface RawWebhook {
+  authMode?: ResolvedWebhook["authMode"];
+  signatureScheme?: string;
+  secretName: string;
+  deliveryIdHeader?: string;
+  enabled?: boolean;
 }
 
 /** The settings scorerDefaults, or a scorer, may set. */
@@ -330,6 +372,92 @@ function serversOf(servers: Record<string, McpServer>): Record<string, McpServer
 function requiredRepo(entry: { owner: string; name: string; codeForge?: string }, repositories: readonly Repository[]): RequiredRepo {
   const declared = repositories.find((repo) => repo.owner === entry.owner && repo.name === entry.name);
   return { owner: entry.owner, name: entry.name, codeForge: entry.codeForge ?? declared?.codeForge ?? null };
+}
+
+// ---------------------------------------------------------------------------
+// Automations and webhook sources
+
+/**
+ * An automation, with the settings of each run it starts: its worker's, or its
+ * stage's worker's, with its own over them. Validation has found its worker,
+ * or its stage in the blueprint, and the stage's worker.
+ */
+function automationOf(
+  file: Tree["automations"][number],
+  workers: ReadonlyMap<string, ResolvedWorker>,
+  foreman: string,
+  blueprint: BlueprintScope | null,
+  repositories: readonly Repository[],
+): ResolvedAutomation {
+  const raw = file.frontmatter as RawAutomation;
+  let target: AutomationTarget;
+  let worker: ResolvedWorker;
+  if (raw.stage !== undefined) {
+    target = { stage: raw.stage };
+    worker = workers.get(stageNamed(blueprint!, raw.stage)!.worker)!;
+  } else {
+    target = { worker: raw.worker ?? foreman };
+    worker = workers.get(target.worker)!;
+  }
+  const requiredRepos = worker.requiredRepos.map((repo) => ({ ...repo }));
+  for (const entry of raw.requiredRepos ?? []) {
+    const repo = requiredRepo(entry, repositories);
+    const listed = requiredRepos.some((other) => other.owner === repo.owner && other.name === repo.name && other.codeForge === repo.codeForge);
+    if (!listed) requiredRepos.push(repo);
+  }
+  return {
+    name: file.name,
+    displayName: raw.displayName ?? null,
+    enabled: raw.enabled ?? true,
+    target,
+    triggers: raw.triggers.map(triggerOf),
+    prompt: file.prompt,
+    settings: {
+      harness: overrideHarness(worker.harness, raw),
+      runner: raw.runner ?? worker.runner,
+      networkPolicy: worker.networkPolicy === null ? null : policyOf(worker.networkPolicy),
+      secrets: [...(raw.secrets ?? worker.secrets)],
+      mcpServers: serversOf(raw.mcpServers ?? worker.mcpServers),
+      commands: [...worker.commands],
+      requiredRepos,
+    },
+  };
+}
+
+/** The stage of that name in a blueprint, in a nested scope too, where each name is used once. */
+function stageNamed(scope: Pick<BlueprintScope, "stages">, name: string): BlueprintStage | undefined {
+  for (const stage of Object.values(scope.stages)) {
+    if (stage.name === name) return stage;
+    const inner = stage.scope === null ? undefined : stageNamed(stage.scope, name);
+    if (inner !== undefined) return inner;
+  }
+  return undefined;
+}
+
+/** A trigger, with its schedule's name `null` when it omits one or sets it to null, which OFS reads as the same. */
+function triggerOf(raw: RawTrigger): Trigger {
+  const schedule = raw.schedule;
+  return {
+    provider: raw.provider,
+    event: raw.event,
+    filter: structuredClone(raw.filter ?? {}),
+    schedule:
+      schedule === undefined
+        ? null
+        : { name: schedule.name ?? null, cron: schedule.cron },
+  };
+}
+
+function webhookOf(file: Tree["webhooks"][number]): ResolvedWebhook {
+  const raw = file.data as RawWebhook;
+  return {
+    name: file.name,
+    authMode: raw.authMode ?? "token",
+    signatureScheme: raw.signatureScheme ?? null,
+    secretName: raw.secretName,
+    deliveryIdHeader: raw.deliveryIdHeader ?? null,
+    enabled: raw.enabled ?? true,
+  };
 }
 
 // ---------------------------------------------------------------------------

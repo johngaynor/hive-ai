@@ -53,7 +53,8 @@ Options:
 const VALIDATE_HELP = `Usage: hive validate <tree>
 
 Checks the OFS tree in the folder <tree>: its factory.yaml, each
-workers/<name>/worker.md, each scorers/<slug>/scorer.md, and each
+workers/<name>/worker.md, each automations/<name>/automation.md, each
+webhooks/<name>.yaml, each scorers/<slug>/scorer.md, and each
 benchmarks/<suite>/suite.yaml with its tasks/<task>.yaml, against the OFS
 v0.1 schemas, then the spec's cross-file rules. Prints each error as
 <file>: <field>: <message>.
@@ -67,9 +68,11 @@ Checks the OFS tree in the folder <tree> as hive validate does, then prints
 the factory model hive works from as JSON: its repositories, its workers,
 each with its settings inherited from workerDefaults as the spec's section 4
 says, its blueprint, with each stage's prompt read in from its file, its
-scorers, each with its rubric and its settings inherited from
-scorerDefaults, scorerDefaults' own model, and its benchmark suites, each
-with its tasks and the commits they pin.
+automations, each with its target, its triggers, its prompt and its settings
+inherited from its worker, its webhook sources, its scorers, each with its
+rubric and its settings inherited from scorerDefaults, scorerDefaults' own
+model, and its benchmark suites, each with its tasks and the commits they
+pin.
 
 Exits 0 with the model, 1 with the errors when the tree is not valid, and 2
 on a usage error.

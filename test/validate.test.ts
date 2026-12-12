@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync } from "node:fs";
+import { chmodSync, mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { runCli, writeTree } from "./helpers.ts";
@@ -162,7 +162,37 @@ function scoredTree(files: TreeFiles = {}): TreeFiles {
   });
 }
 
-const passing: { name: string; files: TreeFiles }[] = [
+/** An automation of the foreman on a pull request opened, with more frontmatter from a row. */
+function automation(frontmatter = ""): string {
+  return `---\n${frontmatter}triggers:\n  - provider: github\n    event: pull_request_opened\n---\nReview the pull request.\n`;
+}
+
+/** A trigger on a schedule, with the schedule's lines from a row. */
+function scheduled(schedule: string): string {
+  return `  - provider: schedule\n    event: cron_fired\n    schedule:\n${schedule}`;
+}
+
+/** An automation with the triggers a row gives. */
+function automationOf(triggers: string): string {
+  return `---\ntriggers:\n${triggers}---\nRun it.\n`;
+}
+
+/** A webhook source with a bearer token, with more lines from a row. */
+function webhook(lines = ""): string {
+  return `secretName: SENTRY_TOKEN\n${lines}`;
+}
+
+/** A valid tree with an automation, review, and a webhook source, sentry, with the files of a row in place of their own. */
+function triggeredTree(files: TreeFiles = {}): TreeFiles {
+  return tree({ "automations/review/automation.md": automation(), "webhooks/sentry.yaml": webhook(), ...files });
+}
+
+/** What validation says of a stage target that sets what its stage's worker sets. */
+const STAGE_RULE =
+  "an automation of a stage declares none of worker, model, harness, runner, secrets, mcpServers or requiredRepos; its runs take the stage's own worker and settings";
+
+/** Each row may give the lines after `valid`, which say what hive does not check yet; it gives none when it gives no `notes`. */
+const passing: { name: string; files: TreeFiles; notes?: string[] }[] = [
   { name: "an unknown key under x-", files: tree({ "factory.yaml": `${FACTORY}x-colour: red\n` }) },
   { name: "a second worker with an empty frontmatter", files: tree({ "workers/helper/worker.md": "---\n---\nHelp.\n" }) },
   { name: "a worker.md with CRLF line endings", files: tree({ "workers/foreman/worker.md": FOREMAN.replace(/\n/g, "\r\n") }) },
@@ -194,6 +224,29 @@ const passing: { name: string; files: TreeFiles }[] = [
     ),
   },
   {
+    name: "an automation of each target and of the foreman by default, with schedules, and webhook sources of each kind",
+    files: blueprintTree(BLUEPRINT, {
+      "automations/review/automation.md": automation("worker: implementer\nmodel: sonnet\nrunner: null\nsecrets: []\n"),
+      "automations/build/automation.md": automation("stage: build\nenabled: false\n"),
+      "automations/nightly/automation.md": automationOf(
+        scheduled("      name: nightly\n      cron: 0 3 * * *\n") +
+          scheduled("      cron: \"@daily\"\n") +
+          scheduled("      name: hourly\n      cron: \"@every 1h\"\n") +
+          // OFS omits a name only when it is null or absent, so a blank one names its schedule.
+          scheduled("      name: \"\"\n      cron: \"@weekly\"\n") +
+          scheduled("      name: \"  \"\n      cron: \"@monthly\"\n"),
+      ),
+      "webhooks/sentry.yaml": webhook("deliveryIdHeader: X-Sentry-Delivery\n"),
+      "webhooks/stripe.yaml": "authMode: signature\nsignatureScheme: stripe\nsecretName: STRIPE_SECRET\ndeliveryIdHeader: Idempotency-Key\n",
+      "webhooks/form.yaml": "authMode: url-token\nsecretName: FORM_TOKEN\nenabled: false\n",
+    }),
+  },
+  {
+    name: "a runners/ folder, which it says it does not check yet",
+    files: tree({ "runners/local.yaml": "type: local\n" }),
+    notes: ["runners/ is not checked yet; hive checks factory.yaml, workers/, automations/, webhooks/, scorers/ and benchmarks/ so far"],
+  },
+  {
     name: "a scorer of each target, and a suite with tasks and configurations",
     files: blueprintTree(BLUEPRINT, {
       "scorers/rigour/scorer.md": SCORER,
@@ -213,13 +266,16 @@ const passing: { name: string; files: TreeFiles }[] = [
 
 for (const row of passing) {
   test(`a tree with ${row.name} is valid`, (t) => {
-    const run = runCli(["validate", writeTree(t, row.files)]);
+    const root = writeTree(t, row.files);
+    const run = runCli(["validate", root]);
     assert.equal(run.stderr, "");
     assert.equal(run.code, 0);
+    assert.deepEqual(run.stdout.trimEnd().split("\n"), [`${root}: valid`, ...(row.notes ?? []).map((note) => `${root}: ${note}`)]);
   });
 }
 
-const failing: { name: string; files: TreeFiles; line: string }[] = [
+/** Each row may give symlinks to make in the tree, `links`, each by its path and what it points at. */
+const failing: { name: string; files: TreeFiles; links?: Record<string, string>; line: string }[] = [
   {
     name: "no name",
     files: tree({ "factory.yaml": FACTORY.replace("name: Test factory\n", "") }),
@@ -595,11 +651,131 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     files: scoredTree({ "benchmarks/footer/tasks/one.yaml": TASK.replace(`ref: ${SHA}`, "ref: main") }),
     line: "benchmarks/footer/tasks/one.yaml: startingRepoRefs[1].ref: must be a commit's full 40-character SHA",
   },
+  {
+    name: "an automation of a worker that doesn't exist",
+    files: triggeredTree({ "automations/review/automation.md": automation("worker: tester\n") }),
+    line: "automations/review/automation.md: worker: there is no worker named tester in workers/",
+  },
+  {
+    name: "an automation of a stage that doesn't exist",
+    files: blueprintTree(BLUEPRINT, { "automations/review/automation.md": automation("stage: deploy\n") }),
+    line: "automations/review/automation.md: stage: there is no stage named deploy in the blueprint",
+  },
+  {
+    name: "an automation of a stage with no blueprint",
+    files: triggeredTree({ "automations/review/automation.md": automation("stage: build\n") }),
+    line: "automations/review/automation.md: stage: build can't be a stage of the blueprint, since factory.yaml declares no blueprint",
+  },
+  {
+    name: "an automation of a stage that sets a model",
+    files: blueprintTree(BLUEPRINT, { "automations/review/automation.md": automation("stage: build\nmodel: sonnet\n") }),
+    line: `automations/review/automation.md: stage: ${STAGE_RULE}`,
+  },
+  {
+    name: "an automation of both a worker and a stage",
+    files: blueprintTree(BLUEPRINT, { "automations/review/automation.md": automation("worker: implementer\nstage: build\n") }),
+    line: `automations/review/automation.md: stage: ${STAGE_RULE}`,
+  },
+  {
+    name: "an automation with an undeclared requiredRepos entry",
+    files: triggeredTree({ "automations/review/automation.md": automation("requiredRepos:\n  - owner: acme\n    name: blog\n") }),
+    line: "automations/review/automation.md: requiredRepos[0]: acme/blog is not a repository that factory.yaml declares",
+  },
+  {
+    name: "an automation with a runner that has no file",
+    files: triggeredTree({ "automations/review/automation.md": automation("runner: remote\n") }),
+    line: "automations/review/automation.md: runner: runners/remote.yaml does not exist",
+  },
+  {
+    name: "an automation with no triggers",
+    files: triggeredTree({ "automations/review/automation.md": "---\ntriggers: []\n---\nReview it.\n" }),
+    line: "automations/review/automation.md: triggers: must list at least 1",
+  },
+  {
+    name: "an automation with two schedules that each omit their name",
+    files: triggeredTree({
+      "automations/review/automation.md": automationOf(scheduled("      cron: \"@daily\"\n") + scheduled("      name: null\n      cron: 0 * * * *\n")),
+    }),
+    line: "automations/review/automation.md: triggers[1].schedule: has no name, and nor has triggers[0].schedule; at most one schedule in an automation may omit its name",
+  },
+  {
+    name: "an automation with two schedules of one name",
+    files: triggeredTree({
+      "automations/review/automation.md": automationOf(scheduled("      name: nightly\n      cron: \"@daily\"\n") + scheduled("      name: nightly\n      cron: 0 * * * *\n")),
+    }),
+    line: "automations/review/automation.md: triggers[1].schedule.name: nightly is the name of triggers[0].schedule too; each schedule's name is used once in an automation",
+  },
+  {
+    name: "an automation with two schedules of one blank name",
+    files: triggeredTree({
+      "automations/review/automation.md": automationOf(scheduled("      name: \"\"\n      cron: \"@daily\"\n") + scheduled("      name: \"\"\n      cron: 0 * * * *\n")),
+    }),
+    line: 'automations/review/automation.md: triggers[1].schedule.name: "" is the name of triggers[0].schedule too; each schedule\'s name is used once in an automation',
+  },
+  {
+    name: "a schedule on a trigger that is not a schedule's",
+    files: triggeredTree({
+      "automations/review/automation.md": automationOf("  - provider: github\n    event: pull_request_opened\n    schedule:\n      cron: \"@daily\"\n"),
+    }),
+    line: "automations/review/automation.md: triggers[0].schedule: goes only on a trigger with provider: schedule and event: cron_fired",
+  },
+  {
+    name: "a schedule's cron that is not a cron",
+    files: triggeredTree({ "automations/review/automation.md": automationOf(scheduled("      cron: every night\n")) }),
+    line: "automations/review/automation.md: triggers[0].schedule.cron: must be a five-field cron expression, in UTC, or a descriptor such as @daily or @every 1h",
+  },
+  {
+    name: "a symlinked automation folder",
+    files: triggeredTree({ "elsewhere/automation.md": automation() }),
+    links: { "automations/linked": "../elsewhere" },
+    line: "automations/linked/: is a symlink, which hive does not follow",
+  },
+  {
+    name: "a symlinked webhook file",
+    files: triggeredTree(),
+    links: { "webhooks/linked.yaml": "sentry.yaml" },
+    line: "webhooks/linked.yaml: is a symlink, which hive does not follow",
+  },
+  {
+    name: "a webhook with Authorization as its deliveryIdHeader",
+    files: triggeredTree({ "webhooks/sentry.yaml": webhook("deliveryIdHeader: Authorization\n") }),
+    line: "webhooks/sentry.yaml: deliveryIdHeader: Authorization carries credentials, so it can't carry the delivery's id",
+  },
+  {
+    name: "a webhook with a cookie header, in another case, as its deliveryIdHeader",
+    files: triggeredTree({ "webhooks/sentry.yaml": webhook("deliveryIdHeader: set-COOKIE\n") }),
+    line: "webhooks/sentry.yaml: deliveryIdHeader: set-COOKIE carries credentials, so it can't carry the delivery's id",
+  },
+  {
+    name: "a webhook whose deliveryIdHeader is not a header's name",
+    files: triggeredTree({ "webhooks/sentry.yaml": webhook("deliveryIdHeader: \"X-Delivery: id\"\n") }),
+    line: "webhooks/sentry.yaml: deliveryIdHeader: must be an HTTP header's name, of letters, digits and ! # $ % & ' * + - . ^ _ ` | ~, with no space or colon",
+  },
+  {
+    name: "a webhook signed with no signatureScheme",
+    files: triggeredTree({ "webhooks/sentry.yaml": webhook("authMode: signature\n") }),
+    line: "webhooks/sentry.yaml: signatureScheme: is required",
+  },
+  {
+    name: "a webhook with a signatureScheme that is not signed",
+    files: triggeredTree({ "webhooks/sentry.yaml": webhook("signatureScheme: github\n") }),
+    line: "webhooks/sentry.yaml: signatureScheme: goes only with authMode: signature",
+  },
+  {
+    name: "a webhook with no secretName",
+    files: triggeredTree({ "webhooks/sentry.yaml": "authMode: url-token\n" }),
+    line: "webhooks/sentry.yaml: secretName: is required",
+  },
 ];
 
 for (const row of failing) {
   test(`a tree with ${row.name} is invalid`, (t) => {
-    const run = runCli(["validate", writeTree(t, row.files)]);
+    const root = writeTree(t, row.files);
+    for (const [link, target] of Object.entries(row.links ?? {})) {
+      mkdirSync(path.dirname(path.join(root, link)), { recursive: true });
+      symlinkSync(target, path.join(root, link));
+    }
+    const run = runCli(["validate", root]);
     assert.equal(run.code, 1);
     const lines = run.stderr.trimEnd().split("\n");
     assert.deepEqual(lines.slice(0, -1), [row.line]);

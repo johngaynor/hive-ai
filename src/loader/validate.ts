@@ -1,5 +1,5 @@
 // Validates a tree that readTree has read: each file against the pinned OFS
-// v0.1 schemas, then the cross-file rules of SPEC §5.1–5.3, §5.7 and §5.8
+// v0.1 schemas, then the cross-file rules of SPEC §5.1–5.4 and §5.6–5.8
 // that JSON Schema can't express, and hive's own keys under x-hive, which the
 // schemas leave open.
 
@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ErrorObject, ValidateFunction } from "ajv";
 import { formatField, treeFileKind } from "./read.ts";
-import type { ScorerFile, SuiteFile, Tree, TreeError, WorkerFile } from "./read.ts";
+import type { AutomationFile, ScorerFile, SuiteFile, Tree, TreeError, WebhookFile, WorkerFile } from "./read.ts";
 
 /** Checks a tree against the schemas and the spec's cross-file rules, and returns every error. */
 export function validateTree(tree: Tree): TreeError[] {
@@ -17,6 +17,14 @@ export function validateTree(tree: Tree): TreeError[] {
     if (worker.frontmatter !== undefined) {
       errors.push(...checkSchema("worker.schema.json", worker.file, worker.frontmatter));
     }
+  }
+  for (const automation of tree.automations) {
+    if (automation.frontmatter !== undefined) {
+      errors.push(...checkSchema("automation.schema.json", automation.file, automation.frontmatter));
+    }
+  }
+  for (const webhook of tree.webhooks) {
+    if (webhook.data !== undefined) errors.push(...checkSchema("webhook.schema.json", webhook.file, webhook.data));
   }
   for (const scorer of tree.scorers) {
     if (scorer.frontmatter !== undefined) {
@@ -191,6 +199,16 @@ const RULE_MESSAGES: Record<string, { message: string; key?: string }> = {
     message: "declare either prompt, for a leaf stage, or start and stages, for a nested scope",
   },
   "factory.schema.json#/$defs/blueprintStage/properties/prompt": { message: "must be text, or { file: <path> }" },
+  "automation.schema.json#/allOf/1/then": {
+    key: "stage",
+    message:
+      "an automation of a stage declares none of worker, model, harness, runner, secrets, mcpServers or requiredRepos; its runs take the stage's own worker and settings",
+  },
+  "automation.schema.json#/$defs/trigger/allOf/0/else": {
+    key: "schedule",
+    message: "goes only on a trigger with provider: schedule and event: cron_fired",
+  },
+  "webhook.schema.json#/allOf/0/else": { key: "signatureScheme", message: "goes only with authMode: signature" },
   "scorer.schema.json#": { message: "target exactly one of workers, stages or scopeMode" },
   "benchmark-suite.schema.json#": { message: "target exactly one of worker, stage or scopeMode" },
 };
@@ -204,6 +222,8 @@ const PATTERN_MESSAGES: Record<string, string> = {
   "benchmark-task.schema.json#/properties/startingRepoRefs/items/oneOf/1/properties/repo":
     "must be one name, with no space, /, : or @",
   "benchmark-task.schema.json#/properties/startingRepoRefs/items/oneOf/1/properties/ref": "must be a commit's full 40-character SHA",
+  "automation.schema.json#/$defs/inlineSchedule/properties/cron":
+    "must be a five-field cron expression, in UTC, or a descriptor such as @daily or @every 1h",
 };
 
 const RESERVED_STAGE_NAMES = new Set(["start", "end", "foreman"]);
@@ -308,7 +328,7 @@ function pointerToPath(pointer: string, data: unknown): (string | number)[] {
 }
 
 // ---------------------------------------------------------------------------
-// The cross-file rules of SPEC §5.1–5.3, §5.7 and §5.8
+// The cross-file rules of SPEC §5.1–5.4 and §5.6–5.8
 //
 // The schemas have checked each file's shape already, and said what is wrong
 // with it, so these rules read only what has the shape they expect, and
@@ -325,7 +345,9 @@ function checkRules(tree: Tree): TreeError[] {
   checkWorkers(tree, errors);
   const foreman = theForeman(tree.workers);
   if (factory) {
-    for (const worker of tree.workers) checkRequiredRepos(worker, factory, errors);
+    for (const worker of tree.workers) {
+      if (isRecord(worker.frontmatter)) checkRequiredRepos(worker.file, worker.frontmatter, factory, errors);
+    }
     const defaults = recordAt(factory, "workerDefaults");
     checkRunner(tree.root, FACTORY, ["workerDefaults", "runner"], defaults?.runner, errors);
     if (defaults) checkHiveKeys(FACTORY, ["workerDefaults"], defaults, errors);
@@ -346,6 +368,8 @@ function checkRules(tree: Tree): TreeError[] {
   let stages: ReadonlySet<string> | null | undefined;
   if (factory && factory.blueprint === undefined) stages = null;
   else if (factory && isRecord(factory.blueprint)) stages = stageNamesOf(factory.blueprint);
+  checkAutomations(tree.root, tree.automations, factory, workerNames, stages, errors);
+  checkWebhooks(tree.webhooks, errors);
   if (factory) checkRunner(tree.root, FACTORY, ["scorerDefaults", "runner"], recordAt(factory, "scorerDefaults")?.runner, errors);
   checkScorers(tree.root, tree.scorers, workerNames, stages, errors);
   checkSuites(tree.root, tree.benchmarks, workerNames, stages, errors);
@@ -368,7 +392,7 @@ function stageNamesOf(blueprint: Record<string, unknown>): Set<string> {
 }
 
 /**
- * What is wrong with a worker or a stage a scorer or a suite names at `at`,
+ * What is wrong with a worker or a stage an automation, a scorer or a suite names at `at`,
  * as `kind`, or nothing. `stages` is as checkRules gives it.
  */
 function checkTarget(
@@ -421,6 +445,93 @@ function checkScorers(
     }
     checkLabels(file, frontmatter, errors);
     checkRunner(root, file, ["runner"], frontmatter.runner, errors);
+  }
+}
+
+/**
+ * §5.4: the worker or the stage an automation targets exists, and a stage
+ * needs a blueprint; a runner it names has its file; every requiredRepos
+ * entry is a repository factory.yaml declares; and at most one of its inline
+ * schedules omits its name, and no name is used by two of them. The schema has
+ * said already that a stage target sets no worker and no per-run override, and
+ * that a schedule goes only on a trigger of schedule and cron_fired.
+ */
+function checkAutomations(
+  root: string,
+  automations: readonly AutomationFile[],
+  factory: Record<string, unknown> | undefined,
+  workerNames: ReadonlySet<string>,
+  stages: ReadonlySet<string> | null | undefined,
+  errors: TreeError[],
+): void {
+  for (const automation of automations) {
+    if (!isRecord(automation.frontmatter)) continue;
+    const frontmatter = automation.frontmatter;
+    const file = automation.file;
+    checkTarget(file, ["worker"], "worker", frontmatter.worker, workerNames, stages, errors);
+    checkTarget(file, ["stage"], "stage", frontmatter.stage, workerNames, stages, errors);
+    checkRunner(root, file, ["runner"], frontmatter.runner, errors);
+    if (factory) checkRequiredRepos(file, frontmatter, factory, errors);
+    if (!Array.isArray(frontmatter.triggers)) continue;
+    let unnamed: number | undefined;
+    const named = new Map<string, number>();
+    for (const [i, trigger] of frontmatter.triggers.entries()) {
+      // A schedule on any other trigger has its error from the schema.
+      if (!isRecord(trigger) || trigger.provider !== "schedule" || trigger.event !== "cron_fired" || !isRecord(trigger.schedule)) continue;
+      // optionalText: a null name is an omitted one, and any text, a blank one too, is a name.
+      const name = trigger.schedule.name;
+      if (name === undefined || name === null) {
+        if (unnamed === undefined) unnamed = i;
+        else {
+          errors.push({
+            file,
+            field: formatField(["triggers", i, "schedule"]),
+            message: `has no name, and nor has triggers[${unnamed}].schedule; at most one schedule in an automation may omit its name`,
+          });
+        }
+        continue;
+      }
+      if (typeof name !== "string") continue;
+      const first = named.get(name);
+      if (first === undefined) named.set(name, i);
+      else {
+        errors.push({
+          file,
+          field: formatField(["triggers", i, "schedule", "name"]),
+          // A blank name, or one with spaces at its ends, is quoted, so that it can be seen.
+          message: `${name !== "" && name.trim() === name ? name : JSON.stringify(name)} is the name of triggers[${first}].schedule too; each schedule's name is used once in an automation`,
+        });
+      }
+    }
+  }
+}
+
+/** An HTTP header's name: a token of RFC 9110, section 5.6.2. */
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/** Headers that carry credentials, which SPEC §5.6 keeps a webhook's delivery id out of, in lower case. */
+const CREDENTIAL_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie"]);
+
+/**
+ * §5.6: a webhook source's deliveryIdHeader is a valid HTTP header name, and
+ * not one that carries credentials. The schema has said already that it has a
+ * secretName, and a signatureScheme with authMode: signature and only then.
+ */
+function checkWebhooks(webhooks: readonly WebhookFile[], errors: TreeError[]): void {
+  for (const webhook of webhooks) {
+    if (!isRecord(webhook.data)) continue;
+    const header = webhook.data.deliveryIdHeader;
+    if (typeof header !== "string" || header.trim() === "") continue;
+    const file = webhook.file;
+    if (!HEADER_NAME.test(header)) {
+      errors.push({
+        file,
+        field: "deliveryIdHeader",
+        message: "must be an HTTP header's name, of letters, digits and ! # $ % & ' * + - . ^ _ ` | ~, with no space or colon",
+      });
+    } else if (CREDENTIAL_HEADERS.has(header.toLowerCase())) {
+      errors.push({ file, field: "deliveryIdHeader", message: `${header} carries credentials, so it can't carry the delivery's id` });
+    }
   }
 }
 
@@ -559,10 +670,9 @@ function checkCodeForges(factory: Record<string, unknown>, errors: TreeError[]):
   }
 }
 
-/** §5.1: every requiredRepos entry is a repository factory.yaml declares. */
-function checkRequiredRepos(worker: WorkerFile, factory: Record<string, unknown>, errors: TreeError[]): void {
-  const frontmatter = isRecord(worker.frontmatter) ? worker.frontmatter : undefined;
-  if (!frontmatter || !Array.isArray(frontmatter.requiredRepos)) return;
+/** §5.1: every requiredRepos entry of a worker's or an automation's frontmatter, in `file`, is a repository factory.yaml declares. */
+function checkRequiredRepos(file: string, frontmatter: Record<string, unknown>, factory: Record<string, unknown>, errors: TreeError[]): void {
+  if (!Array.isArray(frontmatter.requiredRepos)) return;
   const forges = Array.isArray(factory.codeForges) ? factory.codeForges : [];
   const onlyForge = forges.length === 1 && typeof forges[0] === "string" ? forges[0] : undefined;
   const repos = (Array.isArray(factory.repositories) ? factory.repositories : []).filter(isRecord);
@@ -575,16 +685,16 @@ function checkRequiredRepos(worker: WorkerFile, factory: Record<string, unknown>
     if (typeof entry.codeForge === "string") {
       if (!same.some((repo) => forgeOf(repo) === entry.codeForge)) {
         errors.push({
-          file: worker.file,
+          file,
           field,
           message: `${named} on ${entry.codeForge} is not a repository that factory.yaml declares`,
         });
       }
     } else if (same.length === 0) {
-      errors.push({ file: worker.file, field, message: `${named} is not a repository that factory.yaml declares` });
+      errors.push({ file, field, message: `${named} is not a repository that factory.yaml declares` });
     } else if (new Set(same.map(forgeOf)).size > 1) {
       errors.push({
-        file: worker.file,
+        file,
         field: formatField(["requiredRepos", i, "codeForge"]),
         message: `is required, since ${named} is on more than one forge in factory.yaml`,
       });

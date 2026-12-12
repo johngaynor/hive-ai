@@ -1,12 +1,13 @@
 // Reads an OFS tree's files. The loader is the only code in hive that reads a
 // tree: everything else is given what it returns.
 //
-// It reads factory.yaml, workers/*/worker.md, scorers/*/scorer.md,
-// benchmarks/*/suite.yaml and benchmarks/*/tasks/*.yaml as SPEC §2 and §3
-// say: it follows no symlinks, turns CRLF and CR into LF, rejects duplicate
-// YAML keys, and requires the --- fences around a worker's or a scorer's
-// frontmatter, keeping the body after them as the worker's prompt or the
-// scorer's rubric.
+// It reads factory.yaml, workers/*/worker.md, automations/*/automation.md,
+// webhooks/*.yaml, scorers/*/scorer.md, benchmarks/*/suite.yaml and
+// benchmarks/*/tasks/*.yaml as SPEC §2 and §3 say: it follows no symlinks,
+// turns CRLF and CR into LF, rejects duplicate YAML keys, and requires the ---
+// fences around a worker's, an automation's or a scorer's frontmatter, keeping
+// the body after them as the worker's prompt, the automation's run prompt or
+// the scorer's rubric.
 
 import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
@@ -38,6 +39,24 @@ export interface WorkerFile {
   frontmatter: unknown;
   /** The body after the closing fence: the worker's prompt. */
   prompt: string;
+}
+
+export interface AutomationFile {
+  /** The automation's name, which is its folder's name (SPEC §2). */
+  name: string;
+  file: string;
+  /** The frontmatter, or `undefined` when it could not be read. An empty frontmatter is `{}`. */
+  frontmatter: unknown;
+  /** The body after the closing fence: the prompt of each run it starts. */
+  prompt: string;
+}
+
+export interface WebhookFile {
+  /** The webhook source's name, which is its file's name without .yaml (SPEC §2). */
+  name: string;
+  file: string;
+  /** The source, or `undefined` when it did not parse. */
+  data: unknown;
 }
 
 export interface ScorerFile {
@@ -74,6 +93,8 @@ export interface Tree {
   /** `undefined` when factory.yaml is missing or did not parse. */
   factory: ParsedFile | undefined;
   workers: WorkerFile[];
+  automations: AutomationFile[];
+  webhooks: WebhookFile[];
   scorers: ScorerFile[];
   benchmarks: SuiteFile[];
   /** Folders of resources this version of hive does not check yet, such as `runners/`. */
@@ -82,12 +103,22 @@ export interface Tree {
 }
 
 /** Resource folders SPEC §2 lists that hive does not check yet. */
-const UNCHECKED_FOLDERS = ["automations", "runners", "webhooks"];
+const UNCHECKED_FOLDERS = ["runners"];
 
 const NOT_FOLLOWED = "is a symlink, which hive does not follow";
 
 export function readTree(root: string): Tree {
-  const tree: Tree = { root, factory: undefined, workers: [], scorers: [], benchmarks: [], unchecked: [], errors: [] };
+  const tree: Tree = {
+    root,
+    factory: undefined,
+    workers: [],
+    automations: [],
+    webhooks: [],
+    scorers: [],
+    benchmarks: [],
+    unchecked: [],
+    errors: [],
+  };
   const rootKind = kindOf(root);
   if (rootKind !== "dir") {
     let message = "is not a folder";
@@ -99,6 +130,8 @@ export function readTree(root: string): Tree {
 
   tree.factory = readFactory(root, tree.errors);
   tree.workers = readWorkers(root, tree.errors);
+  tree.automations = readAutomations(root, tree.errors);
+  tree.webhooks = readWebhooks(root, tree.errors);
   tree.scorers = readScorers(root, tree.errors);
   tree.benchmarks = readBenchmarks(root, tree.errors);
   tree.unchecked = UNCHECKED_FOLDERS.filter((name) => kindOf(path.join(root, name)) === "dir").map(
@@ -155,6 +188,39 @@ function readWorkers(root: string, errors: TreeError[]): WorkerFile[] {
     workers.push({ name, file, frontmatter, prompt: body });
   }
   return workers;
+}
+
+function readAutomations(root: string, errors: TreeError[]): AutomationFile[] {
+  const automations: AutomationFile[] = [];
+  for (const name of folderNames(root, "automations", errors)) {
+    const file = `automations/${name}/automation.md`;
+    const text = readTreeFile(root, file, errors, "is missing; each folder in automations/ needs one");
+    if (text === undefined) {
+      automations.push({ name, file, frontmatter: undefined, prompt: "" });
+      continue;
+    }
+    const { frontmatter, body } = parseFrontmatter(text, file, errors);
+    automations.push({ name, file, frontmatter, prompt: body });
+  }
+  return automations;
+}
+
+/** Each webhooks/<name>.yaml. A symlink is reported and left out, and anything else that is not a .yaml file is left alone. */
+function readWebhooks(root: string, errors: TreeError[]): WebhookFile[] {
+  const webhooks: WebhookFile[] = [];
+  for (const entry of listFolder(root, "webhooks", errors)) {
+    if (!entry.name.endsWith(".yaml") || entry.isDirectory()) continue;
+    const file = `webhooks/${entry.name}`;
+    if (entry.isSymbolicLink()) {
+      errors.push({ file, message: NOT_FOLLOWED });
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const text = readTreeFile(root, file, errors, "is missing");
+    const parsed = text === undefined ? undefined : parseYaml(text, file, 0, errors);
+    webhooks.push({ name: entry.name.slice(0, -".yaml".length), file, data: parsed?.ok ? parsed.data : undefined });
+  }
+  return webhooks;
 }
 
 function readScorers(root: string, errors: TreeError[]): ScorerFile[] {
@@ -290,6 +356,8 @@ export function treeFiles(tree: Tree, promptFiles: readonly string[]): string[] 
   return [
     ...(tree.factory === undefined ? [] : [tree.factory.file]),
     ...tree.workers.map((worker) => worker.file),
+    ...tree.automations.map((automation) => automation.file),
+    ...tree.webhooks.map((webhook) => webhook.file),
     ...tree.scorers.map((scorer) => scorer.file),
     ...tree.benchmarks.flatMap((suite) => [suite.file, ...suite.tasks.map((task) => task.file)]),
     ...promptFiles,
@@ -319,7 +387,7 @@ export function readTreeFile(
   return text.replace(/^﻿/, "").replace(/\r\n?/g, "\n");
 }
 
-/** Splits a worker.md or a scorer.md into its frontmatter, as data, and its body. */
+/** Splits a worker.md, an automation.md or a scorer.md into its frontmatter, as data, and its body. */
 function parseFrontmatter(
   text: string,
   file: string,
