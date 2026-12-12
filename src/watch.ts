@@ -31,6 +31,13 @@
 //    it for NO_CHECKS_MS, as on a repository that runs none: the fold then
 //    reads waiting, so hive waiting lists it and hive answer takes its other
 //    answers.
+// 5. A pull request still open that the forge says is only behind its
+//    default branch, with no conflict, it has the forge bring up to date, by
+//    a merge on the forge's side, while its head is still the commit the pass
+//    saw, and once for that head, whether the forge takes it or refuses: an
+//    `updated` event logs it. No session starts for it. When the run next
+//    delivers, deliver.ts takes the forge's merge into the run's branch before
+//    it pushes.
 //
 // A run whose current entry has an answer or a send-back that did not go on,
 // as when hive answer or the watch was killed, is left for hive resume,
@@ -52,7 +59,7 @@ import { thisHive } from "./commands/run.ts";
 import { WAITING_EXIT } from "./run.ts";
 import type { Output } from "./commands/validate.ts";
 import { UnknownRunError, appendEvent, foldRun, listRuns, readEvents, runDir } from "./store/log.ts";
-import type { GateEvent, Pull, RunEvent, RunState, SeenEvent, SendBackEvent, SentBackPull } from "./store/log.ts";
+import type { GateEvent, Pull, RunEvent, RunState, SeenEvent, SendBackEvent, SentBackPull, UpdatedEvent } from "./store/log.ts";
 
 /** How long no check may show on a pull request's newest commit before the watch takes it that the repository runs none. */
 export const NO_CHECKS_MS = 3 * 60 * 1000;
@@ -60,8 +67,8 @@ export const NO_CHECKS_MS = 3 * 60 * 1000;
 /** What a pass did with a run. */
 export interface WatchMove {
   run: string;
-  /** The gate opened, the answer merged or closed recorded, the run sent back, or the run left for hive resume. */
-  kind: "gate" | "merged" | "closed" | "sendback" | "resume";
+  /** The gate opened, the answer merged or closed recorded, a pull request's update asked, the run sent back, or the run left for hive resume. */
+  kind: "gate" | "merged" | "closed" | "updated" | "sendback" | "resume";
 }
 
 export interface WatchPassResult {
@@ -169,7 +176,7 @@ export async function watchPass(home: string, env: NodeJS.ProcessEnv, output: Ou
     }
     const seen = answers.map((answer) => (answer as Extract<PullAnswer, { ok: true }>).seen);
     const move = await watchRun(home, run, seen, env, output, now());
-    if (move.kind !== null) moves.push({ run: run.id, kind: move.kind });
+    for (const kind of move.kinds) moves.push({ run: run.id, kind });
     if (move.waits) waiting = true;
   }
   return { moves, waiting, ok };
@@ -190,7 +197,7 @@ async function watchRun(
   env: NodeJS.ProcessEnv,
   output: Output,
   now: Date,
-): Promise<{ kind: WatchMove["kind"] | null; waits: boolean }> {
+): Promise<{ kinds: WatchMove["kind"][]; waits: boolean }> {
   const dir = runDir(home, run.id);
   const entry = run.events.slice(run.events.findLastIndex((event) => event.kind === "stage") + 1);
   const seens = entry.filter((event): event is SeenEvent => event.kind === "seen");
@@ -204,7 +211,7 @@ async function watchRun(
   const named = stage === undefined || !isDelivery(stage) ? undefined : Object.entries(stage.gates)[0];
   if (named === undefined) {
     output.err(`hive: run ${run.id}: the stage ${run.stage} has no gate the watch can open`);
-    return { kind: null, waits: true };
+    return { kinds: [], waits: true };
   }
   const [name, gate] = named;
   const open = run.state.waiting !== null;
@@ -227,11 +234,11 @@ async function watchRun(
     if (!taken.ok) {
       // Another hive has the run: it goes on there.
       for (const reason of taken.reasons) output.err(`hive: run ${run.id}: ${reason}`);
-      return { kind: null, waits: true };
+      return { kinds: [], waits: true };
     }
     // The answer's edge may take the run to a stage rather than to end, as closed may, from which it can come back
     // to wait on GitHub again: the carry-on's exit says whether it waits.
-    return { kind: answer, waits: taken.code === WAITING_EXIT };
+    return { kinds: [answer], waits: taken.code === WAITING_EXIT };
   }
 
   const sent = sendBackOf(run, seen);
@@ -246,18 +253,48 @@ async function watchRun(
     const started = resumeDetached(home, run.id, [...run.events, event], env);
     if (!started.ok) {
       output.err(`hive: run ${run.id}: hive resume could not be started: ${started.message}: pick it up with hive resume ${run.id}`);
-      return { kind: "resume", waits: true };
+      return { kinds: ["resume"], waits: true };
     }
     output.err(`hive: run ${run.id}: hive resume carries it on, pid ${started.pid}, with its output in ${started.log}`);
-    return { kind: "sendback", waits: true };
+    return { kinds: ["sendback"], waits: true };
   }
 
+  const kinds: WatchMove["kind"][] = [];
   if (!open && seen.every((pull) => pull.checks === "passed" || noChecksFor(seens, pull, now))) {
     openGate();
     output.err(`hive: run ${run.id}: the checks of its pull requests passed, so it waits at the gate ${name} of the stage ${run.stage} to be merged`);
-    return { kind: "gate", waits: true };
+    kinds.push("gate");
   }
-  return { kind: null, waits: true };
+  if (updateBehind(dir, run, seen, output, now)) kinds.push("updated");
+  return { kinds, waits: true };
+}
+
+/**
+ * Has the forge bring each open pull request that is only behind its default
+ * branch up to date, at the head the pass saw, unless the run's log has asked
+ * already for that head, and logs an `updated` event for each it asked about.
+ * Gives whether it asked about any.
+ */
+function updateBehind(dir: string, run: Watched, seen: PullSeen[], output: Output, now: Date): boolean {
+  const asked = run.events.filter((event): event is UpdatedEvent => event.kind === "updated");
+  let any = false;
+  seen.forEach((pull, i) => {
+    if (pull.state !== "open" || !pull.behind || pull.head === "") return;
+    if (asked.some((event) => event.url === pull.url && event.head === pull.head)) return;
+    const ref = run.pulls[i]!;
+    const updated = run.forge.updateBranch({ owner: ref.owner, name: ref.name, number: ref.number }, pull.head);
+    const event: UpdatedEvent = { kind: "updated", at: now.toISOString(), stage: run.stage, url: pull.url, head: pull.head };
+    const short = pull.head.slice(0, 7);
+    if (updated.ok) {
+      output.err(`hive: run ${run.id}: ${pull.url} is behind its default branch, so hive watch asked GitHub to bring it up to date at its head ${short}`);
+    } else {
+      event.refused = updated.message;
+      output.err(`hive: run ${run.id}: GitHub did not bring ${pull.url} up to date at its head ${short}: ${updated.message}; hive watch asks again once its head moves`);
+    }
+    appendEvent(dir, event);
+    any = true;
+  });
+  return any;
 }
 
 /**

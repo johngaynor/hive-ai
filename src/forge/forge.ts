@@ -3,6 +3,7 @@
 // `codeForge` names, through the back end forgeFor gives. GitHub is the one
 // back end so far, run with `gh` (github.ts). hive watch asks it, in one
 // call, what became of the pull requests of every run that waits on it, and
+// has it bring one that is only behind its default branch up to date, and
 // for a check that failed, the end of its log, which the stage the run is
 // sent back to is given.
 
@@ -69,6 +70,12 @@ export interface PullSeen {
   head: string;
   checks: ChecksSeen;
   /**
+   * Whether the forge says it is only behind the branch it goes into, with no
+   * conflict, which a default branch that takes only a pull request up to
+   * date with it, as `main` does in hive-ai, will not merge.
+   */
+  behind: boolean;
+  /**
    * Whether it is in conflict with the branch it goes into. Absent in a
    * `seen` event an earlier hive logged.
    */
@@ -100,6 +107,13 @@ export interface Forge {
    * one's alone. Fails as a whole only when the forge could not be asked.
    */
   pulls(refs: PullRef[]): ForgeResult<{ answers: PullAnswer[] }>;
+  /**
+   * Has the forge bring the pull request up to date with the branch it goes
+   * into, by a merge on its side, but only while its head is still `head`,
+   * so that a push since is never merged over unseen. Gives why when the
+   * forge refused, as when the head has moved.
+   */
+  updateBranch(ref: PullRef, head: string): ForgeResult<object>;
   /**
    * The end of each failed check's log, its last LOG_LINES lines, in the
    * order given. A log the forge could not give says why in its place, so

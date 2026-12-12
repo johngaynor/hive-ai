@@ -132,6 +132,26 @@ export function ahead(worktree: string, base: string): GitStep<{ ahead: number }
   return counted.ok ? { ok: true, ahead: Number(counted.stdout.trim()) } : counted;
 }
 
+/**
+ * Takes into the worktree's branch, by a merge with `--no-edit`, never by a
+ * rebase, any commits the same branch on `origin` has that it lacks, such as
+ * the merge the forge's Update branch made there, so that a push after it
+ * needs no force. A branch `origin` does not have yet has nothing to take. A
+ * merge that conflicts is undone, and the worktree left as it was.
+ */
+export function takeRemote(worktree: string, branch: string): GitStep<object> {
+  const listed = gitIn(worktree, ["ls-remote", "--heads", "origin", `refs/heads/${branch}`]);
+  if (!listed.ok) return listed;
+  if (listed.stdout.trim() === "") return { ok: true };
+  const remote = `refs/remotes/origin/${branch}`;
+  const fetched = gitIn(worktree, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${branch}:${remote}`]);
+  if (!fetched.ok) return fetched;
+  const merged = gitIn(worktree, ["merge", "--quiet", "--no-edit", remote]);
+  if (merged.ok) return { ok: true };
+  gitIn(worktree, ["merge", "--abort"]);
+  return merged;
+}
+
 /** Pushes the branch to the same branch on the worktree's `origin`, never forced, with nothing that can ask. */
 export function push(worktree: string, branch: string): GitStep<object> {
   const pushed = gitIn(worktree, ["push", "--quiet", "origin", `refs/heads/${branch}:refs/heads/${branch}`]);

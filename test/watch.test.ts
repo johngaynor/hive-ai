@@ -131,6 +131,8 @@ interface PullFile {
   mergeable?: string;
   /** The rollup's contexts' nodes, each check on its head. */
   contexts?: Record<string, unknown>[];
+  /** GitHub's mergeStateStatus, as BEHIND for one only behind its default branch, or none. */
+  mergeState?: string;
 }
 
 /** Sets what the fake gh's GraphQL gives for a pull request. */
@@ -141,6 +143,7 @@ function setPull(s: Setup, name: "shop" | "docs", number: number, pull: PullFile
     headRefOid: pull.head ?? "c0ffee0000000000000000000000000000000000",
     mergeable: pull.mergeable ?? "MERGEABLE",
     statusCheckRollup: pull.checks === null ? null : { state: pull.checks, contexts: { nodes: pull.contexts ?? [] } },
+    ...(pull.mergeState === undefined ? {} : { mergeStateStatus: pull.mergeState }),
   };
   writeFileSync(path.join(s.record.gh, `pull.acme.${name}.${number}.json`), JSON.stringify(json));
 }
@@ -154,6 +157,10 @@ function ghCalls(s: Setup): string[][] {
 }
 
 const graphqlCalls = (s: Setup) => ghCalls(s).filter((call) => call[0] === "api" && call[1] === "graphql");
+const updateCalls = (s: Setup) => ghCalls(s).filter((call) => call[0] === "api" && call[1] === "-X");
+
+/** How many times the fake claude has been run. */
+const claudeCount = (s: Setup) => Number(readFileSync(path.join(s.record.claude, "count"), "utf8"));
 
 /** No call of the fake gh merged a pull request. */
 function mergedNothing(s: Setup): void {
@@ -184,13 +191,15 @@ test("hive watch asks GitHub about the pull requests of every waiting run in one
   assert.deepEqual(calls.map((call) => call.slice(0, 2).join(" ")), ["auth status", "api graphql"]);
   const asked = calls[1]!;
   for (const variable of ["o0=acme", "n0=shop", "p0=1", "o1=acme", "n1=docs", "p1=2"]) assert.ok(asked.includes(variable), asked.join(" "));
+  // mergeStateStatus is in GitHub's merge info preview, which hides it from a query without its Accept header.
+  assert.ok(asked.join(" ").includes("-H Accept: application/vnd.github.merge-info-preview+json"), asked.join(" "));
   // Each value is a variable of the query, never written into it.
   assert.ok(!asked.find((arg) => arg.startsWith("query="))!.includes("shop"));
 
   for (const [id, url] of [[shop, "https://github.com/acme/shop/pull/1"], [docs, "https://github.com/acme/docs/pull/2"]] as const) {
     const seen = loggedEvents(s.home, id).at(-1)!;
     assert.equal(seen.kind, "seen");
-    assert.deepEqual(seen.pulls, [{ url, state: "open", head: "c0ffee0000000000000000000000000000000000", checks: "running", conflict: false, failed: [] }]);
+    assert.deepEqual(seen.pulls, [{ url, state: "open", head: "c0ffee0000000000000000000000000000000000", checks: "running", behind: false, conflict: false, failed: [] }]);
     assert.equal(stateOf(s, id).status, "checking");
     const log = runCli(["log", id], { env: s.env });
     assert.match(log.stdout, new RegExp(`^\\S+Z {2}seen {5}at deliver: ${url} open, head c0ffee0, checks running$`, "m"));
@@ -271,7 +280,7 @@ for (const row of gates) {
     setPull(s, "shop", 1, { state: "OPEN", checks: row.checks, head });
     if (row.firstSeen !== undefined) {
       const at = new Date(Date.now() - row.firstSeen).toISOString();
-      const event = { kind: "seen", at, stage: "deliver", pulls: [{ url, state: "open", head, checks: "none", conflict: false, failed: [] }] };
+      const event = { kind: "seen", at, stage: "deliver", pulls: [{ url, state: "open", head, checks: "none", behind: false, conflict: false, failed: [] }] };
       appendFileSync(path.join(s.home, "runs", id, "log.jsonl"), `${JSON.stringify(event)}\n`);
     }
 
@@ -559,6 +568,54 @@ for (const row of failedChecks) {
   });
 }
 
+const behinds: { name: string; env: Record<string, string>; says: RegExp }[] = [
+  { name: "brings it up to date", env: {}, says: /is behind its default branch, so hive watch asked GitHub to bring it up to date at its head [0-9a-f]{7}$/m },
+  {
+    name: "says why when GitHub refuses",
+    env: { FAKE_GH_UPDATE: "fail" },
+    says: /GitHub did not bring https:\/\/github.com\/acme\/shop\/pull\/1 up to date at its head [0-9a-f]{7}: .*expected head sha didn't match current head ref.*; hive watch asks again once its head moves$/m,
+  },
+];
+
+for (const row of behinds) {
+  test(`hive watch, with a pull request only behind its default branch, ${row.name}, once for its head, and starts no session`, (t) => {
+    const s = setup(t, [["acme/shop/footer.html"]]);
+    const id = deliver(s);
+    const url = "https://github.com/acme/shop/pull/1";
+    const head = git(s.clones.shop.origin, "rev-parse", `hive/${id}`);
+    setPull(s, "shop", 1, { state: "OPEN", checks: "PENDING", head, mergeState: "BEHIND" });
+    const sessions = claudeCount(s);
+
+    const watched = watch(s, row.env);
+    assert.equal(watched.code, 0, watched.stderr);
+    assert.match(watched.stderr, row.says);
+    assert.deepEqual(updateCalls(s), [["api", "-X", "PUT", "repos/acme/shop/pulls/1/update-branch", "-f", `expected_head_sha=${head}`]]);
+    assert.equal(claudeCount(s), sessions);
+    const kinds = kindsOf(s, id);
+    assert.deepEqual(kinds.slice(kinds.lastIndexOf("pulls") + 1), ["seen", "updated"]);
+    const updated = loggedEvents(s.home, id).at(-1)!;
+    assert.deepEqual([updated.stage, updated.url, updated.head], ["deliver", url, head]);
+    assert.equal(stateOf(s, id).status, "checking");
+    const log = runCli(["log", id], { env: s.env });
+    assert.match(log.stdout, new RegExp(`^\\S+Z {2}updated  at deliver: ${url} at head ${head.slice(0, 7)}, ${row.env.FAKE_GH_UPDATE ? "refused" : "asked"}`, "m"));
+
+    // A second pass at the same head asks nothing more, and logs nothing.
+    const again = watch(s, row.env);
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(updateCalls(s).length, 1);
+    assert.deepEqual(kindsOf(s, id), kinds);
+
+    // At a new head, still behind, it asks again, at that head.
+    const moved = "beef000000000000000000000000000000000000";
+    setPull(s, "shop", 1, { state: "OPEN", checks: "PENDING", head: moved, mergeState: "BEHIND" });
+    assert.equal(watch(s, row.env).code, 0);
+    assert.deepEqual(updateCalls(s).at(-1), ["api", "-X", "PUT", "repos/acme/shop/pulls/1/update-branch", "-f", `expected_head_sha=${moved}`]);
+    assert.equal(updateCalls(s).length, 2);
+    assert.equal(claudeCount(s), sessions);
+    mergedNothing(s);
+  });
+}
+
 test("hive watch sends a run in conflict back to build, with main merged into its worktree, and deliver concludes the merge without forcing", async (t) => {
   const s = setup(t, [["acme/shop/footer.html"], ["acme/shop/footer.html"]]);
   const id = deliver(s);
@@ -645,4 +702,45 @@ test("hive watch moves the other runs on in the same pass while a run it sent ba
   process.kill(session);
   await ended(s, shop);
   assert.equal(stateOf(s, shop).status, "failed");
+});
+
+test("hive watch asks no update of a pull request that is not behind", (t) => {
+  const s = setup(t, [["acme/shop/footer.html"]]);
+  deliver(s);
+  for (const mergeState of ["CLEAN", "BLOCKED", "DIRTY", "UNKNOWN"]) {
+    setPull(s, "shop", 1, { state: "OPEN", checks: "PENDING", mergeState });
+    assert.equal(watch(s).code, 0);
+  }
+  assert.deepEqual(updateCalls(s), []);
+});
+
+test("hive run, back at the delivery stage, takes in GitHub's update of the run's branch by a merge, and pushes without forcing", (t) => {
+  const s = setup(t, [["acme/shop/footer.html"], ["acme/shop/footer.html"]]);
+  const id = deliver(s);
+  const branch = `hive/${id}`;
+  // GitHub's Update branch: the default branch, with a commit since, merged into the run's branch on GitHub's side.
+  const github = tempDir(t);
+  git(github, "clone", "-q", s.clones.shop.origin, ".");
+  const plain = (...args: string[]) => git(github, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args);
+  writeFileSync(path.join(github, "NEWS.md"), "News since the run started.\n");
+  git(github, "add", "NEWS.md");
+  plain("commit", "-q", "-m", "news on main");
+  plain("push", "-q", "origin", "main");
+  plain("checkout", "-q", branch);
+  plain("merge", "-q", "--no-edit", "main");
+  plain("push", "-q", "origin", branch);
+  const update = git(github, "rev-parse", "HEAD");
+  setPull(s, "shop", 1, { state: "OPEN", checks: "SUCCESS", head: update });
+  assert.equal(watch(s).code, 0);
+  writeFileSync(path.join(s.record.gh, "open.json"), JSON.stringify([{ url: "https://github.com/acme/shop/pull/1", number: 1 }]));
+
+  const answered = runCli(["answer", id, "merge", "changes", "Name the year."], { env: s.env });
+  assert.equal(answered.code, 3, answered.stderr);
+  assert.equal(stateOf(s, id).status, "checking");
+  const pushed = git(s.clones.shop.origin, "rev-parse", branch);
+  assert.notEqual(pushed, update);
+  // GitHub's commit is under the new head, which took it in by a merge, never by a rebase.
+  git(s.clones.shop.origin, "merge-base", "--is-ancestor", update, pushed);
+  assert.equal(git(s.clones.shop.origin, "rev-list", "--count", "--merges", `${update}..${pushed}`), "1");
+  mergedNothing(s);
 });

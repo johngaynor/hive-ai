@@ -17,7 +17,12 @@
 #   with no file, it gives null and an error, and exits 1, as gh does when
 #   GitHub names an error for one repository. With FAKE_GH_GRAPHQL set to
 #   fail, it exits 1 with nothing on stdout, as gh does when it can't reach
-#   GitHub.
+#   GitHub. A query that asks for mergeStateStatus with no -H for the merge
+#   info preview's Accept header gets GitHub's error for a field it hides
+#   outside its preview, with no data, and exits 1.
+# - api -X PUT, as for GitHub's Update branch, prints GitHub's answer and
+#   exits 0, or, with FAKE_GH_UPDATE set to fail, exits 1 with GitHub's
+#   refusal of a head that has moved, as gh does.
 # - run view --job <id> --log-failed prints the record folder's log.<id>, as
 #   gh prints a failed job's log, or exits 1 when there is none.
 set -e
@@ -28,14 +33,18 @@ printf '%s\0' "$@" > "$record/argv.$call"
 pwd -P > "$record/cwd.$call"
 repo=
 body=
+query=
+preview=
 previous=
 for arg in "$@"; do
   case $previous in
     --repo) repo=$arg ;;
     --body-file) body=$arg ;;
+    -H) [ "$arg" = "Accept: application/vnd.github.merge-info-preview+json" ] && preview=1 ;;
     -f|-F)
       # A GraphQL variable, as o0=acme: its name is the query's, so it is safe to name a shell variable.
       case $arg in
+        query=*) query=$arg ;;
         [onp][0-9]*=*) key=${arg%%=*}; value=${arg#*=}; eval "var_$key=\$value" ;;
       esac ;;
   esac
@@ -64,6 +73,14 @@ case "$1 $2" in
       echo "error connecting to api.github.com" >&2
       exit 1
     fi
+    case $query in
+      *mergeStateStatus*)
+        if [ -z "$preview" ]; then
+          echo '{"errors":[{"path":["query","p0","pullRequest","mergeStateStatus"],"extensions":{"code":"undefinedField","typeName":"PullRequest","fieldName":"mergeStateStatus"},"message":"Field '"'"'mergeStateStatus'"'"' doesn'"'"'t exist on type '"'"'PullRequest'"'"'"}]}'
+          echo "gh: Field 'mergeStateStatus' doesn't exist on type 'PullRequest'" >&2
+          exit 1
+        fi ;;
+    esac
     i=0
     data=
     errors=
@@ -97,6 +114,12 @@ case "$1 $2" in
       exit 1
     fi
     cat "$record/log.$4" ;;
+  "api -X")
+    if [ "${FAKE_GH_UPDATE:-}" = fail ]; then
+      echo "gh: expected head sha didn't match current head ref. (HTTP 422)" >&2
+      exit 1
+    fi
+    echo '{"message":"Updating pull request branch.","url":"https://github.com/"}' ;;
   *)
     echo "fake gh: no such command: $*" >&2
     exit 1 ;;
