@@ -8,7 +8,12 @@
 // request and its owner, name and number passed as variables, so that nothing
 // in them is read as GraphQL. gh prints GitHub's answer even when it names an
 // error for one repository, then exits 1, so the answer is read whatever gh
-// exits with, and an error fails only its own pull request.
+// exits with, and an error fails only its own pull request. The call sends
+// the merge info preview's Accept header, for mergeStateStatus.
+//
+// It brings a pull request up to date with GitHub's Update branch, `gh api -X
+// PUT .../update-branch`, with `expected_head_sha`, so that GitHub refuses
+// when the head has moved since hive saw it.
 
 import { spawnSync } from "node:child_process";
 import type { ChecksSeen, Forge, ForgeResult, PullAnswer, PullRef, PullRequest, PullSeen } from "./forge.ts";
@@ -22,8 +27,14 @@ export function ghCommand(env: NodeJS.ProcessEnv): string {
 /** How many pull requests one GraphQL call asks about. */
 export const PULLS_PER_CALL = 100;
 
-/** The fields asked of each pull request. */
-const PULL_FIELDS = "url state headRefOid statusCheckRollup { state }";
+/**
+ * The Accept header of GitHub's merge info preview, without which GitHub's
+ * GraphQL hides `mergeStateStatus`, and fails the whole query that asks for it.
+ */
+export const MERGE_INFO_PREVIEW = "Accept: application/vnd.github.merge-info-preview+json";
+
+/** The fields asked of each pull request: mergeStateStatus needs MERGE_INFO_PREVIEW. */
+const PULL_FIELDS = "url state headRefOid mergeStateStatus statusCheckRollup { state }";
 
 /** The query that asks about `count` pull requests, aliased p0, p1 and so on, each from its variables o<i>, n<i> and p<i>. */
 export function pullsQuery(count: number): string {
@@ -95,6 +106,8 @@ export function readPulls(stdout: string, count: number): PullAnswer[] | null {
         state,
         head: typeof pull.headRefOid === "string" ? pull.headRefOid : "",
         checks: unchecked ? "running" : checksOf(pull.statusCheckRollup),
+        // BEHIND is GitHub's word for a head out of date with its base and no conflict, which is DIRTY.
+        behind: pull.mergeStateStatus === "BEHIND",
       },
     });
   }
@@ -157,7 +170,7 @@ export function github(env: NodeJS.ProcessEnv): Forge {
       const answers: PullAnswer[] = [];
       for (let from = 0; from < refs.length; from += PULLS_PER_CALL) {
         const part = refs.slice(from, from + PULLS_PER_CALL);
-        const args = ["api", "graphql", "-f", `query=${pullsQuery(part.length)}`];
+        const args = ["api", "graphql", "-H", MERGE_INFO_PREVIEW, "-f", `query=${pullsQuery(part.length)}`];
         part.forEach((ref, i) => args.push("-f", `o${i}=${ref.owner}`, "-f", `n${i}=${ref.name}`, "-F", `p${i}=${ref.number}`));
         const result = spawnSync(command, args, { encoding: "utf8", env: quiet });
         if (result.error !== undefined) return { ok: false, message: `could not run ${command} api graphql: ${result.error.message}` };
@@ -170,6 +183,10 @@ export function github(env: NodeJS.ProcessEnv): Forge {
         answers.push(...read);
       }
       return { ok: true, answers };
+    },
+    updateBranch(ref: PullRef, head: string) {
+      const updated = gh(["api", "-X", "PUT", `repos/${ref.owner}/${ref.name}/pulls/${ref.number}/update-branch`, "-f", `expected_head_sha=${head}`]);
+      return updated.ok ? { ok: true } : updated;
     },
   };
 }

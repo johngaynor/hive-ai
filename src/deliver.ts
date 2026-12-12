@@ -2,8 +2,10 @@
 // which hive runs itself, with no session. Sessions run in acceptEdits, which
 // refuses git commit, and a session never moves a run on its own say, so code
 // puts the run's work up. In each repository the run prepared, it commits the
-// change in the worktree, on the run's branch, pushes the branch to the
-// clone's origin, never forced, and opens a pull request into the default
+// change in the worktree, on the run's branch, takes in by a merge any
+// commits the branch has on the clone's origin that it lacks, as the merge
+// GitHub's Update branch makes there when hive watch asks for it, pushes the
+// branch to the clone's origin, never forced, and opens a pull request into the default
 // branch the run's branch was cut from, on the forge the repository's
 // codeForge names. A repository with no change gets no pull request, and a run
 // with no change anywhere ends failed. It logs the pull requests, which the
@@ -19,7 +21,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { forgeFor } from "./forge/forge.ts";
 import type { BlueprintStage } from "./model.ts";
-import { ahead, changed, commit, push } from "./runner/worktree.ts";
+import { ahead, changed, commit, push, takeRemote } from "./runner/worktree.ts";
 import { appendEvent, readEvents } from "./store/log.ts";
 import type { HandoffEvent, Pull, RunEvent, StartEvent } from "./store/log.ts";
 
@@ -81,6 +83,8 @@ export function deliverStage(d: DeliverRun): Delivered {
     const counted = ahead(worktree, repo.commit);
     if (!counted.ok) return fail(counted.message);
     if (counted.ahead === 0) continue;
+    const taken = takeRemote(worktree, repo.branch);
+    if (!taken.ok) return fail(taken.message);
     const pushed = push(worktree, repo.branch);
     if (!pushed.ok) return fail(pushed.message);
 

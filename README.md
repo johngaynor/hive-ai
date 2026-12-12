@@ -622,9 +622,14 @@ prepared:
    `hive/<run>`, with `git add -A`, with the ask's first line, cut to 72
    characters, as the title, and the run, the stage and the entry in the
    body. The clone's own hooks and signing apply, as to any commit there.
-2. When the branch is ahead of the commit it started at, it pushes it to the
-   same branch on the clone's `origin`, never forced, with nothing that can
-   ask, as [A run's branch](#a-runs-branch) says.
+2. When the branch is ahead of the commit it started at, it first takes in,
+   by a merge with `--no-edit`, never by a rebase, any commits the same
+   branch on the clone's `origin` has that it lacks, as the merge GitHub
+   makes when `hive watch` brings a pull request up to date, as [Watch the
+   pull requests](#watch-the-pull-requests) says. A merge that conflicts is
+   undone, and ends the run failed. Then it pushes the branch to the same
+   branch on `origin`, never forced, with nothing that can ask, as [A run's
+   branch](#a-runs-branch) says.
 3. It opens a pull request into the default branch the run's branch was cut
    from, with `gh pr create`, titled as the commit, whose description names
    the run, quotes the ask, and gives each stage's hand-off, in order, with
@@ -685,11 +690,13 @@ what carries it on.
 Each pass asks GitHub about all the pull requests in one `gh api graphql`
 call, up to 100 to a call, with each one's owner, name and number passed as
 variables of the query. It reads each one's state, the commit at its head,
-and what the checks on that commit came to, from its `statusCheckRollup`,
+what the checks on that commit came to, from its `statusCheckRollup`,
 which counts only the newest run of each check: passed, running, failed, or
-none. GitHub's error for one pull request, as for a repository it can't
-find, is that one's alone, and its run is asked about again at the next
-pass. In each run's log, it logs what it saw as a `seen` event, only when
+none, and whether it is only behind its default branch, with no conflict,
+from its `mergeStateStatus` of `BEHIND`, a field of GitHub's merge info
+preview, so the call sends that preview's `Accept` header. GitHub's error for
+one pull request, as for a repository it can't find, is that one's alone,
+and its run is asked about again at the next pass. In each run's log, it logs what it saw as a `seen` event, only when
 that differs from what it saw last in the stage's current entry. Then, for
 each run:
 
@@ -703,6 +710,20 @@ each run:
 3. Otherwise, once every check on each pull request's newest commit has
    passed, or no check has shown on it for 3 minutes, as on a repository
    that runs none, it opens the stage's gate.
+4. Then, for each pull request still open that is only behind its default
+   branch, it has GitHub bring it up to date, with GitHub's Update branch,
+   `gh api -X PUT repos/<owner>/<name>/pulls/<number>/update-branch`, and
+   starts no session for it. A default branch that takes only a pull request
+   up to date with it, as `main` does in hive-ai, leaves the other open pull
+   requests behind at each merge, so the human never has to press Update
+   branch. It asks with `expected_head_sha` set to the head it saw, so that
+   GitHub refuses rather than merge over a push it has not seen, and asks
+   once for each head: it logs an `updated` event, with GitHub's refusal when
+   it refused, and asks again only once the head has moved. GitHub merges the
+   default branch into the run's branch on its side, so when the run next
+   comes to its delivery stage, as after `changes`, hive takes that merge in
+   before it pushes, as [Deliver a run's work](#deliver-a-runs-work) says,
+   rather than forcing the push.
 
 Each answer is logged as by `hive watch`, with what GitHub showed and the
 links as its words, through the same claim as `hive answer`, so that a run
@@ -733,6 +754,7 @@ pass finds no run that waits on GitHub. It says each move it makes:
 
 ```
 hive: run 20261211T055237Z-a1b2: the checks of its pull requests passed, so it waits at the gate merge of the stage deliver to be merged
+hive: run 20261211T055237Z-a1b2: https://github.com/johngaynor/hive-ai/pull/31 is behind its default branch, so hive watch asked GitHub to bring it up to date at its head 4f2a9c1
 hive: run 20261211T055237Z-a1b2: hive watch saw its pull requests merged on GitHub
 hive: run 20261211T055237Z-a1b2: the gate merge is answered merged by hive watch
 hive: run 20261211T055237Z-a1b2 done: the human answered the gate merge of the stage deliver: merged, which takes the run to end. They said: GitHub shows the pull request merged: https://github.com/johngaynor/hive-ai/pull/31
