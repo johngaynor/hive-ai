@@ -1,0 +1,11 @@
+title: Add a footer to the README
+prompt: >-
+  Add a footer to the end of README.md that says hive is a runtime for the
+  Open Factory Spec, and links to the spec.
+successCriteria: >-
+  README.md ends with a short footer that says hive is a runtime for the Open
+  Factory Spec and links to https://github.com/warpdotdev/open-factory-spec.
+  Nothing else in README.md changed, and no other file changed.
+tags: [docs, small]
+startingRepoRefs:
+  - github:johngaynor/hive-ai@f6ce0ad7de6344586a81e022cb64c1229ff657a6

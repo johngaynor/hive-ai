@@ -28,15 +28,29 @@ The first builds `dist/`, and the second puts the `hive` command on your PATH.
 hive validate examples/minimal
 ```
 
-`hive validate <tree>` reads the tree's `factory.yaml` and each
-`workers/<name>/worker.md`, and checks them against the OFS v0.1 schemas,
-which are pinned in `schemas/ofs-0.1/`, and the spec's cross-file rules, such
-as that exactly one worker is the foreman, and that every stage of a
-blueprint can reach `end`, and hive's own `x-hive` keys on a blueprint and
-its stages, as [below](#run-a-blueprint-of-several-stages) says. It prints each error as `<file>: <field>: <message>`
-and exits 1, or says the tree is valid and exits 0. Other resource files, such
-as `runners/` and `automations/`, are not checked yet: it says so when a tree
-has them.
+`hive validate <tree>` reads the tree's `factory.yaml`, each
+`workers/<name>/worker.md`, each `scorers/<slug>/scorer.md`, and each
+`benchmarks/<suite>/suite.yaml` with its `tasks/<task>.yaml`, and checks them
+against the OFS v0.1 schemas, which are pinned in `schemas/ofs-0.1/`, and the
+spec's cross-file rules, such as that exactly one worker is the foreman, and
+that every stage of a blueprint can reach `end`, and hive's own `x-hive` keys
+on a blueprint and its stages, as [below](#run-a-blueprint-of-several-stages)
+says. It prints each error as `<file>: <field>: <message>` and exits 1, or
+says the tree is valid and exits 0. Other resource files, such as `runners/`
+and `automations/`, are not checked yet: it says so when a tree has them.
+
+The rules of sections 5.7 and 5.8 of the spec are checked for scorers and
+benchmarks. A scorer has a rubric, the body after its frontmatter. It scores
+exactly one of `workers` that exist, `stages` of the blueprint, which needs
+one, or `scopeMode: task`. Its `name` is used by no other scorer, its labels'
+values are each used once, and at least one label scores at or above its
+`passingScore`, and one below it. A runner it, or `scorerDefaults`, names
+has its file in `runners/`. A suite benchmarks exactly one of a `worker` that
+exists, a `stage` of the blueprint, or `scopeMode: task`, and its `name` is
+used by no other suite. Each task its `tasks` lists has its file in its
+folder's `tasks/`, and each file there is listed. Its configurations' names
+are each used once, and each worker they override exists. A task pins each
+repository it starts from to a commit's full 40-character SHA.
 
 `examples/minimal` is the smallest tree hive takes: a `factory.yaml` with one
 repository and an empty model on the `claude-code` harness, which leaves the
@@ -51,8 +65,9 @@ hive resolve examples/minimal
 `hive resolve <tree>` checks the tree as `hive validate` does, and refuses it
 with the same errors when it is not valid. Otherwise it prints, as JSON, the
 one factory model the rest of hive works from: the repositories, each worker
-with its prompt and its settings, and the blueprint, with each stage's prompt
-read in from its file and its cap on entries, `maxEntries`.
+with its prompt and its settings, the blueprint, with each stage's prompt
+read in from its file and its cap on entries, `maxEntries`, each scorer, and
+each benchmark suite.
 
 Each worker's settings are inherited from `workerDefaults` as section 4 of the
 spec says. An omitted field inherits. `null` inherits on `model`, `runner`,
@@ -64,6 +79,31 @@ replaces the inherited one, and `[]` or `{}` clears it, as
 top-level `networkPolicy` of `factory.yaml`. `model: <id>`, at any level,
 selects `<id>` on the `claude-code` harness, and keeps a `reasoningLevel` or
 `auth` set above it.
+
+Scorers are keyed by their folder's name, their slug, and keep their `name`,
+which is their identity in OFS. Each has what it scores, as `target`, its
+labels, its `passingScore`, its `samplingRate`, which is 100 when it is
+omitted, and its rubric. Its `model`, `runner`, `secrets` and `mcpServers`
+are inherited from `scorerDefaults`, by the rules above: an omitted field
+inherits, `runner: null` inherits, and `secrets` or `mcpServers` replaces the
+inherited one, with `[]` or `{}` clearing it. A scorer never takes a model
+from `workerDefaults`: one that neither it nor `scorerDefaults` sets is `""`,
+which leaves it to Claude Code. The model keeps `scorerDefaults`' own model
+too, as `scorerDefaults.model`, `""` when it sets none, for a judge that is no
+scorer's, as a benchmark's correctness scorer.
+
+Benchmark suites are keyed by their slug too, and keep their `name`. Each has
+what it benchmarks, as `target`, its `correctnessScorer`, its
+configurations, and its tasks, in the order its `tasks` lists them. Each
+task's `startingRepoRefs`, in the shorthand `<forge>:<owner>/<repo>@<commit>`
+or the object form, becomes `{ codeForge, owner, name, commit }`, where an
+owner may hold a `/`, and the name is what follows the last one.
+
+`examples/sdlc` declares a scorer, `review-rigour`, of its review stage, and
+a suite, `footer`, of the whole blueprint, with one task at a pinned commit
+of hive-ai and two configurations, each with another model for the foreman.
+`hive score` scores a run with the scorer, and `hive benchmark` runs the
+suite.
 
 ## Hive's home
 
@@ -841,8 +881,9 @@ conflict first, it sends the run back:
    which hive can't check.
 
 Each `gh` call hive makes is stopped after 5 minutes, and each git command
-that reaches a remote, makes a worktree or merges, after 10, so that a forge
-or a remote that stops answering never holds a pass, or a run, for good.
+that reaches a remote, makes a worktree or merges, after 10, or after 5 for
+the fetch of a benchmark's pinned commit, so that a forge or a remote that
+stops answering never holds a pass, or a run, for good.
 
 A run is sent back once for a reason at a pull request's head: when the same
 head still fails, the run waits, and `hive log` shows the send-back:
@@ -1007,6 +1048,205 @@ each `hive resume`, `hive answer` or `hive watch` that picked the run up, with i
 delivery stage's pull requests, what `hive watch` saw of them on GitHub, as
 a `seen` line with each one's link, state, head and checks, an answer `hive
 watch` recorded, marked "by hive watch", and its end. The log is append-only, and a run's state is folded from it.
+
+## Score a run
+
+```sh
+hive score examples/sdlc 20261211T055237Z-a1b2
+```
+
+`hive score <tree> <run>` judges a run that has ended with the scorers of
+the tree, as the tree is now, which section 5.7 of the spec describes, and
+prints each score with what it rests on. It changes nothing of the run: it
+writes nothing to the run's folder, and leaves its worktrees and their
+indexes as they are.
+
+Each scorer judges each thing it targets in the run, once: each session of a
+worker its `workers` names, each entry of a stage its `stages` names, or, for
+`scopeMode: task`, the whole run, child runs included. `examples/sdlc`'s
+`review-rigour` judges each entry of its review stage, so a run whose review
+sent the change back once gets two scores.
+
+Each judgment is a headless Claude Code session, started in a temp folder
+that holds the target's material, and removed afterwards:
+
+- `run.md`: the ask, and what the run did, event by event, as `hive log`
+  prints it.
+- The transcript of each of its sessions, which hive reads from Claude Code's
+  own files, in `projects/` of `CLAUDE_CONFIG_DIR`, or `~/.claude`. A stage's
+  entry holds only what its sessions said from the entry until the run
+  entered its next stage. A tool's result longer than 4,000 characters is
+  cut, with a note saying so.
+- For the whole run, the change of each worktree from the commit the run
+  started at, new files included, as `patches/<owner>/<name>.patch`: a plain
+  patch, whatever the machine's git config says, such as an external diff
+  tool.
+
+A run with no blueprint logs no session, since its foreman's session is
+started with no id of hive's, so the whole run is judged from `run.md` and
+its changes, and a scorer of its workers gets no score.
+
+The session is given the scorer's rubric, its labels with their scores, and
+the scorer's `model`, and may only read its folder: its tools are Read, Grep
+and Glob, which `--restricted` confines to the folder, it loads none of the
+user's, the project's or the folder's settings files, so none of their
+hooks, plugins or permission rules, and with `--strict-mcp-config` no MCP
+server, and Claude Code keeps no record of it. Only managed settings, which a
+machine's administrator sets, still apply. `HIVE_CLAUDE` names the command,
+as for a run. A judge has `HIVE_JUDGE_TIMEOUT` seconds to answer, 1200 unless
+it is set, at most a year, and is killed after that, with no score. Its reply ends with a
+`label:` line and a `reason:` line, and hive checks that the label is one of
+the scorer's. `samplingRate` is not applied to a scoring a human asks for.
+
+Each score is a line, as:
+
+```
+Review rigour, on the stage review, entry 1, of run 20261211T055237Z-a1b2: thorough, scoring 1, which passes at 0.6. It read the diff and ran the tests.
+```
+
+or `which fails, below 0.6`. A target gets `no score, since <why>` instead,
+and the other scores still stand, when the run never entered the stage or
+ran no session of the worker, when a session's transcript can no longer be
+found, as once Claude Code has removed it, when its material could not be
+written, or when its judge failed, gave no answer in time, gave no label, or
+gave one that is not the scorer's. Hive keeps no copy of a
+transcript, so a run can only be scored while Claude Code still has them.
+
+It refuses, says why, and judges nothing, for a tree that is not valid or
+declares no scorers, a run hive does not know, and one that has not ended:
+still running, stopped, waiting at a gate or waiting for the checks of its
+pull requests. It exits 0 when every target is scored, 1 when one has no
+score or it refuses, and 2 on a usage error, as a `HIVE_JUDGE_TIMEOUT` that
+is not a positive number of seconds, at most 31536000, a year.
+
+## Run a benchmark
+
+```sh
+hive benchmark examples/sdlc footer
+```
+
+`hive benchmark <tree> <suite>` runs the benchmark suite in the tree's
+`benchmarks/<suite>/`, as the tree is now, which section 5.8 of the spec
+describes: each of its tasks once under each of its configurations, or once
+when it has none, as a trial, one at a time, in the suite's order of tasks
+and then of configurations. Each trial is judged against its task's
+`successCriteria`, and the result is kept, so that two versions of a factory
+can later be compared on the same tasks.
+
+A trial is a run of its own in `HIVE_HOME/runs/`, which `hive log` shows and
+`hive score` can score, of a model derived from the tree's, with nothing in
+the tree changed:
+
+- Each worker a configuration names takes its `model` or `harness`, as a
+  worker's own would override `workerDefaults`.
+- A suite with a `worker` runs that worker alone on the task's prompt, with
+  no blueprint, as the run's lead.
+- A suite with a `stage` runs a blueprint of that stage alone: it is entered
+  first, has no gates, and goes to `end`. A delivery stage can't be one, and
+  such a trial is not run.
+- A suite with `scopeMode: task` runs the whole blueprint, with each edge into
+  a delivery stage going to `end` instead, so that no trial pushes or opens a
+  pull request, and none needs `gh`.
+
+Each repository a task pins in its `startingRepoRefs` is a worktree detached
+at the commit it pins, which hive looks for in the clone set with
+`hive repo set`, and otherwise fetches from the clone's origin by its SHA,
+with nothing that can ask. The run's start logs it with `from: "pin"`. A
+pinned repository the factory does not prepare is prepared too, and one it
+does not declare needs a clone set all the same. Every other repository a run
+prepares starts where a run's branch would, at origin's default branch or
+else the clone's HEAD, but detached, so that a trial makes no branch.
+
+A trial that comes to a gate ends there: hive logs the gate, then the run's
+end, as done, with a reason that names the gate, so that `hive waiting` does
+not list it and no one is asked to answer it. It is judged on its work so
+far. So a trial of `examples/sdlc`'s `footer` suite stops at plan's
+approval, and never builds.
+
+Then the suite's correctness scorer judges the trial's run as `hive score`
+judges a whole run, from `run.md`, the transcripts of its sessions and the
+patch of each worktree from the commit it started at: does the work meet
+the task's `successCriteria`? It gives `pass` or `fail`, with its reason.
+Its model is the suite's `correctnessScorer.model`, else `scorerDefaults`',
+else Claude Code's own. A judge has `HIVE_JUDGE_TIMEOUT` seconds to answer,
+as for `hive score`.
+
+The result is an append-only log at `HIVE_HOME/benchmarks/<id>/log.jsonl`,
+whose id is made as a run's is. It names the suite, the tree's folder, the
+commit of the git clone the tree is in, or `null` outside one or when the
+commit does not hold the tree's `factory.yaml`, as for a tree in a folder the
+clone ignores, and whether `git status` showed a change since in the tree's
+folder or in a file of the tree hive read, though git ignores it, then, for each task and
+configuration, the trial's run as it starts, and its verdict and reason, or
+why it was not run or not judged.
+
+A trial is not run, and the suite's other trials still are, when its task
+pins a commit the repository's clone can't have, from itself or its origin,
+or a repository with no clone set, each naming the repository and the commit,
+or when hive would refuse its run, as it refuses a run of the tree. A trial
+is not judged when its run did not end, when a session's transcript can no
+longer be found or its material could not be written, or when its judge
+failed, gave no answer in time, gave no label, or gave one that is neither
+`pass` nor `fail`.
+
+It prints a line for each trial, then the result's id and how many trials
+passed:
+
+```
+the task add-footer under sonnet: fail, in run 20261212T055237Z-a1b2. The run stopped at plan's approval, before README.md changed.
+the task add-footer under opus: not judged, in run 20261212T055912Z-e5f6, since the judge gave no answer within 1200 seconds, so hive stopped it.
+Benchmark 20261212T055230Z-c3d4 of Footer, kept in /Users/me/.hive/benchmarks/20261212T055230Z-c3d4: 0 of 2 trials passed (0%).
+```
+
+An interrupt, a terminate or a hangup is passed on to the session at work,
+as `hive run` passes it, and stops the benchmark once that trial has ended,
+with the trials after it not run. A benchmark that was stopped or killed is
+not picked up again.
+
+It refuses, says why, and runs nothing, for a tree that is not valid, and a
+suite the tree does not declare, naming those it does. It exits 0 when every
+trial ran and was judged, 1 when one was not or it refuses, and 2 on a usage
+error, as a `HIVE_JUDGE_TIMEOUT` that is not a positive number of seconds.
+
+## Compare two benchmark results
+
+```sh
+hive compare 20261212T055230Z-c3d4 20261212T071104Z-9a0b
+```
+
+`hive compare <result> <result>` puts two results that `hive benchmark` kept
+in `HIVE_HOME/benchmarks/` side by side, so that you can tell which version
+of a factory did better, task by task: the tree at two commits, say, or
+before and after a change to a prompt or a model. It reads the two logs, and
+changes nothing.
+
+It names each result by its id, the commit the tree was at, and whether the
+tree had changed since, then gives a row for each task under each
+configuration, in the first result's order, then any only the second has,
+with how the trial ended in each result: `pass`, `fail`, `not judged`,
+`not run`, `not ended`, or `-` when that result has no such trial, as when
+the suite's configurations changed between the two. A trial after a stop
+signal was never run, so it shows as `not run`, and a trial of a benchmark
+killed during it shows as `not ended`. Last comes each result's pass rate,
+in which only a pass counts as passed:
+
+```
+Two results of the suite Footer, side by side:
+  first   20261212T055230Z-c3d4  of the tree at 4f1c2a9e0b7d6c5a4f3e2d1c0b9a8f7e6d5c4b3a, unchanged since
+  second  20261212T071104Z-9a0b  of the tree at 8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d, with changes since
+
+  trial                             first    second
+  the task add-footer under sonnet  fail     pass
+  the task add-footer under opus    not run  -
+
+  first   0/2 passed
+  second  1/1 passed
+```
+
+It refuses, and says why, for an id with no result, a result whose log
+can't be read or has no start, and two results of different suites, as each
+one's start names its suite. It exits 0 with the
+comparison, 1 when it refuses, and 2 on a usage error.
 
 ## Develop
 

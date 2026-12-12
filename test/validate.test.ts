@@ -112,6 +112,56 @@ function blueprintTree(blueprint: string, files: TreeFiles = {}): TreeFiles {
   });
 }
 
+/** A scorer of the foreman, with a label that passes and one that fails. */
+const SCORER = `---
+name: Rigour
+workers: [foreman]
+labels:
+  - value: good
+    score: 1
+  - value: poor
+    score: 0
+passingScore: 0.5
+---
+Judge how closely the work was checked.
+`;
+
+/** A commit's full SHA, as a task pins it. */
+const SHA = "f6ce0ad7de6344586a81e022cb64c1229ff657a6";
+
+/** A suite of the foreman with one configuration and one task, one. */
+const SUITE = `name: Footer
+worker: foreman
+configurations:
+  - name: sonnet
+    workers:
+      - worker: foreman
+        model: sonnet
+tasks: [one]
+`;
+
+/** A task pinning one repository in each form. */
+const TASK = `title: One
+prompt: Add a footer.
+successCriteria: The README ends with a footer.
+startingRepoRefs:
+  - github:acme/shop@${SHA}
+  - codeForge: github
+    owner: acme/team
+    repo: docs
+    ref: ${SHA}
+`;
+
+/** A valid tree with a scorer and a suite of one task, with the files of a row in place of its own. */
+function scoredTree(files: TreeFiles = {}): TreeFiles {
+  return tree({
+    "scorers/rigour/scorer.md": SCORER,
+    "benchmarks/footer/suite.yaml": SUITE,
+    "benchmarks/footer/tasks/one.yaml": TASK,
+    ...files,
+  });
+}
+
 const passing: { name: string; files: TreeFiles }[] = [
   { name: "an unknown key under x-", files: tree({ "factory.yaml": `${FACTORY}x-colour: red\n` }) },
   { name: "a second worker with an empty frontmatter", files: tree({ "workers/helper/worker.md": "---\n---\nHelp.\n" }) },
@@ -142,6 +192,22 @@ const passing: { name: string; files: TreeFiles }[] = [
         "      to: review\n      x-hive: { maxEntries: 1 }\n",
       ),
     ),
+  },
+  {
+    name: "a scorer of each target, and a suite with tasks and configurations",
+    files: blueprintTree(BLUEPRINT, {
+      "scorers/rigour/scorer.md": SCORER,
+      "scorers/review/scorer.md": SCORER.replace("name: Rigour", "name: Review").replace("workers: [foreman]", "stages: [build, review]"),
+      "scorers/whole/scorer.md": SCORER.replace("name: Rigour", "name: Whole").replace("workers: [foreman]", "scopeMode: task"),
+      "benchmarks/footer/suite.yaml": SUITE.replace(
+        "        model: sonnet\n",
+        "        model: sonnet\n  - name: codex\n    workers:\n      - worker: implementer\n        harness:\n          type: codex\n          model: gpt\n",
+      ),
+      "benchmarks/footer/tasks/one.yaml": TASK,
+      "benchmarks/build/suite.yaml": "name: Build\nstage: build\ntasks: [one, two]\n",
+      "benchmarks/build/tasks/one.yaml": TASK,
+      "benchmarks/build/tasks/two.yaml": TASK.replace("title: One", "title: Two"),
+    }),
   },
 ];
 
@@ -422,6 +488,112 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     name: "a missing prompt file",
     files: blueprintTree(BLUEPRINT, { "stages/build.md": undefined }),
     line: "factory.yaml: blueprint.stages.build.prompt.file: stages/build.md does not exist",
+  },
+  {
+    name: "a scorer with an empty rubric",
+    files: scoredTree({ "scorers/rigour/scorer.md": SCORER.replace("Judge how closely the work was checked.\n", "\n  \n") }),
+    line: "scorers/rigour/scorer.md: has no rubric; the body after the frontmatter is the scorer's rubric, and must not be empty",
+  },
+  {
+    name: "a scorer of a worker that doesn't exist",
+    files: scoredTree({ "scorers/rigour/scorer.md": SCORER.replace("workers: [foreman]", "workers: [foreman, tester]") }),
+    line: "scorers/rigour/scorer.md: workers[1]: there is no worker named tester in workers/",
+  },
+  {
+    name: "a scorer of a stage that doesn't exist",
+    files: blueprintTree(BLUEPRINT, { "scorers/rigour/scorer.md": SCORER.replace("workers: [foreman]", "stages: [build, deploy]") }),
+    line: "scorers/rigour/scorer.md: stages[1]: there is no stage named deploy in the blueprint",
+  },
+  {
+    name: "a scorer of stages with no blueprint",
+    files: scoredTree({ "scorers/rigour/scorer.md": SCORER.replace("workers: [foreman]", "stages: [build]") }),
+    line: "scorers/rigour/scorer.md: stages[0]: build can't be a stage of the blueprint, since factory.yaml declares no blueprint",
+  },
+  {
+    name: "a scorer with both workers and stages",
+    files: blueprintTree(BLUEPRINT, { "scorers/rigour/scorer.md": SCORER.replace("workers: [foreman]", "workers: [foreman]\nstages: [build]") }),
+    line: "scorers/rigour/scorer.md: target exactly one of workers, stages or scopeMode",
+  },
+  {
+    name: "two scorers with one name",
+    files: scoredTree({ "scorers/second/scorer.md": SCORER }),
+    line: "scorers/second/scorer.md: name: Rigour is the name of scorers/rigour/scorer.md too; each scorer's name is used once in a factory",
+  },
+  {
+    name: "a label's value used twice",
+    files: scoredTree({ "scorers/rigour/scorer.md": SCORER.replace("value: poor", "value: good") }),
+    line: "scorers/rigour/scorer.md: labels[1].value: good is the value of labels[0] too; each label's value is used once",
+  },
+  {
+    name: "no label that passes",
+    files: scoredTree({ "scorers/rigour/scorer.md": SCORER.replace("passingScore: 0.5", "passingScore: 1").replace("score: 1", "score: 0.9") }),
+    line: "scorers/rigour/scorer.md: labels: no label scores at or above passingScore, 1, so the scorer could never pass a run",
+  },
+  {
+    name: "no label that fails",
+    files: scoredTree({ "scorers/rigour/scorer.md": SCORER.replace("passingScore: 0.5", "passingScore: 0") }),
+    line: "scorers/rigour/scorer.md: labels: no label scores below passingScore, 0, so the scorer could never fail a run",
+  },
+  {
+    name: "a runner in scorerDefaults with no file",
+    files: scoredTree({ "factory.yaml": `${FACTORY}scorerDefaults:\n  runner: remote\n` }),
+    line: "factory.yaml: scorerDefaults.runner: runners/remote.yaml does not exist",
+  },
+  {
+    name: "two suites with one name",
+    files: scoredTree({ "benchmarks/second/suite.yaml": SUITE.replace("tasks: [one]\n", "") }),
+    line: "benchmarks/second/suite.yaml: name: Footer is the name of benchmarks/footer/suite.yaml too; each suite's name is used once in a factory",
+  },
+  {
+    name: "a suite of a worker that doesn't exist",
+    files: scoredTree({ "benchmarks/footer/suite.yaml": SUITE.replace("worker: foreman\nconfigurations", "worker: tester\nconfigurations") }),
+    line: "benchmarks/footer/suite.yaml: worker: there is no worker named tester in workers/",
+  },
+  {
+    name: "a suite with both a worker and scopeMode",
+    files: scoredTree({ "benchmarks/footer/suite.yaml": SUITE.replace("worker: foreman\nconfigurations", "worker: foreman\nscopeMode: task\nconfigurations") }),
+    line: "benchmarks/footer/suite.yaml: target exactly one of worker, stage or scopeMode",
+  },
+  {
+    name: "a task listed with no file",
+    files: scoredTree({ "benchmarks/footer/suite.yaml": SUITE.replace("tasks: [one]", "tasks: [one, two]") }),
+    line: "benchmarks/footer/suite.yaml: tasks[1]: benchmarks/footer/tasks/two.yaml does not exist",
+  },
+  {
+    name: "a task file not listed",
+    files: scoredTree({ "benchmarks/footer/tasks/two.yaml": TASK }),
+    line: "benchmarks/footer/tasks/two.yaml: is not listed in the tasks of benchmarks/footer/suite.yaml; each task file is listed there once",
+  },
+  {
+    name: "a task file not listed whose name starts with a dot",
+    files: scoredTree({ "benchmarks/footer/tasks/.draft.yaml": TASK }),
+    line: "benchmarks/footer/tasks/.draft.yaml: is not listed in the tasks of benchmarks/footer/suite.yaml; each task file is listed there once",
+  },
+  {
+    // A case-insensitive disk finds one.yaml for One, but its name is not One's.
+    name: "a task listed by its file's name in another case",
+    files: scoredTree({ "benchmarks/footer/suite.yaml": SUITE.replace("tasks: [one]", "tasks: [one, One]") }),
+    line: "benchmarks/footer/suite.yaml: tasks[1]: benchmarks/footer/tasks/One.yaml does not exist",
+  },
+  {
+    name: "two configurations with one name",
+    files: scoredTree({ "benchmarks/footer/suite.yaml": SUITE.replace("tasks:", "  - name: sonnet\n    workers: []\ntasks:") }),
+    line: "benchmarks/footer/suite.yaml: configurations[1].name: sonnet is the name of configurations[0] too; each configuration's name is used once in a suite",
+  },
+  {
+    name: "a configuration naming no worker",
+    files: scoredTree({ "benchmarks/footer/suite.yaml": SUITE.replace("      - worker: foreman\n", "      - worker: tester\n") }),
+    line: "benchmarks/footer/suite.yaml: configurations[0].workers[0].worker: there is no worker named tester in workers/",
+  },
+  {
+    name: "a pin that isn't a 40-character SHA",
+    files: scoredTree({ "benchmarks/footer/tasks/one.yaml": TASK.replace(`shop@${SHA}`, "shop@f6ce0ad") }),
+    line: "benchmarks/footer/tasks/one.yaml: startingRepoRefs[0]: must be <forge>:<owner>/<repo>@<commit>, with the commit's full 40-character SHA",
+  },
+  {
+    name: "a pin in the object form whose ref isn't a 40-character SHA",
+    files: scoredTree({ "benchmarks/footer/tasks/one.yaml": TASK.replace(`ref: ${SHA}`, "ref: main") }),
+    line: "benchmarks/footer/tasks/one.yaml: startingRepoRefs[1].ref: must be a commit's full 40-character SHA",
   },
 ];
 

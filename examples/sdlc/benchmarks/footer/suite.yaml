@@ -1,0 +1,17 @@
+name: Footer
+description: >-
+  A small change to hive-ai's README, run through the whole blueprint, to
+  compare the foreman on two models.
+# The whole run is benchmarked, from define to deliver.
+scopeMode: task
+configurations:
+  - name: sonnet
+    workers:
+      - worker: foreman
+        model: sonnet
+  - name: opus
+    workers:
+      - worker: foreman
+        model: opus
+tasks:
+  - add-footer

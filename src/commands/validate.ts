@@ -20,7 +20,7 @@ export function runValidate(treePath: string, output: Output): number {
   }
   output.out(`${treePath}: valid`);
   for (const folder of tree.unchecked) {
-    output.out(`${treePath}: ${folder} is not checked yet; hive checks factory.yaml and workers/*/worker.md so far`);
+    output.out(`${treePath}: ${folder} is not checked yet; hive checks factory.yaml, workers/, scorers/ and benchmarks/ so far`);
   }
   return 0;
 }

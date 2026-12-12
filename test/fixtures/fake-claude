@@ -6,6 +6,16 @@
 # writes the last call's as argv, cwd and env. It writes its pid, last of
 # all, to pid.<n>.
 #
+# With FAKE_CLAUDE_KEEP_CWD set, it copies the files in its folder to
+# cwd-files.<n> there, as a judge's folder is removed once it has judged.
+#
+# With FAKE_CLAUDE_TRANSCRIPTS set to a folder, a call that names its session
+# with --session-id=<id> or --resume=<id> appends a line to <id>.jsonl there,
+# as Claude Code keeps a session's transcript.
+#
+# With FAKE_CLAUDE_<n>_REPLY set for its call <n>, it prints that reply on its
+# stdout and exits 0, as a judge of hive score does.
+#
 # With FAKE_CLAUDE_<n>_WAIT set for its call <n>, it then waits without
 # handing off, as a session at work does, until a signal ends it, in the same
 # process, so that a test can kill it by the pid it wrote.
@@ -40,6 +50,25 @@ for file in argv cwd env; do
   cp "$record/$file.$call" "$record/$file"
 done
 echo "$$" > "$record/pid.$call"
+if [ -n "${FAKE_CLAUDE_KEEP_CWD:-}" ]; then
+  cp -R . "$record/cwd-files.$call"
+fi
+if [ -n "${FAKE_CLAUDE_TRANSCRIPTS:-}" ]; then
+  for arg in "$@"; do
+    case $arg in
+      --session-id=*|--resume=*)
+        mkdir -p "$FAKE_CLAUDE_TRANSCRIPTS"
+        printf '{"type":"user","timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"user","content":"Call %s."}}\n' "$call" \
+          >> "$FAKE_CLAUDE_TRANSCRIPTS/${arg#*=}.jsonl"
+        ;;
+    esac
+  done
+fi
+eval "reply=\${FAKE_CLAUDE_${call}_REPLY:-}"
+if [ -n "$reply" ]; then
+  printf '%s\n' "$reply"
+  exit 0
+fi
 eval "wait=\${FAKE_CLAUDE_${call}_WAIT:-}"
 if [ -n "$wait" ]; then
   exec sleep 60 < /dev/null > /dev/null 2>&1

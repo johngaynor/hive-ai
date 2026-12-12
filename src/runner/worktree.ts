@@ -1,10 +1,12 @@
 // The local runner: a run's sessions work in git worktrees on this machine,
-// made from the clones `hive repo set` records, each on the run's branch. A
-// delivery stage commits each worktree's change there, and pushes the branch
-// to the clone's origin, never forced. A run sent back on a conflict has its
-// default branch merged in, never rebased, for its session to settle.
+// made from the clones `hive repo set` records, each on the run's branch, or
+// detached for a benchmark's trial, which makes no branch, and for a run an
+// earlier hive started, which logged none. A delivery stage commits each
+// worktree's change on the run's branch, and pushes the branch to the clone's
+// origin, never forced. A run sent back on a conflict has its default branch
+// merged in, never rebased, for its session to settle.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -26,8 +28,8 @@ function couldNotRun(error: Error): string {
 
 /**
  * Adds a worktree of the clone at `dest`, on a new branch `branch` that starts
- * at `commit`, or detached at `commit` when `branch` is `null`, as for a run
- * whose start an earlier hive logged.
+ * at `commit`, or detached at `commit` when `branch` is `null`, as for a
+ * benchmark's trial, or a run whose start an earlier hive logged.
  */
 export function addWorktree(clone: string, commit: string, dest: string, branch: string | null): WorktreeResult {
   const on = branch === null ? ["--detach"] : ["-b", branch];
@@ -81,6 +83,148 @@ export function startPoint(clone: string): StartPoint {
   return { ok: true, base, commit: commit.stdout.trim() };
 }
 
+/** A commit a benchmark's task pins, as its clone has it, or why the clone can't have it. */
+export type Pinned = { ok: true; commit: string } | { ok: false; reason: string };
+
+/** How long each git command that looks for or fetches a pinned commit has, after which it is stopped. */
+export const PIN_FETCH_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** How a git command that was given a time limit ended. */
+export interface Bounded {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  /** Why it could not be run, or `null`. */
+  error: string | null;
+  /** Whether it was stopped at its limit. */
+  timedOut: boolean;
+  /** The interrupt, terminate or hangup hive was sent while it ran, and passed on to it, or `null`. */
+  passed: NodeJS.Signals | null;
+}
+
+/** The signals passed on to a git command that runs in a group of its own, which the terminal's no longer reach. */
+const PASSED: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+/**
+ * Runs git with `args` in a process group of its own, with nothing on its
+ * stdin, and once `ms` have passed kills the whole group: git, and each
+ * process it started to reach a remote, such as ssh or git-remote-https,
+ * which would otherwise be left waiting on the network after git was killed.
+ * Since the terminal's signals no longer reach the group, an interrupt, a
+ * terminate or a hangup hive is sent while git runs is passed on to the
+ * whole group, as a session's are passed on to it.
+ */
+export function boundedGit(args: string[], env: NodeJS.ProcessEnv, ms: number): Promise<Bounded> {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let passed: NodeJS.Signals | null = null;
+    let settled = false;
+    const child = spawn("git", args, { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    const signalGroup = (signal: NodeJS.Signals) => {
+      try {
+        // The group's id is git's pid, since it leads a group of its own.
+        if (child.pid !== undefined) process.kill(-child.pid, signal);
+      } catch {
+        // The group has ended already.
+      }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      signalGroup("SIGKILL");
+    }, ms);
+    const handlers = PASSED.map(
+      (signal) =>
+        [
+          signal,
+          () => {
+            passed ??= signal;
+            signalGroup(signal);
+          },
+        ] as const,
+    );
+    for (const [signal, handler] of handlers) process.on(signal, handler);
+    const done = (result: Omit<Bounded, "stdout" | "stderr" | "timedOut" | "passed">) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const [signal, handler] of handlers) process.off(signal, handler);
+      resolve({ ...result, stdout, stderr, timedOut, passed });
+    };
+    child.on("error", (error) => done({ status: null, error: error.message }));
+    child.on("close", (status) => done({ status, error: null }));
+  });
+}
+
+/**
+ * The commit `sha` in the clone: looked for there first, with `git cat-file
+ * -e`, and otherwise fetched from its `origin` by its SHA, with no tags and
+ * nothing that can ask, as noninteractive() says. Each git command is stopped
+ * after `ms`, with every process it started, as boundedGit() says. `stopping`
+ * gives the stop signal hive has been sent, if any, and none of the git
+ * commands is started once it has one, so that a signal that came while
+ * another of them ran, or between them, stops all that follows. Only the
+ * clone's objects change: the fetch updates no branch and no remote-tracking
+ * ref.
+ */
+export async function pinnedCommit(
+  clone: string,
+  sha: string,
+  env: NodeJS.ProcessEnv = process.env,
+  ms: number = PIN_FETCH_TIMEOUT_MS,
+  stopping: () => NodeJS.Signals | null = () => null,
+): Promise<Pinned> {
+  const quiet = noninteractive(clone, env);
+  const git = (...args: string[]) => boundedGit(["-C", clone, ...args], quiet, ms);
+  /** Why the git command `what` is not started, once hive has been sent a stop signal, or `null`. */
+  const before = (what: string) => {
+    const signal = stopping();
+    return signal === null ? null : `hive was sent ${signal}, so it did not start ${what}`;
+  };
+  const limit = `${ms / 1000} ${ms === 1000 ? "second" : "seconds"}`;
+  // Read as a commit's SHA alone, so that nothing in it is taken as an option or a revision of another kind.
+  if (!/^[0-9a-f]{40}$/i.test(sha)) return { ok: false, reason: `${sha} is not a commit's full SHA` };
+  const commit = sha.toLowerCase();
+  const stopped = (what: string, result: Bounded) =>
+    result.passed !== null ? `${what} was stopped by ${result.passed}, which hive passed on to it` : null;
+  const look = async (): Promise<boolean | string> => {
+    const not = before("git cat-file");
+    if (not !== null) return not;
+    const found = await git("cat-file", "-e", `${commit}^{commit}`);
+    if (found.timedOut) return `git cat-file did not end within ${limit}, so hive stopped it`;
+    return stopped("git cat-file", found) ?? found.status === 0;
+  };
+  const had = await look();
+  if (typeof had === "string") return { ok: false, reason: had };
+  if (had) return { ok: true, commit };
+  const notRemote = before("git remote");
+  if (notRemote !== null) return { ok: false, reason: notRemote };
+  const remote = await git("remote", "get-url", "origin");
+  if (remote.timedOut) return { ok: false, reason: `git remote did not end within ${limit}, so hive stopped it` };
+  const remoteStopped = stopped("git remote", remote);
+  if (remoteStopped !== null) return { ok: false, reason: remoteStopped };
+  if (remote.status !== 0) return { ok: false, reason: "the clone does not have it, and has no origin to fetch it from" };
+  const notFetch = before("git fetch from its origin");
+  if (notFetch !== null) return { ok: false, reason: `the clone does not have it, and ${notFetch}` };
+  const fetch = await git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit);
+  if (fetch.timedOut) {
+    return { ok: false, reason: `the clone does not have it, and git fetch from its origin did not end within ${limit}, so hive stopped it` };
+  }
+  if (fetch.error !== null) return { ok: false, reason: `the clone does not have it, and git could not run: ${fetch.error}` };
+  const fetchStopped = stopped("git fetch from its origin", fetch);
+  if (fetchStopped !== null) return { ok: false, reason: `the clone does not have it, and ${fetchStopped}` };
+  if (fetch.status !== 0) {
+    return { ok: false, reason: `neither the clone nor its origin has it: git fetch origin failed: ${oneLine(fetch.stderr) || `exit code ${fetch.status}`}` };
+  }
+  const fetched = await look();
+  if (typeof fetched === "string") return { ok: false, reason: fetched };
+  if (!fetched) return { ok: false, reason: "the clone's origin gave no such commit" };
+  return { ok: true, commit };
+}
+
 /**
  * The environment for a git command that reaches the clone's remote with no
  * one to answer it, so that nothing it runs can ask anything:
@@ -95,7 +239,7 @@ export function startPoint(clone: string): StartPoint {
  *   added. A GIT_SSH program, which git runs only when neither is set, is left
  *   as it is, since it may not be ssh, nor take ssh's options.
  */
-function noninteractive(clone: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function noninteractive(clone: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const quiet: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", GCM_INTERACTIVE: "never" };
   const configured = spawnSync("git", ["-C", clone, "config", "--get", "core.sshCommand"], { encoding: "utf8" });
   const ssh = env.GIT_SSH_COMMAND || (configured.status === 0 ? configured.stdout.trim() : "") || (env.GIT_SSH ? null : "ssh");
