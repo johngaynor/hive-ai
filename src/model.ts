@@ -237,6 +237,12 @@ export interface ResolvedSuite {
   configurations: SuiteConfiguration[];
   /** Its tasks, in the order its `tasks` lists them. */
   tasks: BenchmarkTask[];
+  /**
+   * The answers its trials give the blueprint's gates, from its
+   * `x-hive.answers`, by stage and then by gate; `{}` when it gives none. A
+   * model an earlier hive logged has no such key.
+   */
+  answers: Record<string, Record<string, string>>;
 }
 
 export interface SuiteConfiguration {

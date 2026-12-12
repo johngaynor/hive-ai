@@ -152,6 +152,17 @@ startingRepoRefs:
     ref: ${SHA}
 `;
 
+/**
+ * A valid tree whose build stage has a gate, approve, that takes approve or
+ * changes, and a suite of the whole blueprint with the x-hive given.
+ */
+function answeringTree(hive: string): TreeFiles {
+  return blueprintTree(answerEdge("{ answer: { approve: changes } }"), {
+    "benchmarks/footer/suite.yaml": `name: Footer\nscopeMode: task\nx-hive: ${hive}\ntasks: [one]\n`,
+    "benchmarks/footer/tasks/one.yaml": TASK,
+  });
+}
+
 /** A valid tree with a scorer and a suite of one task, with the files of a row in place of its own. */
 function scoredTree(files: TreeFiles = {}): TreeFiles {
   return tree({
@@ -209,6 +220,7 @@ const passing: { name: string; files: TreeFiles }[] = [
       "benchmarks/build/tasks/two.yaml": TASK.replace("title: One", "title: Two"),
     }),
   },
+  { name: "a suite that answers its blueprint's gate under x-hive", files: answeringTree("{ answers: { build: { approve: approve } } }") },
 ];
 
 for (const row of passing) {
@@ -594,6 +606,31 @@ const failing: { name: string; files: TreeFiles; line: string }[] = [
     name: "a pin in the object form whose ref isn't a 40-character SHA",
     files: scoredTree({ "benchmarks/footer/tasks/one.yaml": TASK.replace(`ref: ${SHA}`, "ref: main") }),
     line: "benchmarks/footer/tasks/one.yaml: startingRepoRefs[1].ref: must be a commit's full 40-character SHA",
+  },
+  {
+    name: "a suite that answers a stage the blueprint doesn't have",
+    files: answeringTree("{ answers: { deploy: { approve: approve } } }"),
+    line: "benchmarks/footer/suite.yaml: x-hive.answers.deploy: there is no stage named deploy in the blueprint",
+  },
+  {
+    name: "a suite that answers a gate the stage doesn't have",
+    files: answeringTree("{ answers: { review: { approve: approve } } }"),
+    line: "benchmarks/footer/suite.yaml: x-hive.answers.review.approve: approve is not a gate of the stage review, which has no gates",
+  },
+  {
+    name: "a suite that gives an answer the gate doesn't list",
+    files: answeringTree("{ answers: { build: { approve: reject } } }"),
+    line: "benchmarks/footer/suite.yaml: x-hive.answers.build.approve: the gate approve takes approve or changes, not reject",
+  },
+  {
+    name: "a suite that gives answers in a tree with no blueprint",
+    files: scoredTree({ "benchmarks/footer/suite.yaml": `${SUITE}x-hive: { answers: { build: { approve: approve } } }\n` }),
+    line: "benchmarks/footer/suite.yaml: x-hive.answers: answers a blueprint's gates, and factory.yaml has no blueprint",
+  },
+  {
+    name: "an unknown key under a suite's x-hive",
+    files: answeringTree("{ answer: { build: { approve: approve } } }"),
+    line: "benchmarks/footer/suite.yaml: x-hive.answer: is not a key hive reads on a suite; a suite's x-hive takes answers",
   },
 ];
 

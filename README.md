@@ -35,7 +35,7 @@ against the OFS v0.1 schemas, which are pinned in `schemas/ofs-0.1/`, and the
 spec's cross-file rules, such as that exactly one worker is the foreman, and
 that every stage of a blueprint can reach `end`, and hive's own `x-hive` keys
 on a blueprint and its stages, as [below](#run-a-blueprint-of-several-stages)
-says. It prints each error as `<file>: <field>: <message>` and exits 1, or
+says, and on a suite, as [Run a benchmark](#run-a-benchmark) says. It prints each error as `<file>: <field>: <message>` and exits 1, or
 says the tree is valid and exits 0. Other resource files, such as `runners/`
 and `automations/`, are not checked yet: it says so when a tree has them.
 
@@ -1074,11 +1074,33 @@ does not declare needs a clone set all the same. Every other repository a run
 prepares starts where a run's branch would, at origin's default branch or
 else the clone's HEAD, but detached, so that a trial makes no branch.
 
-A trial that comes to a gate ends there: hive logs the gate, then the run's
-end, as done, with a reason that names the gate, so that `hive waiting` does
-not list it and no one is asked to answer it. It is judged on its work so
-far. So a trial of `examples/sdlc`'s `footer` suite stops at plan's
-approval, and never builds.
+A suite can answer the blueprint's gates for its trials, under hive's own
+`x-hive` key, which OFS leaves to the runtime: `answers` maps a stage to a
+mapping of each of its gates to the answer its trials give it, one the gate
+lists under its `x-hive.answers`:
+
+```yaml
+x-hive:
+  answers:
+    plan:
+      approval: approve
+```
+
+A trial that comes to a gate its suite answers takes that answer as
+`hive answer` takes a human's, with the words `given by the benchmark suite
+<slug>`, which its log keeps, and goes on: to the edge the answer takes, or
+on to the stage its hand-off named. An answer whose edge goes back, such as
+`changes` to plan, is taken as written, and the stage's `maxEntries` ends the
+loop. `hive validate` reports an answer to a stage the blueprint doesn't
+have, to a gate the stage doesn't have, or that the gate doesn't list, and
+answers in a tree with no blueprint.
+
+A trial that comes to any other gate ends there: hive logs the gate, then the
+run's end, as done, with a reason that names the gate, so that `hive waiting`
+does not list it and no one is asked to answer it. It is judged on its work
+so far. So a trial of `examples/sdlc`'s `footer` suite, which answers plan's
+approval `approve`, goes on through build and review, and ends where review
+would go to deliver.
 
 Then the suite's correctness scorer judges the trial's run as `hive score`
 judges a whole run, from `run.md`, the transcripts of its sessions and the

@@ -21,8 +21,10 @@
 //
 // A benchmark's trial (benchmark.ts) is run the same way, from a model derived
 // for it, with no delivery stage, from the commits its task pins: each
-// worktree is made detached, so that it makes no branch, and a trial that
-// comes to a gate ends there, as done, rather than waiting for an answer.
+// worktree is made detached, so that it makes no branch. A trial that comes
+// to a gate its suite gives an answer for is left waiting there, as any run
+// is, for benchmark.ts to answer, and one that comes to any other gate ends
+// there, as done, rather than waiting for an answer.
 
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -95,10 +97,14 @@ export async function runForeman(treePath: string, ask: string, options: RunOpti
  * its task pins, each repository's worktree made detached at its pin, and
  * every other one detached where a run's would start, so that a trial makes
  * no branch. A pinned repository the model does not prepare is prepared too.
- * A trial that comes to a gate ends there, as done, judged on its work so far.
+ * A trial that comes to a gate its suite answers waits there, for the
+ * benchmark to answer, and one that comes to any other gate ends there, as
+ * done, judged on its work so far.
  */
 export interface Trial {
   pins: RepoPin[];
+  /** The answers the suite gives the blueprint's gates, by stage and then by gate, as its `x-hive.answers` gives them. */
+  answers?: Record<string, Record<string, string>>;
   /** Called once the trial's run is made, and its start logged, before anything of it runs. */
   started?: (run: RunFolder) => void;
   /**
@@ -292,8 +298,22 @@ export async function runModel(
   } catch (error) {
     return { started: true, run, code: failRun(run, output, `hive could not run the session: ${(error as Error).message}`) };
   }
-  if (trial !== undefined && ending.gate !== undefined) return { started: true, run, code: endAtGate(run, ending.gate, output) };
+  if (trial !== undefined && ending.gate !== undefined && suiteAnswer(trial.answers, ending.gate.stage, ending.gate.gate) === undefined) {
+    return { started: true, run, code: endAtGate(run, ending.gate, output) };
+  }
   return { started: true, run, code: finishRun(run, ending, output) };
+}
+
+/**
+ * The answer a suite's `answers` give the gate `gate` of the stage `stage`,
+ * or `undefined` when they give none. Only their own keys are read, so that
+ * a stage or gate named as a key every object has, such as `constructor`,
+ * has no answer from them.
+ */
+export function suiteAnswer(answers: Record<string, Record<string, string>> | undefined, stage: string, gate: string): string | undefined {
+  if (answers === undefined || !Object.hasOwn(answers, stage)) return undefined;
+  const gates = answers[stage]!;
+  return Object.hasOwn(gates, gate) ? gates[gate] : undefined;
 }
 
 /**
@@ -320,11 +340,19 @@ function trialRepositories(factory: ResolvedFactory, pins: RepoPin[]): Repositor
 
 /**
  * Ends a trial's run at the gate its stage opened: logs the gate, then the
- * run's end, as done, with a reason that names the gate, so that no one is
- * asked to answer it, and says so. Gives hive's exit code for done, 0.
+ * run's end (endTrialAtGate). Gives hive's exit code for done, 0.
  */
 function endAtGate(run: RunFolder, gate: NonNullable<Ending["gate"]>, output: Output): number {
   appendEvent(run.dir, { kind: "gate", at: at(), stage: gate.stage, gate: gate.gate, prompt: gate.prompt, answers: gate.answers });
+  return endTrialAtGate(run, gate, output);
+}
+
+/**
+ * Ends a trial's run at a gate it waits at, which is logged already: logs the
+ * run's end, as done, with a reason that names the gate, so that no one is
+ * asked to answer it, and says so. Gives hive's exit code for done, 0.
+ */
+export function endTrialAtGate(run: RunFolder, gate: { stage: string; gate: string }, output: Output): number {
   const reason = `the trial ends at the gate ${gate.gate} of the stage ${gate.stage}, as a benchmark's trial does, and is judged on its work so far`;
   appendEvent(run.dir, { kind: "end", at: at(), outcome: "done", reason, exitCode: null, signal: null });
   output.err(`hive: run ${run.id} done: ${reason}`);

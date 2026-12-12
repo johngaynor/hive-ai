@@ -364,18 +364,58 @@ for (const row of targets) {
   });
 }
 
+/** A gate, check, on review, which a row of endings gives the factory. */
+const REVIEW_GATE = `      gates:
+        check:
+          prompt: Is the review right?
+          outputs: agree or disagree
+          x-hive:
+            answers: [agree, disagree]
+`;
+
+/** What the run's log holds of the answer the suite footer gives plan's approval. */
+const APPROVED = { stage: "plan", gate: "approval", answer: "approve", words: "given by the benchmark suite footer" };
+
+/** Plan's hand-off that opens its gate, approval. */
+const PLANNED_RISKY = "stage: plan\nstatus: done\nnext: build\ngates: approval\nsummary: Planned a risky change.";
+
+/** The reason of the end of a trial that ends at plan's approval. */
+const ENDS_AT_APPROVAL = "the trial ends at the gate approval of the stage plan, as a benchmark's trial does, and is judged on its work so far";
+
 const endings: {
   name: string;
+  /** The factory, when it is not SDLC_FACTORY. */
+  factory?: string;
+  /** The suite's lines between its target and its tasks. */
+  more?: string;
   blocks: string[];
   /** The run's end's reason. */
   end: string;
   /** The stages the run entered. */
   entered: string[];
+  /** What the run's log holds of each answer, but its time. */
+  answers?: Record<string, unknown>[];
 }[] = [
   {
     name: "a trial that comes to plan's gate ends there, as done",
-    blocks: ["stage: plan\nstatus: done\nnext: build\ngates: approval\nsummary: Planned a risky change."],
-    end: "the trial ends at the gate approval of the stage plan, as a benchmark's trial does, and is judged on its work so far",
+    blocks: [PLANNED_RISKY],
+    end: ENDS_AT_APPROVAL,
+    entered: ["plan"],
+  },
+  {
+    name: "a trial whose suite answers plan's approval approve goes on through build and review, and ends before the delivery stage",
+    more: "x-hive: { answers: { plan: { approval: approve } } }\n",
+    blocks: [PLANNED_RISKY, "stage: build\nstatus: done\nnext: review\nsummary: Built it.", "stage: review\nstatus: done\nnext: end\nsummary: It passes."],
+    end: "the session handed off done",
+    entered: ["plan", "build", "review"],
+    answers: [APPROVED],
+  },
+  {
+    name: "a trial whose suite answers only review's gate still ends at plan's gate",
+    factory: SDLC_FACTORY.replace("      prompt: Review the change.\n", `      prompt: Review the change.\n${REVIEW_GATE}`),
+    more: "x-hive: { answers: { review: { check: agree } } }\n",
+    blocks: [PLANNED_RISKY],
+    end: ENDS_AT_APPROVAL,
     entered: ["plan"],
   },
   {
@@ -392,7 +432,10 @@ const endings: {
 
 for (const row of endings) {
   test(`hive benchmark: ${row.name}, and is judged on its work so far`, (t) => {
-    const s = setup(t, { "factory.yaml": SDLC_FACTORY, "benchmarks/footer/suite.yaml": suite("scopeMode: task", "", ["footer"]) });
+    const s = setup(t, {
+      "factory.yaml": row.factory ?? SDLC_FACTORY,
+      "benchmarks/footer/suite.yaml": suite("scopeMode: task", row.more ?? "", ["footer"]),
+    });
     writeTask(s, "footer", task([`johngaynor/hive-ai@${s.first}`]));
     const originBefore = refs(s.clone.origin);
 
@@ -404,6 +447,10 @@ for (const row of endings) {
     assert.deepEqual(
       logged.filter((event) => event.kind === "stage").map((event) => event.stage),
       row.entered,
+    );
+    assert.deepEqual(
+      logged.filter((event) => event.kind === "answer").map(({ at: _, ...answer }) => answer),
+      (row.answers ?? []).map((answer) => ({ kind: "answer", ...answer })),
     );
     const end = logged.at(-1)!;
     assert.equal(end.kind, "end");

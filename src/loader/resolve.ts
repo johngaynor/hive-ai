@@ -256,6 +256,7 @@ interface RawSuite {
   correctnessScorer?: { runner?: string; model?: string };
   configurations?: { name: string; workers?: RawWorkerOverride[] }[];
   tasks?: string[];
+  "x-hive"?: { answers?: Record<string, Record<string, string>> };
 }
 
 interface RawWorkerOverride {
@@ -388,6 +389,7 @@ function suiteOf(suite: Tree["benchmarks"][number]): ResolvedSuite {
         startingRepoRefs: (task.startingRepoRefs ?? []).map(pinOf),
       };
     }),
+    answers: Object.fromEntries(Object.entries(raw["x-hive"]?.answers ?? {}).map(([stage, gates]) => [stage, { ...gates }])),
   };
 }
 
