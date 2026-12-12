@@ -6,6 +6,12 @@
 # writes the last call's as argv, cwd and env. It writes its pid, last of
 # all, to pid.<n>.
 #
+# With FAKE_CLAUDE_KEEP_CWD set, it copies the files in its folder to
+# cwd-files.<n> there, as a judge's folder is removed once it has judged.
+#
+# With FAKE_CLAUDE_<n>_REPLY set for its call <n>, it prints that reply on its
+# stdout and exits 0, as a judge of hive score does.
+#
 # With FAKE_CLAUDE_<n>_WAIT set for its call <n>, it then waits without
 # handing off, as a session at work does, until a signal ends it, in the same
 # process, so that a test can kill it by the pid it wrote.
@@ -36,6 +42,14 @@ for file in argv cwd env; do
   cp "$record/$file.$call" "$record/$file"
 done
 echo "$$" > "$record/pid.$call"
+if [ -n "${FAKE_CLAUDE_KEEP_CWD:-}" ]; then
+  cp -R . "$record/cwd-files.$call"
+fi
+eval "reply=\${FAKE_CLAUDE_${call}_REPLY:-}"
+if [ -n "$reply" ]; then
+  printf '%s\n' "$reply"
+  exit 0
+fi
 eval "wait=\${FAKE_CLAUDE_${call}_WAIT:-}"
 if [ -n "$wait" ]; then
   exec sleep 60 < /dev/null > /dev/null 2>&1

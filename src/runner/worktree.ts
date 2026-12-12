@@ -77,7 +77,7 @@ export function startPoint(clone: string): StartPoint {
  *   added. A GIT_SSH program, which git runs only when neither is set, is left
  *   as it is, since it may not be ssh, nor take ssh's options.
  */
-function noninteractive(clone: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function noninteractive(clone: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const quiet: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", GCM_INTERACTIVE: "never" };
   const configured = spawnSync("git", ["-C", clone, "config", "--get", "core.sshCommand"], { encoding: "utf8" });
   const ssh = env.GIT_SSH_COMMAND || (configured.status === 0 ? configured.stdout.trim() : "") || (env.GIT_SSH ? null : "ssh");
