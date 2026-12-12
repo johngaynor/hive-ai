@@ -434,7 +434,7 @@ function stageNamed(scope: Pick<BlueprintScope, "stages">, name: string): Bluepr
   return undefined;
 }
 
-/** A trigger, with its schedule's name `null` when it omits one, or leaves it blank. */
+/** A trigger, with its schedule's name `null` when it omits one or sets it to null, which OFS reads as the same. */
 function triggerOf(raw: RawTrigger): Trigger {
   const schedule = raw.schedule;
   return {
@@ -444,7 +444,7 @@ function triggerOf(raw: RawTrigger): Trigger {
     schedule:
       schedule === undefined
         ? null
-        : { name: typeof schedule.name === "string" && schedule.name.trim() !== "" ? schedule.name : null, cron: schedule.cron },
+        : { name: schedule.name ?? null, cron: schedule.cron },
   };
 }
 

@@ -229,7 +229,12 @@ const passing: { name: string; files: TreeFiles; notes?: string[] }[] = [
       "automations/review/automation.md": automation("worker: implementer\nmodel: sonnet\nrunner: null\nsecrets: []\n"),
       "automations/build/automation.md": automation("stage: build\nenabled: false\n"),
       "automations/nightly/automation.md": automationOf(
-        scheduled("      name: nightly\n      cron: 0 3 * * *\n") + scheduled("      cron: \"@daily\"\n") + scheduled("      name: hourly\n      cron: \"@every 1h\"\n"),
+        scheduled("      name: nightly\n      cron: 0 3 * * *\n") +
+          scheduled("      cron: \"@daily\"\n") +
+          scheduled("      name: hourly\n      cron: \"@every 1h\"\n") +
+          // OFS omits a name only when it is null or absent, so a blank one names its schedule.
+          scheduled("      name: \"\"\n      cron: \"@weekly\"\n") +
+          scheduled("      name: \"  \"\n      cron: \"@monthly\"\n"),
       ),
       "webhooks/sentry.yaml": webhook("deliveryIdHeader: X-Sentry-Delivery\n"),
       "webhooks/stripe.yaml": "authMode: signature\nsignatureScheme: stripe\nsecretName: STRIPE_SECRET\ndeliveryIdHeader: Idempotency-Key\n",
@@ -699,6 +704,13 @@ const failing: { name: string; files: TreeFiles; links?: Record<string, string>;
       "automations/review/automation.md": automationOf(scheduled("      name: nightly\n      cron: \"@daily\"\n") + scheduled("      name: nightly\n      cron: 0 * * * *\n")),
     }),
     line: "automations/review/automation.md: triggers[1].schedule.name: nightly is the name of triggers[0].schedule too; each schedule's name is used once in an automation",
+  },
+  {
+    name: "an automation with two schedules of one blank name",
+    files: triggeredTree({
+      "automations/review/automation.md": automationOf(scheduled("      name: \"\"\n      cron: \"@daily\"\n") + scheduled("      name: \"\"\n      cron: 0 * * * *\n")),
+    }),
+    line: 'automations/review/automation.md: triggers[1].schedule.name: "" is the name of triggers[0].schedule too; each schedule\'s name is used once in an automation',
   },
   {
     name: "a schedule on a trigger that is not a schedule's",

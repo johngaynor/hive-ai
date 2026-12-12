@@ -230,7 +230,11 @@ export interface Trigger {
 }
 
 export interface InlineSchedule {
-  /** Its identity within its automation, or `null` for the one schedule of an automation that may omit it. */
+  /**
+   * Its identity within its automation, as written, a blank one too, or
+   * `null` for the one schedule of an automation that may omit it, or set it
+   * to null, which OFS reads as the same.
+   */
   name: string | null;
   /** A five-field cron expression, in UTC, or a descriptor such as `@daily`, as written. */
   cron: string;

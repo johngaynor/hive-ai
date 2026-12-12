@@ -375,6 +375,11 @@ triggers:
     event: cron_fired
     schedule:
       cron: "@hourly"
+  - provider: schedule
+    event: cron_fired
+    schedule:
+      name: ""
+      cron: "@weekly"
 ---
 Review the open pull requests.\r
 `,
@@ -423,6 +428,8 @@ Deploy it.
         { provider: "github", event: "pull_request_opened", filter: { base: "main" }, schedule: null },
         { provider: "schedule", event: "cron_fired", filter: {}, schedule: { name: "nightly", cron: "0 3 * * *" } },
         { provider: "schedule", event: "cron_fired", filter: {}, schedule: { name: null, cron: "@hourly" } },
+        // A blank name is a name: OFS omits one only when it is null or absent.
+        { provider: "schedule", event: "cron_fired", filter: {}, schedule: { name: "", cron: "@weekly" } },
       ],
       prompt: "Review the open pull requests.\n",
       settings: {

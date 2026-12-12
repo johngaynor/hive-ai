@@ -478,8 +478,9 @@ function checkAutomations(
     for (const [i, trigger] of frontmatter.triggers.entries()) {
       // A schedule on any other trigger has its error from the schema.
       if (!isRecord(trigger) || trigger.provider !== "schedule" || trigger.event !== "cron_fired" || !isRecord(trigger.schedule)) continue;
+      // optionalText: a null name is an omitted one, and any text, a blank one too, is a name.
       const name = trigger.schedule.name;
-      if (name === undefined || name === null || (typeof name === "string" && name.trim() === "")) {
+      if (name === undefined || name === null) {
         if (unnamed === undefined) unnamed = i;
         else {
           errors.push({
@@ -497,7 +498,8 @@ function checkAutomations(
         errors.push({
           file,
           field: formatField(["triggers", i, "schedule", "name"]),
-          message: `${name} is the name of triggers[${first}].schedule too; each schedule's name is used once in an automation`,
+          // A blank name, or one with spaces at its ends, is quoted, so that it can be seen.
+          message: `${name !== "" && name.trim() === name ? name : JSON.stringify(name)} is the name of triggers[${first}].schedule too; each schedule's name is used once in an automation`,
         });
       }
     }
