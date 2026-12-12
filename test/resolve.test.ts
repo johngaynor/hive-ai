@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { readTree } from "../src/loader/read.ts";
 import { resolve } from "../src/loader/resolve.ts";
-import type { ResolvedFactory, ResolvedScorer, ResolvedWorker } from "../src/model.ts";
+import type { ResolvedAutomation, ResolvedFactory, ResolvedScorer, ResolvedWorker } from "../src/model.ts";
 import { runCli, writeTree } from "./helpers.ts";
 import type { TreeFiles } from "./helpers.ts";
 
@@ -325,10 +325,139 @@ blueprint:
         },
       },
     },
+    automations: {},
+    webhooks: {},
     scorers: {},
     benchmarks: {},
     scorerDefaults: { model: "" },
   } satisfies ResolvedFactory);
+});
+
+test("hive resolve prints each automation, with its target, triggers, prompt and settings inherited from its worker, and each webhook source", (t) => {
+  const root = writeTree(t, {
+    "factory.yaml": `${HEAD}  - owner: acme
+    name: docs
+${DEFAULTS_HARNESS}blueprint:
+  worker: foreman
+  start:
+    to: build
+  stages:
+    build:
+      worker: builder
+      prompt: Build it.
+      to: end
+`,
+    "workers/foreman/worker.md": worker("requiredRepos:\n  - owner: acme\n    name: shop\n"),
+    "workers/builder/worker.md": "---\nmodel: sonnet\nsecrets: [B]\n---\nBuild.\n",
+    "runners/local.yaml": "type: local\n",
+    "runners/remote.yaml": "type: local\n",
+    "automations/review/automation.md": `---
+displayName: Review
+model: opus
+runner: remote
+secrets: []
+requiredRepos:
+  - owner: acme
+    name: docs
+  - owner: acme
+    name: shop
+triggers:
+  - provider: github
+    event: pull_request_opened
+    filter:
+      base: main
+  - provider: schedule
+    event: cron_fired
+    schedule:
+      name: nightly
+      cron: 0 3 * * *
+  - provider: schedule
+    event: cron_fired
+    schedule:
+      cron: "@hourly"
+  - provider: schedule
+    event: cron_fired
+    schedule:
+      name: ""
+      cron: "@weekly"
+---
+Review the open pull requests.\r
+`,
+    "automations/deploy/automation.md": `---
+stage: build
+enabled: false
+triggers:
+  - provider: webhook
+    event: received
+    filter:
+      source: sentry
+---
+Deploy it.
+`,
+    "webhooks/sentry.yaml": "secretName: SENTRY_TOKEN\n",
+    "webhooks/stripe.yaml": "authMode: signature\nsignatureScheme: stripe\nsecretName: STRIPE_SECRET\ndeliveryIdHeader: Idempotency-Key\nenabled: false\n",
+  });
+  const run = runCli(["resolve", root]);
+  assert.equal(run.code, 0, run.stderr);
+  const model = JSON.parse(run.stdout) as ResolvedFactory;
+  const inherited = { networkPolicy: { allowedHosts: ["example.com"] }, mcpServers: { docs: { url: "https://docs.example.com/mcp" } }, commands: ["npm test"] };
+  assert.deepEqual(model.automations, {
+    deploy: {
+      name: "deploy",
+      displayName: null,
+      enabled: false,
+      // A stage's automation takes its stage's worker as it is.
+      target: { stage: "build" },
+      triggers: [{ provider: "webhook", event: "received", filter: { source: "sentry" }, schedule: null }],
+      prompt: "Deploy it.\n",
+      settings: {
+        harness: { type: "claude-code", model: "sonnet", reasoningLevel: "high", auth: { source: "environment" } },
+        runner: "local",
+        secrets: ["B"],
+        requiredRepos: [],
+        ...inherited,
+      },
+    },
+    review: {
+      name: "review",
+      displayName: "Review",
+      enabled: true,
+      // The foreman, when it names no worker.
+      target: { worker: "foreman" },
+      triggers: [
+        { provider: "github", event: "pull_request_opened", filter: { base: "main" }, schedule: null },
+        { provider: "schedule", event: "cron_fired", filter: {}, schedule: { name: "nightly", cron: "0 3 * * *" } },
+        { provider: "schedule", event: "cron_fired", filter: {}, schedule: { name: null, cron: "@hourly" } },
+        // A blank name is a name: OFS omits one only when it is null or absent.
+        { provider: "schedule", event: "cron_fired", filter: {}, schedule: { name: "", cron: "@weekly" } },
+      ],
+      prompt: "Review the open pull requests.\n",
+      settings: {
+        // Its model over the worker's, which keeps the reasoningLevel and auth from workerDefaults.
+        harness: { type: "claude-code", model: "opus", reasoningLevel: "high", auth: { source: "environment" } },
+        runner: "remote",
+        // secrets: [] clears the inherited ones.
+        secrets: [],
+        // Its requiredRepos added to the foreman's, each once.
+        requiredRepos: [
+          { owner: "acme", name: "shop", codeForge: null },
+          { owner: "acme", name: "docs", codeForge: null },
+        ],
+        ...inherited,
+      },
+    },
+  } satisfies Record<string, ResolvedAutomation>);
+  assert.deepEqual(model.webhooks, {
+    sentry: { name: "sentry", authMode: "token", signatureScheme: null, secretName: "SENTRY_TOKEN", deliveryIdHeader: null, enabled: true },
+    stripe: {
+      name: "stripe",
+      authMode: "signature",
+      signatureScheme: "stripe",
+      secretName: "STRIPE_SECRET",
+      deliveryIdHeader: "Idempotency-Key",
+      enabled: false,
+    },
+  } satisfies ResolvedFactory["webhooks"]);
 });
 
 /** A commit's full SHA, as a task pins it. */

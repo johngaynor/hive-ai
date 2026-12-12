@@ -41,7 +41,7 @@ An area is one file, `test/<area>.test.ts`, run with
 | `src/blueprint.ts` | `run`, `blueprint`, `resume`, `gates`, `handoff`, `deliver`, `watch` and `benchmark` |
 | `src/run.ts`, `src/runner/**`, `src/harness/**`, `src/commands/run.ts`, `src/commands/log.ts`, `test/fixtures/fake-claude` | `run`, `blueprint`, `resume`, `gates`, `deliver`, `watch`, `score` and `benchmark` |
 | `src/score.ts`, `src/harness/judge.ts`, `src/harness/transcript.ts`, `src/commands/score.ts` | `score` and `benchmark` |
-| `src/benchmark.ts`, `src/store/benchmarks.ts`, `src/commands/benchmark.ts` | `benchmark` |
+| `src/benchmark.ts`, `src/store/benchmarks.ts`, `src/commands/benchmark.ts`, `src/commands/compare.ts` | `benchmark` |
 | `src/deliver.ts`, `src/forge/**`, `test/fixtures/fake-gh` | `deliver`, `run`, `blueprint`, `gates` and `watch` |
 | `src/commands/resume.ts` | `resume`, `gates`, `deliver` and `watch` |
 | `src/gates.ts`, `src/commands/answer.ts` | `gates`, `handoff`, `blueprint`, `resume`, `deliver` and `watch` |
