@@ -47,7 +47,7 @@ An area is one file, `test/<area>.test.ts`, run with
 | `src/watch.ts`, `src/commands/watch.ts` | `watch` |
 | `test/<area>.test.ts` | that area |
 | `test/helpers.ts`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.build.json`, `schemas/**`, `.github/workflows/**` | the whole suite |
-| `README.md`, `CLAUDE.md`, `justfile`, `.gitignore` | nothing |
+| `README.md`, `REVIEW.md`, `CLAUDE.md`, `justfile`, `.gitignore` | nothing |
 
 A file the table does not cover needs the whole suite, until a row is added
 for it.
