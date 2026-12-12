@@ -185,6 +185,8 @@ test("hive watch asks GitHub about the pull requests of every waiting run in one
   assert.deepEqual(calls.map((call) => call.slice(0, 2).join(" ")), ["auth status", "api graphql"]);
   const asked = calls[1]!;
   for (const variable of ["o0=acme", "n0=shop", "p0=1", "o1=acme", "n1=docs", "p1=2"]) assert.ok(asked.includes(variable), asked.join(" "));
+  // mergeStateStatus is in GitHub's merge info preview, which hides it from a query without its Accept header.
+  assert.ok(asked.join(" ").includes("-H Accept: application/vnd.github.merge-info-preview+json"), asked.join(" "));
   // Each value is a variable of the query, never written into it.
   assert.ok(!asked.find((arg) => arg.startsWith("query="))!.includes("shop"));
 

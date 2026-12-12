@@ -693,9 +693,10 @@ variables of the query. It reads each one's state, the commit at its head,
 what the checks on that commit came to, from its `statusCheckRollup`,
 which counts only the newest run of each check: passed, running, failed, or
 none, and whether it is only behind its default branch, with no conflict,
-from its `mergeStateStatus` of `BEHIND`. GitHub's error for one pull
-request, as for a repository it can't find, is that one's alone, and its run
-is asked about again at the next pass. In each run's log, it logs what it saw as a `seen` event, only when
+from its `mergeStateStatus` of `BEHIND`, a field of GitHub's merge info
+preview, so the call sends that preview's `Accept` header. GitHub's error for
+one pull request, as for a repository it can't find, is that one's alone,
+and its run is asked about again at the next pass. In each run's log, it logs what it saw as a `seen` event, only when
 that differs from what it saw last in the stage's current entry. Then, for
 each run:
 
