@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import type { PullSeen } from "../forge/forge.ts";
 import type { ResolvedFactory } from "../model.ts";
 
 /** A repository the run prepares, as the run found it when it started. */
@@ -140,7 +141,11 @@ export interface GateEvent {
   answers: string[];
 }
 
-/** A human's answer to the gate the run waits at, which hive answer checked and recorded. */
+/**
+ * A human's answer to the gate the run waits at, which hive answer checked and
+ * recorded, or, for what a human did on the forge, as merging a delivery
+ * stage's pull requests, hive watch.
+ */
 export interface AnswerEvent {
   kind: "answer";
   at: string;
@@ -148,8 +153,10 @@ export interface AnswerEvent {
   gate: string;
   /** One of the gate's answers. */
   answer: string;
-  /** What the human said with it, or `""`. */
+  /** What the human said with it, or `""`; for one hive watch recorded, what the forge showed. */
   words: string;
+  /** `watch` when hive watch recorded it, from what the forge showed. Absent for one hive answer recorded. */
+  by?: "watch";
 }
 
 /** A pull request a delivery stage opened, or found open and brought up to date, for one repository. */
@@ -177,8 +184,23 @@ export interface PullsEvent {
 }
 
 /**
- * The run's end, which only hive run logs: an agent never moves a run on its
- * own say. A hand-off of `done` ends it as done, and anything else as failed.
+ * What hive watch saw of a delivery stage's pull requests on the forge, which
+ * it logs only when it differs from what it saw last in the current entry.
+ */
+export interface SeenEvent {
+  kind: "seen";
+  at: string;
+  /** The delivery stage. */
+  stage: string;
+  /** One for each of the stage's pull requests, in the order its `pulls` event gives them. */
+  pulls: PullSeen[];
+}
+
+/**
+ * The run's end, which only hive run logs, or what carries a run on, as hive
+ * resume, hive answer and hive watch: an agent never moves a run on its own
+ * say. A hand-off of `done` ends it as done, as does a delivery stage's
+ * pull requests merged, and anything else as failed.
  */
 export interface EndEvent {
   kind: "end";
@@ -202,6 +224,7 @@ export type RunEvent =
   | GateEvent
   | AnswerEvent
   | PullsEvent
+  | SeenEvent
   | EndEvent;
 
 /** A run's state, folded from its events. */

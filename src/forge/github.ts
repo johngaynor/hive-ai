@@ -2,14 +2,103 @@
 // tool, `gh`, which HIVE_GH names, as HIVE_CLAUDE names claude. gh signs in on
 // its own, with `gh auth login`: hive keeps no token. Nothing it runs may
 // ask: gh is told not to prompt, and every call names its repository.
+//
+// hive watch asks about every pull request it waits on in one `gh api
+// graphql` call, PULLS_PER_CALL to a call, with an alias for each pull
+// request and its owner, name and number passed as variables, so that nothing
+// in them is read as GraphQL. gh prints GitHub's answer even when it names an
+// error for one repository, then exits 1, so the answer is read whatever gh
+// exits with, and an error fails only its own pull request.
 
 import { spawnSync } from "node:child_process";
-import type { Forge, ForgeResult, PullRequest } from "./forge.ts";
+import type { ChecksSeen, Forge, ForgeResult, PullAnswer, PullRef, PullRequest, PullSeen } from "./forge.ts";
 
 /** The command to run: HIVE_GH, or `gh`. */
 export function ghCommand(env: NodeJS.ProcessEnv): string {
   const set = env.HIVE_GH;
   return set === undefined || set === "" ? "gh" : set;
+}
+
+/** How many pull requests one GraphQL call asks about. */
+export const PULLS_PER_CALL = 100;
+
+/** The fields asked of each pull request. */
+const PULL_FIELDS = "url state headRefOid statusCheckRollup { state }";
+
+/** The query that asks about `count` pull requests, aliased p0, p1 and so on, each from its variables o<i>, n<i> and p<i>. */
+export function pullsQuery(count: number): string {
+  const vars: string[] = [];
+  const body: string[] = [];
+  for (let i = 0; i < count; i++) {
+    vars.push(`$o${i}: String!, $n${i}: String!, $p${i}: Int!`);
+    body.push(`p${i}: repository(owner: $o${i}, name: $n${i}) { pullRequest(number: $p${i}) { ${PULL_FIELDS} } }`);
+  }
+  return `query(${vars.join(", ")}) { ${body.join(" ")} }`;
+}
+
+const STATES: Record<string, PullSeen["state"]> = { OPEN: "open", MERGED: "merged", CLOSED: "closed" };
+
+/**
+ * What a statusCheckRollup's state says of the checks: SUCCESS is passed,
+ * FAILURE and ERROR failed, no rollup none, and PENDING, EXPECTED or any
+ * other running, so that the gate never opens on a state hive does not know.
+ */
+export function checksOf(rollup: unknown): ChecksSeen {
+  if (rollup === null || rollup === undefined) return "none";
+  const state = (rollup as { state?: unknown }).state;
+  if (state === "SUCCESS") return "passed";
+  if (state === "FAILURE" || state === "ERROR") return "failed";
+  return "running";
+}
+
+interface GraphqlError {
+  message?: unknown;
+  path?: unknown;
+}
+
+/**
+ * Reads GitHub's answer for the `count` pull requests of one call, or gives
+ * `null` when it holds no data to read. An error on the checks alone reads as
+ * running; any other error for a pull request, or no pull request, is that
+ * one's error.
+ */
+export function readPulls(stdout: string, count: number): PullAnswer[] | null {
+  let answer: { data?: unknown; errors?: unknown };
+  try {
+    answer = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (answer === null || typeof answer !== "object") return null;
+  const data = answer.data;
+  if (data === null || typeof data !== "object") return null;
+  const errors = (Array.isArray(answer.errors) ? answer.errors : []) as GraphqlError[];
+  const pathOf = (error: GraphqlError) => (Array.isArray(error.path) ? error.path : []);
+  const answers: PullAnswer[] = [];
+  for (let i = 0; i < count; i++) {
+    const alias = `p${i}`;
+    const mine = errors.filter((error) => pathOf(error)[0] === alias);
+    const own = mine.find((error) => !pathOf(error).includes("statusCheckRollup"));
+    const unchecked = mine.some((error) => pathOf(error).includes("statusCheckRollup"));
+    const pull = ((data as Record<string, unknown>)[alias] as { pullRequest?: Record<string, unknown> | null } | null)
+      ?.pullRequest;
+    const state = typeof pull?.state === "string" ? STATES[pull.state] : undefined;
+    if (own !== undefined || pull === null || pull === undefined || state === undefined) {
+      const said = own?.message ?? errors.find((error) => pathOf(error).length === 0)?.message;
+      answers.push({ ok: false, message: typeof said === "string" ? said : "GitHub gave no answer for it" });
+      continue;
+    }
+    answers.push({
+      ok: true,
+      seen: {
+        url: String(pull.url),
+        state,
+        head: typeof pull.headRefOid === "string" ? pull.headRefOid : "",
+        checks: unchecked ? "running" : checksOf(pull.statusCheckRollup),
+      },
+    });
+  }
+  return answers;
 }
 
 /** GitHub, through gh. */
@@ -63,6 +152,24 @@ export function github(env: NodeJS.ProcessEnv): Forge {
       const number = /\/pull\/(\d+)$/.exec(url)?.[1];
       if (number === undefined) return { ok: false, message: `gh pr create gave no pull request's link: ${created.stdout.trim()}` };
       return { ok: true, url, number: Number(number) };
+    },
+    pulls(refs: PullRef[]) {
+      const answers: PullAnswer[] = [];
+      for (let from = 0; from < refs.length; from += PULLS_PER_CALL) {
+        const part = refs.slice(from, from + PULLS_PER_CALL);
+        const args = ["api", "graphql", "-f", `query=${pullsQuery(part.length)}`];
+        part.forEach((ref, i) => args.push("-f", `o${i}=${ref.owner}`, "-f", `n${i}=${ref.name}`, "-F", `p${i}=${ref.number}`));
+        const result = spawnSync(command, args, { encoding: "utf8", env: quiet });
+        if (result.error !== undefined) return { ok: false, message: `could not run ${command} api graphql: ${result.error.message}` };
+        // Read whatever gh exits with: it exits 1 when GitHub names an error for one repository.
+        const read = readPulls(`${result.stdout}`, part.length);
+        if (read === null) {
+          const said = `${result.stderr}`.trim() || `${result.stdout}`.trim() || `exit code ${result.status}`;
+          return { ok: false, message: `${command} api graphql failed: ${said}` };
+        }
+        answers.push(...read);
+      }
+      return { ok: true, answers };
     },
   };
 }

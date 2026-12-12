@@ -11,6 +11,13 @@
 # - pr create prints the link of a new pull request of the --repo given,
 #   numbered in turn from 1, as gh does.
 # - pr edit <n> prints the link of the pull request <n> of the --repo given.
+# - api graphql answers each pull request the query names by its variables,
+#   o<i>, n<i> and p<i> for its alias p<i>, as GitHub would, with the record
+#   folder's pull.<owner>.<name>.<number>.json as its pullRequest. For one
+#   with no file, it gives null and an error, and exits 1, as gh does when
+#   GitHub names an error for one repository. With FAKE_GH_GRAPHQL set to
+#   fail, it exits 1 with nothing on stdout, as gh does when it can't reach
+#   GitHub.
 set -e
 record=$FAKE_GH_RECORD
 call=$(( $(cat "$record/count" 2> /dev/null || echo 0) + 1 ))
@@ -24,6 +31,11 @@ for arg in "$@"; do
   case $previous in
     --repo) repo=$arg ;;
     --body-file) body=$arg ;;
+    -f|-F)
+      # A GraphQL variable, as o0=acme: its name is the query's, so it is safe to name a shell variable.
+      case $arg in
+        [onp][0-9]*=*) key=${arg%%=*}; value=${arg#*=}; eval "var_$key=\$value" ;;
+      esac ;;
   esac
   previous=$arg
 done
@@ -45,6 +57,38 @@ case "$1 $2" in
     echo "https://github.com/$repo/pull/$n" ;;
   "pr edit")
     echo "https://github.com/$repo/pull/$3" ;;
+  "api graphql")
+    if [ "${FAKE_GH_GRAPHQL:-}" = fail ]; then
+      echo "error connecting to api.github.com" >&2
+      exit 1
+    fi
+    i=0
+    data=
+    errors=
+    code=0
+    while :; do
+      eval "owner=\${var_o$i:-}"
+      [ -n "$owner" ] || break
+      eval "name=\${var_n$i:-} number=\${var_p$i:-}"
+      [ -z "$data" ] || data="$data,"
+      file="$record/pull.$owner.$name.$number.json"
+      if [ -f "$file" ]; then
+        data="$data\"p$i\":{\"pullRequest\":$(cat "$file")}"
+      else
+        data="$data\"p$i\":null"
+        [ -z "$errors" ] || errors="$errors,"
+        errors="$errors{\"type\":\"NOT_FOUND\",\"path\":[\"p$i\"],\"message\":\"Could not resolve to a Repository with the name '$owner/$name'.\"}"
+        code=1
+      fi
+      i=$((i + 1))
+    done
+    if [ -n "$errors" ]; then
+      echo "{\"data\":{$data},\"errors\":[$errors]}"
+      echo "gh: Could not resolve to a Repository" >&2
+    else
+      echo "{\"data\":{$data}}"
+    fi
+    exit "$code" ;;
   *)
     echo "fake gh: no such command: $*" >&2
     exit 1 ;;

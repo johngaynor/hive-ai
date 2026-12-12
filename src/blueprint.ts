@@ -30,7 +30,8 @@
 // answer an edge names takes that edge, back to an earlier stage or to the
 // gated stage itself, and ends the asking there. An answer whose edge goes to
 // `end` ends the run there, as failed, with no session started, and why says
-// the gate, the answer and the human's words. Any other answer passes its
+// the gate, the answer and the human's words; but merged, at a delivery
+// stage, ends it as done. Any other answer passes its
 // gate: the run waits at the next open gate with no answer, and once each is
 // answered, makes the move the hand-off said. The stage it enters is told each
 // answer given at the stage, in turn, and what the human said. A run picked up after a gated stage's
@@ -42,7 +43,11 @@
 // running. Its one gate's answers say what became of the pull requests, and
 // its edges are taken on those answers or on what the forge says of them,
 // since it has no hand-off. A run picked up at the stage before its pull
-// requests were logged delivers again, and one picked up after waits again.
+// requests were logged delivers again, and one picked up after waits again,
+// unless an answer to its gate is logged: then it takes that answer's edge,
+// to end, or to a stage it enters, as when changes sends it back to build,
+// whose hand-off brings it back here to deliver again, on the same branch and
+// pull request.
 
 import { randomUUID } from "node:crypto";
 import { deliverStage } from "./deliver.ts";
@@ -144,8 +149,11 @@ export function isDelivery(stage: BlueprintStage): boolean {
   return (stage.deliver ?? null) !== null;
 }
 
-/** The answers a delivery stage's gate lists, which say what became of its pull requests. */
-const DELIVERY_ANSWERS = ["merged", "closed"];
+/**
+ * The answers a delivery stage's gate lists, which say what became of its pull
+ * requests, and which only hive watch records, from what a human did on the forge.
+ */
+export const DELIVERY_ANSWERS = ["merged", "closed"];
 
 /** What the forge may say of a delivery stage's pull requests, each of which takes one edge. */
 const FORGE_EVENTS = ["check-failed", "conflict"] as const;
@@ -243,9 +251,10 @@ const NO_SESSION: SessionExit = { code: null, signal: null, error: null, passed:
  * to the session, with that signal as `stopped`, unless the hand-off ended the
  * run, or, when a gated stage hands off done, with the gate the run waits at
  * as `gate`, or, for a run picked up on an answer whose edge goes to end,
- * with no session, and why the run ends failed there as `failure`, or, at a
- * delivery stage, with no session, with the pull requests it opened, which it
- * logs, as `checks`, or why it could not as `failure`. Neither the run's end,
+ * with no session, and why the run ends failed there as `failure`, or as
+ * `done` for merged at a delivery stage, or, at a delivery stage, with no
+ * session, with the pull requests it opened, which it logs, as `checks`, or
+ * why it could not as `failure`. Neither the run's end,
  * nor its stop, nor its gate is logged here.
  */
 export async function runStages(r: StagesRun): Promise<Ending> {
@@ -259,8 +268,22 @@ export async function runStages(r: StagesRun): Promise<Ending> {
   let name: string;
   // Whether the session goes on in the stage it was in, rather than entering a stage.
   let pickedUp = false;
+  const delivery = from?.stage == null ? undefined : r.blueprint.stages[from.stage];
   if (from === undefined || from.stage === null) {
     name = r.first;
+  } else if (from.answer !== null && delivery !== undefined && isDelivery(delivery) && takenEdge(delivery, from.answer) !== null) {
+    // A delivery stage has no hand-off: an answer to its gate takes its edge. merged's edge to end ends the run done,
+    // and any other answer's to end ends it failed, as below.
+    const taken = takenEdge(delivery, from.answer)!;
+    const ended = answerEndReason(from.answer);
+    if (taken === END) {
+      return from.answer.answer === "merged"
+        ? { handoff: null, exit: NO_SESSION, done: ended }
+        : { handoff: null, exit: NO_SESSION, failure: ended, fromSession: false };
+    }
+    name = taken;
+    const capped = capReached(r, name);
+    if (capped !== null) return { handoff: null, exit: NO_SESSION, failure: capped, fromSession: false };
   } else if (from.handoff !== null) {
     // The stage handed off before the run stopped: make the move it says, as the loop below does,
     // once each gate it opened is answered, or to the stage of the edge an answer takes, which ends the asking.

@@ -15,7 +15,14 @@
 // the answer: a hand-off's next never names a stage only an answer leads to.
 // An answer is checked against the run's state, folded from its log, before
 // anything is recorded, as a hand-off is: a session never answers a gate.
+//
+// A delivery stage's gate is answered merged or closed only by hive watch,
+// from what a human did on GitHub: hive answer refuses both. merged's edge to
+// end ends the run done, rather than failed, since the work was taken; closed's
+// ends it failed, as any other answer's edge to end does.
 
+// Read only when a function is called, as blueprint.ts reads this file's: neither file uses the other's as it loads.
+import { DELIVERY_ANSWERS, isDelivery } from "./blueprint.ts";
 import { listed, whenGates } from "./handoff.ts";
 import type { BlueprintGate, BlueprintStage } from "./model.ts";
 import { UnknownRunError, appendEvent, foldRun, readEvents, runDir } from "./store/log.ts";
@@ -111,12 +118,22 @@ function doing(state: RunState): string {
   return `it is at work on the stage ${state.stage}`;
 }
 
+/** Who records an answer: a human, through hive answer, or hive watch, from what the forge showed. */
+export type AnsweredBy = "watch" | undefined;
+
 /**
  * Why the answer `answer` to the gate `gate` of the run may not be recorded,
  * every reason found, or none when it may: the run must wait at that gate,
- * and the gate must list the answer.
+ * and the gate must list the answer. At a delivery stage's gate, merged and
+ * closed are recorded only by hive watch.
  */
-export function answerRefusals(state: RunState, events: readonly RunEvent[], gate: string, answer: string): string[] {
+export function answerRefusals(
+  state: RunState,
+  events: readonly RunEvent[],
+  gate: string,
+  answer: string,
+  by: AnsweredBy = undefined,
+): string[] {
   const { id } = state;
   if (state.end !== null) return [`run ${id} has ended, as ${state.end.outcome}`];
   const waiting = waitingGate(state);
@@ -130,6 +147,12 @@ export function answerRefusals(state: RunState, events: readonly RunEvent[], gat
   if (waiting.name !== gate) return [`run ${id} waits at the gate ${waiting.name} of the stage ${waiting.stage}, not ${gate}`];
   const answers = waiting.gate.answers ?? [];
   if (!answers.includes(answer)) return [`the gate ${gate} takes ${listed(answers, "or")}, not ${answer}`];
+  const stage = state.start.factory.blueprint?.stages[waiting.stage];
+  if (by !== "watch" && stage !== undefined && isDelivery(stage) && DELIVERY_ANSWERS.includes(answer)) {
+    return [
+      `the gate ${gate} of the delivery stage ${waiting.stage} is answered ${answer} only from GitHub: merge or close the pull requests on GitHub, where hive watch sees it`,
+    ];
+  }
   return [];
 }
 
@@ -138,7 +161,7 @@ export type AnswerCheck =
   | { ok: false; reasons: string[] };
 
 /** Reads the run's log, and checks the answer against its state, recording nothing. */
-export function checkAnswer(home: string, id: string, gate: string, answer: string): AnswerCheck {
+export function checkAnswer(home: string, id: string, gate: string, answer: string, by: AnsweredBy = undefined): AnswerCheck {
   let events: RunEvent[];
   try {
     events = readEvents(home, id);
@@ -148,7 +171,7 @@ export function checkAnswer(home: string, id: string, gate: string, answer: stri
   }
   const state = foldRun(id, events);
   if (state === null) return { ok: false, reasons: [`run ${id} has not started`] };
-  const reasons = answerRefusals(state, events, gate, answer);
+  const reasons = answerRefusals(state, events, gate, answer, by);
   return reasons.length > 0 ? { ok: false, reasons } : { ok: true, state, events };
 }
 
@@ -159,10 +182,26 @@ export type AnswerResult = { ok: true; event: AnswerEvent } | { ok: false; reaso
  * to the log when it passes. A refusal is not logged: it is no event of the
  * run's, and the run waits as it did.
  */
-export function recordAnswer(home: string, id: string, gate: string, answer: string, words: string, now: Date = new Date()): AnswerResult {
-  const checked = checkAnswer(home, id, gate, answer);
+export function recordAnswer(
+  home: string,
+  id: string,
+  gate: string,
+  answer: string,
+  words: string,
+  by: AnsweredBy = undefined,
+  now: Date = new Date(),
+): AnswerResult {
+  const checked = checkAnswer(home, id, gate, answer, by);
   if (!checked.ok) return checked;
-  const event: AnswerEvent = { kind: "answer", at: now.toISOString(), stage: checked.state.waiting!.stage, gate, answer, words };
+  const event: AnswerEvent = {
+    kind: "answer",
+    at: now.toISOString(),
+    stage: checked.state.waiting!.stage,
+    gate,
+    answer,
+    words,
+    ...(by === undefined ? {} : { by }),
+  };
   appendEvent(runDir(home, id), event);
   return { ok: true, event };
 }

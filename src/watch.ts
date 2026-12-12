@@ -1,0 +1,220 @@
+// The watch: hive's own pass over the runs that wait on the forge, which hive
+// watch runs once, or every minute until none waits. OFS's automations start a
+// new run rather than carrying a waiting one on, so this is hive's. A run
+// waits on the forge from its delivery stage's pull requests until its end
+// (the fold's `checking`). A pass reads every run's log, as hive waiting does,
+// then asks the forge about all their pull requests in one call, as ocnus's
+// watch does, and for each run:
+//
+// 1. It logs what it saw, a `seen` event, only when that differs from the last
+//    one of the current entry.
+// 2. A pull request closed without merging is the answer closed to the
+//    stage's gate, and every pull request merged is the answer merged, each
+//    recorded by the watch, with what GitHub showed as its words, through the
+//    same claim, record and carry-on as hive answer: merged ends the run done,
+//    and closed ends it as an answer's edge to end does. When the gate has not
+//    opened yet, it is logged first.
+// 3. Otherwise, with the gate not open, it opens the gate once the checks on
+//    each pull request's newest commit have passed, or no check has shown on
+//    it for NO_CHECKS_MS, as on a repository that runs none: the fold then
+//    reads waiting, so hive waiting lists it and hive answer takes its other
+//    answers.
+//
+// A run whose current entry has an answer that did not go on, as when hive
+// answer or the watch was killed, is left for hive resume, which the pass
+// names. Nothing here merges a pull request: the watch only reads the forge.
+
+import { isDelivery } from "./blueprint.ts";
+import { forgeFor } from "./forge/forge.ts";
+import type { Forge, PullAnswer, PullRef, PullSeen } from "./forge/forge.ts";
+import { listed } from "./handoff.ts";
+import { takeAnswer } from "./commands/answer.ts";
+import { isAlive } from "./commands/resume.ts";
+import type { Output } from "./commands/validate.ts";
+import { UnknownRunError, appendEvent, foldRun, listRuns, readEvents, runDir } from "./store/log.ts";
+import type { GateEvent, Pull, RunEvent, RunState, SeenEvent } from "./store/log.ts";
+
+/** How long no check may show on a pull request's newest commit before the watch takes it that the repository runs none. */
+export const NO_CHECKS_MS = 3 * 60 * 1000;
+
+/** What a pass did with a run. */
+export interface WatchMove {
+  run: string;
+  /** The gate opened, the answer merged or closed recorded, or the run left for hive resume. */
+  kind: "gate" | "merged" | "closed" | "resume";
+}
+
+export interface WatchPassResult {
+  moves: WatchMove[];
+  /** Whether a run still waits on the forge once the pass is done. */
+  waiting: boolean;
+  /** Whether every run's log was read and the forge asked about every pull request. */
+  ok: boolean;
+  /** When the forge is not signed in, what its tool says, and the pass changed nothing. */
+  signedOut?: string;
+}
+
+/** A run that waits on the forge, with what the pass needs of it. */
+interface Watched {
+  id: string;
+  state: RunState;
+  events: RunEvent[];
+  stage: string;
+  pulls: Pull[];
+  forge: Forge;
+}
+
+/**
+ * Runs one pass over every run in the home, as the top of this file says, and
+ * gives what it did. It says each move, and each run it could not read or
+ * ask about, on `output`.
+ */
+export async function watchPass(home: string, env: NodeJS.ProcessEnv, output: Output, now: () => Date = () => new Date()): Promise<WatchPassResult> {
+  const moves: WatchMove[] = [];
+  let ok = true;
+  const watched: Watched[] = [];
+  for (const id of listRuns(home)) {
+    let events: RunEvent[];
+    try {
+      events = readEvents(home, id);
+    } catch (error) {
+      // A run's folder is made before its start is logged: one with no log yet waits on nothing.
+      if (error instanceof UnknownRunError) continue;
+      output.err(`hive: run ${id} was skipped, since its log can't be read: ${(error as Error).message}`);
+      ok = false;
+      continue;
+    }
+    const state = foldRun(id, events);
+    if (state === null || state.end !== null || state.checking === null) continue;
+    if (state.answer !== null) {
+      // Carried on by a hive that runs now, the run goes on by itself.
+      const pickedUp = events.findLastIndex((event) => event.kind === "resumed") > events.lastIndexOf(state.answer);
+      if (pickedUp && state.pid !== null && isAlive(state.pid)) continue;
+      output.err(
+        `hive: run ${id}: its answer ${state.answer.answer} to the gate ${state.answer.gate} is logged, and it did not go on: pick it up with hive resume ${id}`,
+      );
+      moves.push({ run: id, kind: "resume" });
+      continue;
+    }
+    const forge = forgeOf(state, env);
+    if (forge === null) {
+      output.err(`hive: run ${id}: its pull requests are on no forge hive watches`);
+      ok = false;
+      continue;
+    }
+    watched.push({ id, state, events, stage: state.checking.stage, pulls: state.checking.pulls, forge });
+  }
+  if (watched.length === 0) return { moves, waiting: false, ok };
+
+  // Signed out, the pass changes nothing.
+  const forge = watched[0]!.forge;
+  const auth = forge.auth();
+  if (!auth.ok) return { moves, waiting: true, ok: false, signedOut: auth.message };
+
+  const refs: PullRef[] = watched.flatMap((run) => run.pulls.map((pull) => ({ owner: pull.owner, name: pull.name, number: pull.number })));
+  const asked = forge.pulls(refs);
+  if (!asked.ok) {
+    output.err(`hive: GitHub could not be asked about the pull requests: ${asked.message}`);
+    return { moves, waiting: true, ok: false };
+  }
+
+  let waiting = false;
+  let from = 0;
+  for (const run of watched) {
+    const answers = asked.answers.slice(from, from + run.pulls.length);
+    from += run.pulls.length;
+    const failed = answers.flatMap((answer, i) => (answer.ok ? [] : [`${run.pulls[i]!.url}: ${answer.message}`]));
+    if (failed.length > 0) {
+      for (const why of failed) output.err(`hive: run ${run.id}: GitHub gave no answer for ${why}`);
+      ok = false;
+      waiting = true;
+      continue;
+    }
+    const seen = answers.map((answer) => (answer as Extract<PullAnswer, { ok: true }>).seen);
+    const move = await watchRun(home, run, seen, env, output, now());
+    if (move.kind !== null) moves.push({ run: run.id, kind: move.kind });
+    if (move.waits) waiting = true;
+  }
+  return { moves, waiting, ok };
+}
+
+/** The forge a run's pull requests are on: that of the repositories its start prepared, which a delivery stage puts up on one. */
+function forgeOf(state: RunState, env: NodeJS.ProcessEnv): Forge | null {
+  const first = state.checking!.pulls[0];
+  const repo = state.start.factory.repositories.find((r) => r.owner === first?.owner && r.name === first?.name);
+  return forgeFor(repo?.codeForge ?? null, env);
+}
+
+/** Logs what the watch saw of one run, and moves it as the top of this file says. */
+async function watchRun(
+  home: string,
+  run: Watched,
+  seen: PullSeen[],
+  env: NodeJS.ProcessEnv,
+  output: Output,
+  now: Date,
+): Promise<{ kind: WatchMove["kind"] | null; waits: boolean }> {
+  const dir = runDir(home, run.id);
+  const entry = run.events.slice(run.events.findLastIndex((event) => event.kind === "stage") + 1);
+  const seens = entry.filter((event): event is SeenEvent => event.kind === "seen");
+  if (JSON.stringify(seens.at(-1)?.pulls) !== JSON.stringify(seen)) {
+    const event: SeenEvent = { kind: "seen", at: now.toISOString(), stage: run.stage, pulls: seen };
+    appendEvent(dir, event);
+    seens.push(event);
+  }
+
+  const stage = run.state.start.factory.blueprint?.stages[run.stage];
+  const named = stage === undefined || !isDelivery(stage) ? undefined : Object.entries(stage.gates)[0];
+  if (named === undefined) {
+    output.err(`hive: run ${run.id}: the stage ${run.stage} has no gate the watch can open`);
+    return { kind: null, waits: true };
+  }
+  const [name, gate] = named;
+  const open = run.state.waiting !== null;
+  const openGate = () => {
+    const event: GateEvent = { kind: "gate", at: now.toISOString(), stage: run.stage, gate: name, prompt: gate.prompt, answers: [...(gate.answers ?? [])] };
+    appendEvent(dir, event);
+  };
+
+  const closed = seen.filter((pull) => pull.state === "closed");
+  const merged = seen.every((pull) => pull.state === "merged");
+  if (closed.length > 0 || merged) {
+    const answer = closed.length > 0 ? "closed" : "merged";
+    const words =
+      answer === "closed"
+        ? `GitHub shows ${closed.length === 1 ? "a pull request" : "pull requests"} closed without merging: ${listed(closed.map((pull) => pull.url))}`
+        : `GitHub shows ${seen.length === 1 ? "the pull request" : "every pull request"} merged: ${listed(seen.map((pull) => pull.url))}`;
+    if (!open) openGate();
+    output.err(`hive: run ${run.id}: hive watch saw its pull requests ${answer} on GitHub`);
+    const taken = await takeAnswer(home, run.id, name, answer, words, "watch", env, output);
+    if (!taken.ok) {
+      // Another hive has the run: it goes on there.
+      for (const reason of taken.reasons) output.err(`hive: run ${run.id}: ${reason}`);
+      return { kind: null, waits: true };
+    }
+    return { kind: answer, waits: false };
+  }
+
+  if (!open && seen.every((pull) => pull.checks === "passed" || noChecksFor(seens, pull, now))) {
+    openGate();
+    output.err(`hive: run ${run.id}: the checks of its pull requests passed, so it waits at the gate ${name} of the stage ${run.stage} to be merged`);
+    return { kind: "gate", waits: true };
+  }
+  return { kind: null, waits: true };
+}
+
+/**
+ * Whether no check has shown on the pull request's head for NO_CHECKS_MS: from
+ * the first `seen` event of the entry since which it has been at that head
+ * with no check.
+ */
+function noChecksFor(seens: SeenEvent[], pull: PullSeen, now: Date): boolean {
+  if (pull.checks !== "none") return false;
+  let since: string | null = null;
+  for (const event of seens) {
+    const then = event.pulls.find((p) => p.url === pull.url);
+    if (then !== undefined && then.head === pull.head && then.checks === "none") since ??= event.at;
+    else since = null;
+  }
+  return since !== null && now.getTime() - Date.parse(since) >= NO_CHECKS_MS;
+}
